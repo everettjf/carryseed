@@ -1,0 +1,87 @@
+From: Ryan Nair <ryan@swiftbyte.app>
+Subject: [PATCH] hugetlb: take gigantic pages of a fresh machine as zeroed
+
+krun-vm gives the guest fresh shared memory, all zero, and the guest's two 1 GiB pages (the GPU
+region and the surface RAM) are cleared again at their first use: a wait in every boot, and the
+Mac then backs all 2 GiB with memory of its own, used or not. With hugetlb_boot_zeroed on the
+command line, a gigantic page taken at boot only has its first page cleared, where the kernel kept
+its list entry. A page that has been used is cleared as ever.
+
+Signed-off-by: Ryan Nair <ryan@swiftbyte.app>
+---
+diff -ruN a/include/linux/hugetlb.h b/include/linux/hugetlb.h
+--- a/include/linux/hugetlb.h
++++ b/include/linux/hugetlb.h
+@@ -583,6 +583,8 @@
+  * HPG_freed - Set when page is on the free lists.
+  *	Synchronization: hugetlb_lock held for examination and modification.
+  * HPG_vmemmap_optimized - Set when the vmemmap pages of the page are freed.
++ * HPG_zeroed - Set on a gigantic page taken at boot from memory that nothing has
++ *	written yet (hugetlb_boot_zeroed).  Cleared when the page is first used.
+  * HPG_raw_hwp_unreliable - Set when the hugetlb page has a hwpoison sub-page
+  *     that is not tracked by raw_hwp_page list.
+  */
+@@ -593,6 +595,7 @@
+ 	HPG_freed,
+ 	HPG_vmemmap_optimized,
+ 	HPG_raw_hwp_unreliable,
++	HPG_zeroed,
+ 	__NR_HPAGEFLAGS,
+ };
+ 
+@@ -652,6 +655,7 @@
+ HPAGEFLAG(Freed, freed)
+ HPAGEFLAG(VmemmapOptimized, vmemmap_optimized)
+ HPAGEFLAG(RawHwpUnreliable, raw_hwp_unreliable)
++HPAGEFLAG(Zeroed, zeroed)
+ 
+ #ifdef CONFIG_HUGETLB_PAGE
+ 
+diff -ruN a/mm/hugetlb.c b/mm/hugetlb.c
+--- a/mm/hugetlb.c
++++ b/mm/hugetlb.c
+@@ -3269,6 +3269,20 @@
+ 	prep_compound_head((struct page *)folio, huge_page_order(h));
+ }
+ 
++/*
++ * hugetlb_boot_zeroed: the machine's memory was all zero when it started, as a
++ * virtual machine's is when its host gives it fresh memory.  Gigantic pages
++ * taken from it at boot then need no clearing at their first use, which would
++ * also have the host back every byte of them with memory of its own.
++ */
++static bool hugetlb_boot_zeroed __initdata;
++static int __init hugetlb_boot_zeroed_setup(char *s)
++{
++	hugetlb_boot_zeroed = true;
++	return 1;
++}
++__setup("hugetlb_boot_zeroed", hugetlb_boot_zeroed_setup);
++
+ static void __init prep_and_add_bootmem_folios(struct hstate *h,
+ 					struct list_head *folio_list)
+ {
+@@ -3331,6 +3345,8 @@
+ 		hugetlb_folio_init_vmemmap(folio, h,
+ 					   HUGETLB_VMEMMAP_RESERVE_PAGES);
+ 		init_new_hugetlb_folio(h, folio);
++		if (hugetlb_boot_zeroed)
++			folio_set_hugetlb_zeroed(folio);
+ 		list_add(&folio->lru, &folio_list);
+ 
+ 		/*
+@@ -6267,7 +6283,13 @@
+ 				ret = 0;
+ 			goto out;
+ 		}
+-		folio_zero_user(folio, vmf->real_address);
++		if (folio_test_hugetlb_zeroed(folio)) {
++			/* Only its struct huge_bootmem_page was written. */
++			folio_clear_hugetlb_zeroed(folio);
++			clear_highpage(folio_page(folio, 0));
++		} else {
++			folio_zero_user(folio, vmf->real_address);
++		}
+ 		__folio_mark_uptodate(folio);
+ 		new_folio = true;
+ 

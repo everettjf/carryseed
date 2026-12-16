@@ -18,6 +18,7 @@ private let wheelMagic: UInt32 = 0x52434449   // IDCR
 private let keyMagic: UInt32 = 0x594b4449     // IDKY
 private let audioMagic: UInt32 = 0x55414449   // IDAU
 private let volumeMagic: UInt32 = 0x4C564449  // IDVL
+private let picturesMagic: UInt32 = 0x504E4449  // IDNP
 
 func connectLoopback(_ port: UInt16) -> Int32? {
     let fd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)
@@ -94,6 +95,8 @@ func inputRecord(_ magic: UInt32, _ a: UInt32, _ b: UInt32,
 private final class HostDisplay: @unchecked Sendable {
     /// Called on the main thread: the context to show (0: none) and its size, and whether it is live.
     var changed: ((UInt32, CGSize, Bool) -> Void)?
+    /// Called on the main thread about once a second while pictures come: how many a second.
+    var rate: ((Int) -> Void)?
     private let lock = NSLock()
     private var fd: Int32 = -1
     private var showing = false
@@ -122,6 +125,9 @@ private final class HostDisplay: @unchecked Sendable {
                         post(context, size, false)
                     case 0x49444c56:  // 'IDLV'
                         post(context, size, words[1] != 0)
+                    case 0x49444652:  // 'IDFR'
+                        let fps = Int((Double(words[1]) * 1000 / Double(max(words[2], 1))).rounded())
+                        DispatchQueue.main.async { self.rate?(fps) }
                     default: break
                     }
                 }
@@ -170,11 +176,13 @@ private final class PanelLink {
         var session: UInt64?
         var image: CGImage?
         var powered = true
-        var refreshHz: UInt32 = 0
     }
 
     // Assigned once before the first setVisible(true).
     var port: UInt16 = 0
+    /// Called on the main thread when there is something new to take (takeSnapshot()): once for
+    /// all that came since it was last called.
+    var changed: (() -> Void)?
     let motion = MotionSensors()
     private let queue = DispatchQueue(label: "mac-panel.display", qos: .userInitiated)
     private let lock = NSLock()
@@ -182,7 +190,8 @@ private final class PanelLink {
     private var visibilityEpoch: UInt64 = 0
     private var sessionCounter: UInt64 = 0
     private var socket: Int32?
-    private var snapshot = Snapshot()
+    private var snapshot = Snapshot() { didSet { announce() } }
+    private var announced = false  // a call of changed is on its way to the main thread
     private let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
 
     func setVisible(_ value: Bool) {
@@ -203,12 +212,27 @@ private final class PanelLink {
         if value { queue.async { self.run(epoch: epoch) } }
     }
 
+    // With the lock held.
+    private func announce() {
+        guard !announced else { return }
+        announced = true
+        DispatchQueue.main.async { self.changed?() }
+    }
+
     func takeSnapshot() -> Snapshot {
         lock.lock()
         defer { lock.unlock() }
         let current = snapshot
+        announced = true  // dropping the image is nothing new
         snapshot.image = nil
+        announced = false
         return current
+    }
+
+    /// Which pictures the link sends: every one, the one on the screen now first, or none of those
+    /// gpu-host's layer shows (twelve megabytes each, whenever the screen stands still a moment).
+    func takePictures(_ every: Bool, session: UInt64) -> Bool {
+        send(inputRecord(picturesMagic, every ? 0 : 1, 0, 0, 0), session: session)
     }
 
     func send(_ packet: Data, session: UInt64) -> Bool {
@@ -282,7 +306,6 @@ private final class PanelLink {
                 lock.lock()
                 if snapshot.session == session {
                     snapshot.powered = header.first != 0
-                    snapshot.refreshHz = header.second
                 }
                 lock.unlock()
             case sensorMagic:
@@ -2549,8 +2572,11 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
     private let view: PanelView
     private let window: NSWindow
     private var timer: Timer?
-    private var refreshHz: UInt32 = 0
     private var latestImage: CGImage?
+    private var hostLive = false  // gpu-host's layer has iOS's picture
+    private var hostFPS = (value: 0, at: 0.0)
+    private var everyPicture = true  // what the panel link was last asked for (takePictures)
+    private var screenshotDue = false  // Screenshot waits for the picture on the screen now
     private var visible = false
     private var wasDark = false
     private var presented = 0
@@ -2582,15 +2608,23 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
         let panel = PanelLink()
         self.panel = panel
         view = PanelView(link: panel)
-        hostDisplay.changed = { [weak view] context, size, live in
-            view?.showHost(context: context, size: size, live: live)
-        }
-        hostDisplay.start()
         let initialSize = CGSize(width: 320, height: 320 * 2532.0 / 1170)
         window = PanelWindow(contentRect: CGRect(origin: .zero, size: initialSize),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable],
                           backing: .buffered, defer: false)
         super.init()
+        hostDisplay.changed = { [weak self] context, size, live in
+            guard let self else { return }
+            view.showHost(context: context, size: size, live: live)
+            hostLive = context != 0 && live
+            present()
+        }
+        hostDisplay.rate = { [weak self] fps in
+            self?.hostFPS = (fps, ProcessInfo.processInfo.systemUptime)
+            self?.present()
+        }
+        hostDisplay.start()
+        panel.changed = { [weak self] in self?.present() }
         view.dropIPAs = { [weak self] files in
             self?.install(files)
             return self != nil
@@ -2626,7 +2660,12 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
             return true
         }
         updateVisibility()
-        scheduleDisplay(hz: 0)
+        // What comes from iOS is shown as it comes (panel.changed, hostDisplay.changed); this is for
+        // what only time changes, the status and its frame rate.
+        let timer = Timer(timeInterval: 0.5, target: self, selector: #selector(present), userInfo: nil, repeats: true)
+        timer.tolerance = 0.25
+        self.timer = timer
+        RunLoop.main.add(timer, forMode: .common)
         vm.changed = { [weak self] in self?.vmChanged() }
         if autoStart { startVM() } else if !started { view.showStart { [weak self] in self?.startVM() } }
         updates.checkAtLaunch()
@@ -2788,14 +2827,12 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
         present()
     }
 
-    private func scheduleDisplay(hz: UInt32) {
-        refreshHz = hz
-        timer?.invalidate()
-        let rate = hz == 0 ? 60 : min(hz, 240)
-        let timer = Timer(timeInterval: 1 / Double(rate), target: self,
-                          selector: #selector(present), userInfo: nil, repeats: true)
-        self.timer = timer
-        RunLoop.main.add(timer, forMode: .common)
+    // The panel link's pictures are for when gpu-host's layer has none (a layer of the window's
+    // behind it) and for the first one, which says iOS is up; and for a screenshot.
+    private func choosePictures() {
+        let every = !hostLive || latestImage == nil || screenshotDue
+        guard every != everyPicture, let session = view.session else { return }
+        if panel.takePictures(every, session: session) { everyPicture = every }
     }
 
     @objc private func present() {
@@ -2804,6 +2841,7 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
         if view.session != snapshot.session {
             view.cancelTouch()
             view.session = snapshot.session
+            everyPicture = true  // a new connection's way
             latestImage = nil
             presented = 0
             fps = 0
@@ -2819,7 +2857,12 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
                 fitWindowToPicture(width: view.bounds.width)
             }
             latestImage = image
+            if screenshotDue {
+                screenshotDue = false
+                saveScreenshot(image)
+            }
         }
+        choosePictures()
 
         if !snapshot.powered && !wasDark {
             view.display(nil)
@@ -2830,7 +2873,8 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
         wasDark = !snapshot.powered
 
         if now - fpsStart >= 1 {
-            fps = Int((Double(presented) / (now - fpsStart)).rounded())
+            fps = hostLive ? (now - hostFPS.at < 1.5 ? hostFPS.value : 0)
+                : Int((Double(presented) / (now - fpsStart)).rounded())
             presented = 0
             fpsStart = now
         }
@@ -2848,7 +2892,6 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
         }
         let hideHUD = !showHUD || latestImage == nil || wasDark
         if view.hud.isHidden != hideHUD { view.hud.isHidden = hideHUD }
-        if snapshot.refreshHz != refreshHz { scheduleDisplay(hz: snapshot.refreshHz) }
     }
 
     private func resizeWindow(width: CGFloat) {
@@ -2928,6 +2971,21 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
             confirm("No frame available")
             return
         }
+        guard !everyPicture else { return saveScreenshot(latest) }
+        // The panel link sends the picture that is on the screen now (present() saves it); the last
+        // one it sent may be long gone from there, and serves only if none comes.
+        screenshotDue = true
+        choosePictures()
+        Task {
+            try? await Task.sleep(for: .seconds(1))
+            guard screenshotDue else { return }
+            screenshotDue = false
+            choosePictures()
+            if let latestImage { saveScreenshot(latestImage) }
+        }
+    }
+
+    private func saveScreenshot(_ latest: CGImage) {
         let date = DateFormatter()
         date.locale = Locale(identifier: "en_US_POSIX")
         date.dateFormat = "yyyy-MM-dd 'at' HH.mm.ss.SSS"

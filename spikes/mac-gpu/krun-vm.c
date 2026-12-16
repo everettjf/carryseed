@@ -68,6 +68,18 @@ static void* watch_starter(void* unused) {
   _exit(1);
 }
 
+// Waits up to 10 seconds for the process `child` to make its socket `path`. False where it ended
+// without one.
+static bool wait_for_socket(const char* path, pid_t child) {
+  struct stat st;
+  for (int ms = 0; ms < 10000; ms++) {
+    if (stat(path, &st) == 0) return true;
+    if (waitpid(child, NULL, WNOHANG) != 0) return false;
+    usleep(1000);
+  }
+  return false;
+}
+
 static void* krun;
 static void* sym(const char* name) {
   void* f = dlsym(krun, name);
@@ -151,15 +163,9 @@ int main(int argc, char** argv) {
     perror("krun-vm: gpu-host");
     return 1;
   }
-  struct stat st;
-  for (int i = 0; i < 100 && stat(sock, &st) != 0; i++) usleep(100000);
-  if (stat(sock, &st) != 0) {
-    fprintf(stderr, "krun-vm: gpu-host did not listen on %s\n", sock);
-    kill(host, SIGTERM);
-    return 1;
-  }
 
   // The network, before the VM: gvproxy's DHCP gives eth0 192.168.127.2, its DNS the Mac's.
+  // It starts beside gpu-host.
   pid_t net = 0;
   char net_sock[1024];
   snprintf(net_sock, sizeof net_sock, "%s/net.sock", dir);
@@ -174,13 +180,18 @@ int main(int argc, char** argv) {
       kill(host, SIGTERM);
       return 1;
     }
-    for (int i = 0; i < 100 && stat(net_sock, &st) != 0; i++) usleep(100000);
-    if (stat(net_sock, &st) != 0) {
-      fprintf(stderr, "krun-vm: gvproxy did not listen on %s\n", net_sock);
-      kill(net, SIGTERM);
-      kill(host, SIGTERM);
-      return 1;
-    }
+  }
+  if (!wait_for_socket(sock, host)) {
+    fprintf(stderr, "krun-vm: gpu-host did not listen on %s\n", sock);
+    if (net) kill(net, SIGTERM);
+    kill(host, SIGTERM);
+    return 1;
+  }
+  if (net && !wait_for_socket(net_sock, net)) {
+    fprintf(stderr, "krun-vm: gvproxy did not listen on %s\n", net_sock);
+    kill(net, SIGTERM);
+    kill(host, SIGTERM);
+    return 1;
   }
 
   // krun_start_enter() exits this process when the guest powers off: a watcher ends gpu-host
@@ -196,7 +207,9 @@ int main(int argc, char** argv) {
     }
     if (net) kill(net, SIGTERM);
     kill(host, SIGTERM);
-    for (int i = 0; i < 30 && waitpid(host, NULL, WNOHANG) == 0; i++) usleep(100000);
+    // gpu-host quiesces and ends (gpu-host.cpp, exit_on_sigterm: 2.5 s at most). It is this
+    // process's sibling, not its child, so waitpid cannot say when; a signal 0 does.
+    for (int i = 0; i < 300 && kill(host, 0) == 0; i++) usleep(10000);
     kill(host, SIGKILL);
     if (net) kill(net, SIGKILL);
     _exit(0);
@@ -222,7 +235,9 @@ int main(int argc, char** argv) {
   if (ctx < 0) return 1;
   CALL(krun_set_vm_config, ctx, (uint8_t)cpus, (uint32_t)ram_mib);
   CALL(krun_set_ram_fd, ctx, ram);
-  // Two 1 GiB huge pages: the GPU region and the surface RAM.
+  // Two 1 GiB huge pages: the GPU region and the surface RAM. The RAM is fresh from shm_open, all
+  // zero: hugetlb_boot_zeroed (vm/patches) has the guest's kernel not clear them, which took some
+  // 80 ms a page at every boot and had the Mac back all 2 GiB, used or not.
   // CARRYSEED_KERNEL_ARGS (development): more ikernel arguments, separated by commas
   // ("--log,missing"), which vm/init hands to ikernel as carryseed.args=.
   char cmdline[1024];
@@ -231,11 +246,17 @@ int main(int argc, char** argv) {
   // switches for the packages (docker/entrypoint.sh), as carryseed.packages=.
   const char* packages = getenv("CARRYSEED_PACKAGES");
   if (packages && strspn(packages, "abcdefghijklmnopqrstuvwxyz,") != strlen(packages)) packages = NULL;
+  // CARRYSEED_REFRESH: how often iOS draws at most, in Hz (the Mac's screen's), as
+  // carryseed.refresh=. Without it, vm/init's 60.
+  char refresh[40] = "";
+  const char* hz_env = getenv("CARRYSEED_REFRESH");
+  const int hz = hz_env ? atoi(hz_env) : 0;
+  if (hz >= 10 && hz <= 240) snprintf(refresh, sizeof refresh, " carryseed.refresh=%d", hz);
   const char* shell_env = getenv("CARRYSEED_DEBUG_SHELL");
   const bool debug_shell = shell_env && !strcmp(shell_env, "1");
   int cl = snprintf(cmdline, sizeof cmdline,
                     "console=hvc0 root=/dev/vda ro rootfstype=ext4 init=/sbin/carryseed-init quiet "
-                    "hugepagesz=1G hugepages=2 carryseed.gpu=vsock:2:5555%s%s%s%s%s",
+                    "hugepagesz=1G hugepages=2 hugetlb_boot_zeroed carryseed.gpu=vsock:2:5555%s%s%s%s%s%s", refresh,
                     extra && *extra ? " carryseed.args=" : "", extra && *extra ? extra : "",
                     packages && *packages ? " carryseed.packages=" : "", packages && *packages ? packages : "",
                     debug_shell ? " carryseed.shell=1" : "");

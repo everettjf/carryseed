@@ -830,6 +830,7 @@ class Host {
           break;
         case gpulink::kVtListen:
           listening = true;  // once its reply is out, before any host message
+          rp.scalars_out = 1;
           break;
         case gpulink::kEventExport:
         case gpulink::kEventImport:
@@ -848,11 +849,15 @@ class Host {
           rp.result = kIOReturnUnsupported;
       }
       rp.struct_out_size = static_cast<uint32_t>(struct_out.size());
-      if (!send_packet(fd, rp, struct_out, pass_fd)) break;
+      // A listener gets every host message after the serial its reply names, and none before: no
+      // message goes out between the two.
+      std::unique_lock<std::mutex> joining(vt_lock_, std::defer_lock);
       if (rq.op == gpulink::kVtListen) {
-        std::lock_guard<std::mutex> hold(vt_lock_);
-        vt_listeners_.push_back(fd);
+        joining.lock();
+        rp.out[0] = vt_serial_.load();
       }
+      if (!send_packet(fd, rp, struct_out, pass_fd)) break;
+      if (joining) vt_listeners_.push_back(fd);
     }
     if (client) detach(client);
     if (listening) {

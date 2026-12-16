@@ -88,7 +88,9 @@ std::map<uint32_t, Client*> g_clients;
 std::map<uint64_t, uint32_t> g_lends;  // lend name -> IOSurface id
 uint64_t g_last_lend = 0;
 bool g_listening = false;
-// The serial of the last host message this process's listener routed.
+// The serial of the last host message this process's listener routed, or that was sent before it
+// listened. (The serials count every process's messages: waiting for one of before would only
+// end at the wait's timeout, at each send that brings no message of its own.)
 std::mutex g_serial_lock;
 std::condition_variable g_serial_changed;
 uint64_t g_serial = 0;
@@ -203,8 +205,13 @@ void* listen_loop(void* arg) {
 // The listener, once a process (lock held).
 bool listen() {
   if (g_listening) return true;
-  const int fd = gpu::vt_listen();
+  uint64_t before = 0;
+  const int fd = gpu::vt_listen(&before);
   if (fd < 0) return false;
+  {
+    std::lock_guard<std::mutex> hold(g_serial_lock);
+    g_serial = std::max(g_serial, before);
+  }
   pthread_t t;
   if (create_host_thread(&t, nullptr, listen_loop, reinterpret_cast<void*>(static_cast<intptr_t>(fd))) != 0) {
     ::close(fd);

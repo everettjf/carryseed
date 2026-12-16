@@ -115,7 +115,7 @@ void surface_lock(uint32_t id, bool read_only);
 // messages sent before it); and a connection that then carries the host's messages.
 bool vt_offered();
 int32_t vt_send(const gpulink::VtSend& m, int32_t* status, uint64_t* serial);
-int vt_listen();
+int vt_listen(uint64_t* serial);
 // Surface `id` is gone from every process. False where the host still uses its pages, which
 // then are no other surface's.
 bool surface_gone(uint32_t id);

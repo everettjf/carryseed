@@ -1107,7 +1107,7 @@ int32_t vt_send(const gpulink::VtSend& m, int32_t* status, uint64_t* serial) {
   return rp.result;
 }
 
-int vt_listen() {
+int vt_listen(uint64_t* serial) {
   const int fd = dial();
   if (fd < 0) return -1;
   gpulink::Request rq{};
@@ -1119,6 +1119,7 @@ int vt_listen() {
     ::close(fd);
     return -1;
   }
+  *serial = rp.out[0];
   return fd;
 }
 

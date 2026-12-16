@@ -8,6 +8,7 @@
 // The link is a Unix stream socket this process listens on, one app at a time, 16-byte packets:
 //   to the app:   'IDCX' context ID, width, height   (once, at connect)
 //                 'IDLV' live (1: the layer shows the guest's picture; 0: the app shows its own)
+//                 'IDFR' pictures drawn, in so many milliseconds (about once a second, while they come)
 //   from the app: 'IDSH' showing (1: its window is on screen)
 #import <Foundation/Foundation.h>
 #import <QuartzCore/QuartzCore.h>
@@ -38,6 +39,7 @@ namespace {
 constexpr uint32_t kContext = 0x49444358;  // 'IDCX'
 constexpr uint32_t kLive = 0x49444c56;     // 'IDLV'
 constexpr uint32_t kShowing = 0x49445348;  // 'IDSH'
+constexpr uint32_t kRate = 0x49444652;     // 'IDFR'
 
 bool send_packet(int fd, uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
   const uint32_t words[4] = {a, b, c, d};
@@ -54,6 +56,8 @@ struct DisplayOut::Impl {
   int app = -1;  // lock held
   std::atomic<bool> showing{false};
   bool live = false;  // lock held
+  uint32_t drawn = 0;  // pictures since `drawn_since` (the present lock's, gpu-host.cpp)
+  CFTimeInterval drawn_since = 0;
 
   void serve() {
     for (;;) {
@@ -144,7 +148,20 @@ void* DisplayOut::window() const { return (__bridge void*)impl_->layer; }
 
 bool DisplayOut::showing() { return impl_->showing.load(); }
 
-void DisplayOut::note_presented() {}  // live is told by the copy notice (set_live)
+// Live is told by the copy notice (set_live); this counts the pictures, for the app's status.
+void DisplayOut::note_presented() {
+  Impl& d = *impl_;
+  const CFTimeInterval now = CACurrentMediaTime();
+  if (now - d.drawn_since > 2) d.drawn = 0, d.drawn_since = now;  // after a still screen
+  ++d.drawn;
+  if (now - d.drawn_since < 1) return;
+  const auto ms = static_cast<uint32_t>((now - d.drawn_since) * 1000);
+  {
+    std::lock_guard<std::mutex> hold(d.lock);
+    send_packet(d.app, kRate, d.drawn, ms, 0);
+  }
+  d.drawn = 0, d.drawn_since = now;
+}
 
 void DisplayOut::set_live(bool live) {
   Impl& d = *impl_;

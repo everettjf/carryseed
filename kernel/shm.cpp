@@ -58,6 +58,10 @@ int class_of(size_t n) {
 
 namespace {
 
+// The calling thread's id, asked for once: gettid() is a system call each time, and every lock
+// taken names its owner.
+thread_local uint32_t t_tid = 0;
+
 constexpr uint32_t kWaiters = FUTEX_WAITERS, kTid = FUTEX_TID_MASK;
 // How long a locker sleeps before it looks whether the owner still exists.
 constexpr long kOwnerCheckNs = 100 * 1000 * 1000;
@@ -91,8 +95,11 @@ bool thread_alive(uint32_t tid) {
 
 }  // namespace
 
+void forked() { t_tid = 0; }
+
 void Lock::lock() {
-  uint32_t tid = static_cast<uint32_t>(gettid());
+  if (__builtin_expect(t_tid == 0, 0)) t_tid = static_cast<uint32_t>(gettid());
+  const uint32_t tid = t_tid;
   bool waited = false, looked = false;
   while (true) {
     uint32_t v = s_.load(std::memory_order_relaxed);

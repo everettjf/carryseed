@@ -27,6 +27,7 @@ from urllib.parse import parse_qs, urlparse
 from xml.parsers.expat import ExpatError
 
 FRAME, POWER, TOUCH, KEY = 0x42464449, 0x57504449, 0x43544449, 0x594B4449
+PICTURES = 0x504E4449  # which pictures the link sends ('IDNP')
 
 HTML_PAGE = """<!doctype html>
 <html lang="en">
@@ -360,7 +361,9 @@ class Battery:
                            250, 3400 + 8 * percent, current, -1, -1)
 
     def feed(self, address):
-        # ikernel listens and waits only two seconds before starting guest processes.
+        # ikernel listens and waits only two seconds before starting guest processes, which start
+        # once the first record is in: until then, look for it often.
+        pause = 0.005
         while True:
             try:
                 with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
@@ -369,6 +372,7 @@ class Battery:
                     with self.lock:
                         sock.sendall(self._record())
                         self.sock = sock
+                    pause = 0.05
                     # ikernel never writes. EOF signals a restart even with no edits.
                     while True:
                         try:
@@ -383,7 +387,7 @@ class Battery:
             finally:
                 with self.lock:
                     self.sock = None
-            time.sleep(0.05)
+            time.sleep(pause)
 
 
 class PanelBridge:
@@ -400,42 +404,94 @@ class PanelBridge:
         self.width = 0
         self.height = 0
         self.frames = 0
-        self.jpeg: bytes | None = None
+        # The newest picture, as the link sent it: (width, height, RGBA). It becomes a JPEG only when
+        # someone asks for one (picture()): nobody looks at most of them, the boot's least of all.
+        self.raw: tuple[int, int, bytes] | None = None
+        self.encode_lock = threading.Lock()
+        self.encoded: tuple[int, bytes] | None = None  # the last JPEG made, and of which frame
+        # Whether the link sends the pictures the Mac's GPU shows itself: twelve megabytes each, many a
+        # second on a Home Screen whose clock ticks. They come only while someone looks.
+        self.viewers = 0
+        self.taking = True
 
     def start(self) -> None:
         t = threading.Thread(target=self._loop, daemon=True)
         t.start()
 
-    def _loop(self) -> None:
+    def _take(self, on: bool) -> None:
+        """Takes the pictures the GPU's host shows, or leaves them (lock held, kernel/hostlink.h's
+        'IDNP'). Taken again, the link sends the one on the screen now first."""
+        if self.taking == on or self.sock is None:
+            return
+        self.taking = on
+        try:
+            with self.send_lock:
+                self.sock.sendall(struct.pack("<5I", PICTURES, 0 if on else 1, 0, 0, 0))
+        except OSError:
+            pass  # the link is gone: _loop sees it too, and a new one starts with every picture
+
+    @contextmanager
+    def looking(self):
+        """Someone looks at the screen for as long as this is open: the first waits, a second at
+        most, for the picture that is there now."""
+        with self.cond:
+            self.viewers += 1
+            if not self.taking and self.raw is not None:
+                before = self.frames
+                self._take(True)
+                self.cond.wait_for(lambda: self.frames != before, timeout=1.0)
+        try:
+            yield
+        finally:
+            with self.cond:
+                self.viewers -= 1
+                if not self.viewers and self.raw is not None:
+                    self._take(False)
+
+    def picture(self) -> tuple[int, bytes] | None:
+        """The newest picture as a JPEG, with its number; None before the first. Made once a
+        picture, however many ask."""
         from PIL import Image
 
+        with self.encode_lock:
+            with self.lock:
+                number, raw = self.frames, self.raw
+            if raw is None:
+                return None
+            if self.encoded is None or self.encoded[0] != number:
+                a, b, rgba = raw
+                img = Image.frombytes("RGBA", (a, b), rgba).convert("RGB")
+                # Scale down slightly if huge to keep MJPEG responsive
+                if a > 720:
+                    img = img.resize((720, int(b * 720 / a)), Image.Resampling.BILINEAR)
+                out = io.BytesIO()
+                img.save(out, format="JPEG", quality=82)
+                self.encoded = (number, out.getvalue())
+            return self.encoded
+
+    def _loop(self) -> None:
         while True:
             s = None
             try:
                 s = socket.create_connection((self.host, self.port), timeout=5.0)
                 s.settimeout(None)
-                with self.lock:
+                with self.encode_lock, self.lock:
                     self.sock = s
                     self.frames = 0
-                    self.jpeg = None
+                    self.raw = self.encoded = None
+                    self.taking = True
                     self.connected = True
                 while True:
                     magic, a, b, c = struct.unpack("<4I", recv_exact(s, 16))
                     if magic == FRAME:
                         rgba = recv_exact(s, a * b * 4)
-                        img = Image.frombytes("RGBA", (a, b), rgba).convert("RGB")
-                        # Scale down slightly if huge to keep MJPEG responsive
-                        if a > 720:
-                            nh = int(b * 720 / a)
-                            img = img.resize((720, nh), Image.Resampling.BILINEAR)
-                        out = io.BytesIO()
-                        img.save(out, format="JPEG", quality=82)
-                        jpg = out.getvalue()
                         with self.cond:
                             self.width = a
                             self.height = b
                             self.frames += 1
-                            self.jpeg = jpg
+                            self.raw = (a, b, rgba)
+                            if not self.viewers:
+                                self._take(False)
                             self.cond.notify_all()
                     elif magic == POWER:
                         with self.lock:
@@ -1133,11 +1189,12 @@ def make_handler(bridge: PanelBridge, battery: Battery, location: "Location" = N
                 self.end_headers()
                 self.wfile.write(payload)
             elif self.path == "/frame.jpg":
-                with bridge.lock:
-                    jpg = bridge.jpeg
-                if not jpg:
+                with bridge.looking():
+                    picture = bridge.picture()
+                if not picture:
                     self.send_error(HTTPStatus.SERVICE_UNAVAILABLE, "no frame yet")
                     return
+                jpg = picture[1]
                 self.send_response(HTTPStatus.OK)
                 self.send_header("Content-Type", "image/jpeg")
                 self.send_header("Content-Length", str(len(jpg)))
@@ -1152,20 +1209,23 @@ def make_handler(bridge: PanelBridge, battery: Battery, location: "Location" = N
                 self.end_headers()
                 last_seq = -1
                 try:
-                    while True:
-                        with bridge.cond:
-                            while bridge.frames == last_seq or bridge.jpeg is None:
-                                bridge.cond.wait(timeout=2.0)
-                            jpg = bridge.jpeg
-                            last_seq = bridge.frames
-                        self.wfile.write(
-                            b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
-                            + str(len(jpg)).encode()
-                            + b"\r\n\r\n"
-                            + jpg
-                            + b"\r\n"
-                        )
-                        self.wfile.flush()
+                    with bridge.looking():
+                        while True:
+                            with bridge.cond:
+                                while bridge.frames == last_seq or bridge.raw is None:
+                                    bridge.cond.wait(timeout=2.0)
+                            picture = bridge.picture()
+                            if not picture:
+                                continue  # the link was lost meanwhile
+                            last_seq, jpg = picture
+                            self.wfile.write(
+                                b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
+                                + str(len(jpg)).encode()
+                                + b"\r\n\r\n"
+                                + jpg
+                                + b"\r\n"
+                            )
+                            self.wfile.flush()
                 except Exception:
                     pass
             else:

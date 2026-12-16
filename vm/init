@@ -81,6 +81,9 @@ kernel_args=$(sed -n 's/.*carryseed\.args=\([^ ]*\).*/\1/p' /proc/cmdline | tr ,
 # "sileo,tweaks" (rootless), or "roothide", the packages docker/entrypoint.sh sets up, or
 # "remove" to delete them.
 packages=$(sed -n 's/.*carryseed\.packages=\([a-z,]*\).*/\1/p' /proc/cmdline)
+# carryseed.refresh= (krun-vm's CARRYSEED_REFRESH): the Mac's screen's rate, in Hz, in place of 60.
+refresh=$(sed -n 's/.*carryseed\.refresh=\([0-9]*\).*/\1/p' /proc/cmdline)
+[ -z "$refresh" ] || export IDROID_REFRESH="$refresh"
 exec >/dev/hvc0 2>&1
 log "Mounting writable directories"
 for dir in /run /tmp /var/tmp /var/log /root; do
@@ -102,9 +105,12 @@ fi
 log "Configuring networking"
 ip link set lo up
 # libkrun without a network proxy has no eth0: iOS then runs offline.
+network=
 if [ -e /sys/class/net/eth0 ]; then
     ip link set eth0 up
-    busybox udhcpc -i eth0 -q -n -s /sbin/carryseed-dhcp
+    # Beside the disk's check; the service starts once both are done.
+    busybox udhcpc -i eth0 -q -n -s /sbin/carryseed-dhcp &
+    network=$!
 else
     log "No network device"
 fi
@@ -134,6 +140,10 @@ case $status in
 *) log "Data disk could not be fully repaired (e2fsck $status)" ;;
 esac
 mount -t ext4 /dev/vdb /data
+# iOS reads its shared cache and frameworks by page faults all over large files. 1 MiB of
+# read-ahead (128 KiB by default) halves the requests that takes, at boot and when apps open.
+echo 1024 > /sys/block/vdb/queue/read_ahead_kb
+[ -z "$network" ] || wait "$network"
 [ -z "$gpu_host" ] || export IDROID_GPU_HOST="$gpu_host"
 [ -z "$kernel_args" ] || export IDROID_ARGS="$kernel_args"
 [ -z "$packages" ] || export IDROID_PACKAGES="$packages"

@@ -139,19 +139,23 @@ fwprep job -root "$ROOT_DIR" >/dev/null || echo "fwprep job failed; booting with
 # /data/timezone), else IDROID_TIMEZONE. A fresh Data volume has UTC.
 ZONE="$(cat "$DATA/timezone" 2>/dev/null || true)"
 ZONE="${ZONE:-${IDROID_TIMEZONE:-}}"
-if [ -n "$ZONE" ]; then
-  python3 -c 'import importlib.util, sys
-s = importlib.util.spec_from_file_location("web_panel", "/opt/idroid/docker/web-panel.py")
-m = importlib.util.module_from_spec(s); s.loader.exec_module(m)
-m.set_time_zone(sys.argv[1])' "$ZONE" || echo "time zone $ZONE not applied" >&2
-fi
-
-# Location Services on, unless switched off in Settings: the Mac app gives the phone the Mac's
-# position (POST /api/location, docker/web-panel.py).
+# And Location Services on, unless switched off in Settings: the Mac app gives the phone the Mac's
+# position (POST /api/location, docker/web-panel.py). Both in one Python, beside the steps below;
+# iOS starts once it is done.
 python3 -c 'import importlib.util, pathlib, sys
 s = importlib.util.spec_from_file_location("web_panel", "/opt/idroid/docker/web-panel.py")
 m = importlib.util.module_from_spec(s); s.loader.exec_module(m)
-m.enable_location_services(pathlib.Path(sys.argv[1]))' "$ROOT_DIR" || echo "Location Services not turned on" >&2
+zone, root = sys.argv[1:]
+if zone:
+    try:
+        m.set_time_zone(zone)
+    except Exception as e:
+        print(f"time zone {zone} not applied: {e}", file=sys.stderr)
+try:
+    m.enable_location_services(pathlib.Path(root))
+except Exception as e:
+    print(f"Location Services not turned on: {e}", file=sys.stderr)' "$ZONE" "$ROOT_DIR" &
+GUEST_SETTINGS=$!
 
 # The lock screen, as the phone has it: iOS starts at it, the side button (the Mac app's Lock)
 # locks and turns the screen off, and Auto-Lock does after a while. iDroid leaves none
@@ -230,6 +234,7 @@ if [ "$WEB_PORT" != "0" ]; then
   KERNEL_ARGS+=(--battery-socket "$DATA/battery.sock")
 fi
 
+wait "$GUEST_SETTINGS" || echo "time zone and Location Services not applied" >&2
 setup_stage boot
 
 if [ "$#" -gt 0 ]; then

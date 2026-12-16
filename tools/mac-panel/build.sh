@@ -40,6 +40,7 @@ version=$(cat "$vm/kernel-version.txt")
 fragment="$vm/kernel.fragment"
 [ -f "$fragment" ] || fragment="$repo_dir/vm/kernel.config"
 cp "$fragment" "$resources/kernel.fragment"
+cp "$repo_dir"/vm/patches/*.patch "$resources/"
 if [ -f "$vm/kernel.config" ]; then cp "$vm/kernel.config" "$resources/"; fi
 if [ -f "$vm/COPYING.linux" ]; then
     cp "$vm/COPYING.linux" "$resources/"
@@ -47,7 +48,7 @@ elif [ -f "$vm/src/linux-$version.tar.xz" ]; then
     tar -xOf "$vm/src/linux-$version.tar.xz" "linux-$version/LICENSES/preferred/GPL-2.0" > "$resources/COPYING.linux"
 fi
 cat > "$resources/SOURCES.txt" <<SOURCES
-Linux $version (GPL-2.0-only), unmodified source:
+Linux $version (GPL-2.0-only), with the patches beside this file:
 https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-$version.tar.xz
 See kernel.config for the full configuration and kernel.fragment for the overrides.
 Build instructions and scripts: docs/vm.md and vm/build-kernel.sh in Carryseed.

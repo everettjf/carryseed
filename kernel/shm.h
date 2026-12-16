@@ -14,6 +14,8 @@ namespace idroid::shm {
 
 // Maps the arena (call once, in the first process).
 void init();
+// In a forked child, before it takes any lock: its thread is another than the parent's.
+void forked();
 
 // Allocation from the arena (zeroed). Thread- and process-safe.
 void* alloc(size_t size);

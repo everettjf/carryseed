@@ -69,6 +69,7 @@ struct PanelClient {
   int fd;
   bool gone = false;  // its connection ended (under g_lock)
   bool host_shown = true;  // it takes the pictures the GPU's host shows itself too (under g_lock)
+  bool asked = false;  // it takes them again: the picture as it is now is due (under g_lock)
 };
 std::atomic<InputSink> g_sink{nullptr};
 std::atomic<bool> g_started{false};
@@ -158,6 +159,8 @@ void* touch_main(void* arg) {
     } else if (magic == kNoPicturesMagic) {
       pthread_mutex_lock(&g_lock);
       client->host_shown = w[0] == 0;
+      client->asked = client->host_shown;
+      if (client->asked) pthread_cond_broadcast(&g_cond);
       pthread_mutex_unlock(&g_lock);
       continue;
     } else {
@@ -277,7 +280,7 @@ void* serve_client(void* arg) {
   while (true) {
     uint32_t hdr[4] = {};
     pthread_mutex_lock(&g_lock);
-    while (!client.gone && g_changes == seen && sent_power == g_power && !sensor_changed())
+    while (!client.gone && g_changes == seen && !client.asked && sent_power == g_power && !sensor_changed())
       pthread_cond_wait(&g_cond, &g_lock);
     bool gone = client.gone;
     bool power_changed = !gone && sent_power != g_power;
@@ -308,6 +311,8 @@ void* serve_client(void* arg) {
     const bool skip = !client.host_shown && g_changes - seen == g_host_changes - seen_host;
     seen = g_changes;  // changes from here on are another picture
     seen_host = g_host_changes;
+    if (client.asked) sent_hash = 0;  // sent even where it is the one sent last: the client waits for it
+    client.asked = false;
     pthread_mutex_unlock(&g_lock);
     if (skip) continue;
     scanned_at = now_ms();

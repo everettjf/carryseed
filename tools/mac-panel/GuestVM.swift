@@ -194,6 +194,16 @@ final class GuestVM: NSObject {
         return defaults.bool(forKey: tweaksKey) ? "sileo,tweaks" : "sileo"
     }
 
+    // How often iOS draws at most: 120 times a second where the Mac's fastest screen shows that many
+    // (ProMotion and the like), else 60, an iPhone 14's own rate. The default "displayRefresh" (60 or
+    // 120) decides instead where it is set. Read at every start.
+    nonisolated static let refreshKey = "displayRefresh"
+    static var refresh: Int {
+        let chosen = UserDefaults.standard.integer(forKey: refreshKey)
+        if chosen == 60 || chosen == 120 { return chosen }
+        return (NSScreen.screens.map(\.maximumFramesPerSecond).max() ?? 60) >= 120 ? 120 : 60
+    }
+
     static func setting(_ key: String, _ fallback: Int, _ range: ClosedRange<Int>) -> Int {
         let value = UserDefaults.standard.integer(forKey: key)
         return min(range.upperBound, max(range.lowerBound, value == 0 ? fallback : value))
@@ -321,6 +331,7 @@ private final class GPUBoot {
             // The screen straight from gpu-host's layer into the window (main.swift's HostDisplay).
             env["CARRYSEED_DISPLAY"] = "\(sockets)/display.sock"
             env["CARRYSEED_MODE"] = "1170x2532"
+            if env["CARRYSEED_REFRESH"] == nil { env["CARRYSEED_REFRESH"] = String(GuestVM.refresh) }
             // (Set already: a test's choice, which leaves Settings' as they are.)
             if env["CARRYSEED_PACKAGES"] == nil { env["CARRYSEED_PACKAGES"] = GuestVM.packages }
             vm.environment = env

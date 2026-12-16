@@ -68,6 +68,7 @@ pid_t fork_guest() {
   pid_t child = ::fork();
   const int saved_errno = errno;
   if (child == 0) {
+    shm::forked();
     path::fork_child();
     trap::reset_aio(true);
   }

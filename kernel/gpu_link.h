@@ -125,6 +125,7 @@ enum Op : uint32_t {
   kVtSend = 16,
   // This connection then carries every host message (VT_MESSAGE, from the event or the VT
   // ring) as a VtHostMessage and its bytes, to every listener alike: the listener routes them.
+  // out[0] is the serial of the last one sent before it: the first it gets is the next.
   kVtListen = 17,
 };
 

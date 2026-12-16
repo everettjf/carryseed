@@ -28,6 +28,7 @@ fi
 # Build on a Linux filesystem (case-sensitive, no host bind-mount overhead).
 tar -xf "$archive" -C /tmp
 cd "/tmp/linux-$LINUX_VERSION"
+for patch in /vm/patches/*.patch; do patch -p1 < "$patch"; done
 make defconfig
 # Prevent disabling modules from promoting every modular driver to built-in.
 sed -Ei 's/^(CONFIG_.*)=m$/# \1 is not set/; s/^(CONFIG_ARCH_[A-Z0-9_]+)=y$/# \1 is not set/' .config

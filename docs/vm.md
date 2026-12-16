@@ -67,14 +67,14 @@ After 15 seconds it ends krun-vm if needed. Check the log for failed mounts or m
 
 ## Kernel source and redistribution
 
-The default is unmodified [Linux 6.12.121](https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.12.121.tar.xz)
-under GPL-2.0-only. The [kernel.org checksum list](https://cdn.kernel.org/pub/linux/kernel/v6.x/sha256sums.asc)
+The default is [Linux 6.12.121](https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.12.121.tar.xz)
+under GPL-2.0-only, with the patches in `vm/patches/`. The [kernel.org checksum list](https://cdn.kernel.org/pub/linux/kernel/v6.x/sha256sums.asc)
 gives SHA-256 `7b2d2012e6ec4014dd5c4762100e110bc48ee03852ca687afde8a21e85d62608`.
 The builder starts with arm64 defconfig, trims board and modular drivers, merges
 [our fragment](../vm/kernel.config) and runs olddefconfig. The app records the
 actual version and source URL in `Contents/Resources/vm/SOURCES.txt`.
 
-For a downloadable release, publish the exact source archive, configuration,
+For a downloadable release, publish the exact source archive, patches, configuration,
 build scripts and license alongside the binary with equivalent access. Retain
 the corresponding source for each shipped version. If using the written-offer
 option under [GPLv2 section 3](https://opensource.org/license/GPL-2.0), include
