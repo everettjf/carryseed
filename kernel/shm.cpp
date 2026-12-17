@@ -8,6 +8,7 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <cstdio>
 #include <cstddef>
@@ -17,6 +18,7 @@
 #include <ctime>
 
 #include "log.h"
+#include "threads.h"
 
 namespace idroid::shm {
 namespace {
@@ -26,22 +28,24 @@ namespace {
 // (large blocks are kept on their own free list by exact page count).
 constexpr uint64_t kArenaSize = 8ull << 30;  // virtual; pages are allocated on touch
 constexpr int kClasses = 16;                 // 32 << 0 .. 32 << 15 (1 MiB)
+constexpr uint64_t kPunchedBit = 1ull << 63;
 
 struct Block {  // header in front of every allocation
-  uint64_t size;  // class size or page-run size
+  uint64_t size;  // class size or page-run size (bit 63: pages past 4 KiB were punched via MADV_REMOVE)
   Block* next;    // free list link
 };
 
-struct alignas(64) SizeClass {
+// Pad each size class to 128 bytes (Apple Silicon L2/SLC cache-line size) to eliminate false sharing.
+struct alignas(128) SizeClass {
   Lock lock;
   Block* head;
 };
 
 struct Header {
-  Lock lock;
+  alignas(128) Lock lock;
   uint64_t bump;  // offset of the first unused byte
-  SizeClass classes[kClasses];
   Block* free_large;
+  SizeClass classes[kClasses];
 };
 
 Header* g_hdr;
@@ -56,11 +60,11 @@ int class_of(size_t n) {
 
 }  // namespace
 
-namespace {
-
 // The calling thread's id, asked for once: gettid() is a system call each time, and every lock
 // taken names its owner.
 thread_local uint32_t t_tid = 0;
+
+namespace {
 
 constexpr uint32_t kWaiters = FUTEX_WAITERS, kTid = FUTEX_TID_MASK;
 // How long a locker sleeps before it looks whether the owner still exists.
@@ -97,7 +101,7 @@ bool thread_alive(uint32_t tid) {
 
 void forked() { t_tid = 0; }
 
-void Lock::lock() {
+void Lock::lock_slow() {
   if (__builtin_expect(t_tid == 0, 0)) t_tid = static_cast<uint32_t>(gettid());
   const uint32_t tid = t_tid;
   bool waited = false, looked = false;
@@ -142,9 +146,8 @@ void Lock::lock() {
   }
 }
 
-void Lock::unlock() {
-  uint32_t v = s_.exchange(0, std::memory_order_release);
-  if (v & kWaiters) syscall(SYS_futex, &s_, FUTEX_WAKE, 1, nullptr, nullptr, 0);
+void Lock::unlock_slow() {
+  syscall(SYS_futex, &s_, FUTEX_WAKE, 1, nullptr, nullptr, 0);
 }
 
 void futex_wake_one(std::atomic<uint32_t>* w) {
@@ -160,7 +163,7 @@ void wake_all(std::atomic<uint32_t>* w) {
   futex_wake_all(w);
 }
 
-bool wait(std::atomic<uint32_t>* w, uint32_t expect, int64_t timeout_ns, bool* interrupted) {
+bool wait_raw(std::atomic<uint32_t>* w, uint32_t expect, int64_t timeout_ns, bool* interrupted) {
   struct timespec ts, *tp = nullptr;
   if (timeout_ns >= 0) {
     ts = {static_cast<time_t>(timeout_ns / 1000000000), static_cast<long>(timeout_ns % 1000000000)};
@@ -169,6 +172,11 @@ bool wait(std::atomic<uint32_t>* w, uint32_t expect, int64_t timeout_ns, bool* i
   long r = syscall(SYS_futex, w, FUTEX_WAIT, expect, tp, nullptr, 0);
   if (interrupted) *interrupted = r < 0 && errno == EINTR;
   return !(r < 0 && errno == ETIMEDOUT);
+}
+
+bool wait(std::atomic<uint32_t>* w, uint32_t expect, int64_t timeout_ns, bool* interrupted) {
+  threads::BlockingGuard bg;
+  return wait_raw(w, expect, timeout_ns, interrupted);
 }
 
 void init() {
@@ -180,13 +188,16 @@ void init() {
   g_base = static_cast<uint8_t*>(p);
   g_hdr = reinterpret_cast<Header*>(g_base);
   new (g_hdr) Header();
-  g_hdr->bump = (sizeof(Header) + 63) & ~63ull;
+  g_hdr->bump = (sizeof(Header) + 127) & ~127ull;
 }
 
-void* alloc(size_t n) {
+namespace {
+
+void* alloc_impl(size_t n, bool zero_bytes) {
   int c = class_of(n + sizeof(Block));
   Block* b = nullptr;
-  bool fresh = false;  // fresh arena memory is already zero (memfd pages)
+  bool fresh = false;    // fresh arena memory is already zero (memfd pages)
+  bool punched = false;  // large block whose pages past 4 KiB were punched via MADV_REMOVE
   if (c >= 0) {
     uint64_t size = 32ull << c;
     {
@@ -216,8 +227,6 @@ void* alloc(size_t n) {
           extra_head = e;
         }
         if (extra_head) {
-          // Publish spares before dropping g_hdr->lock so a concurrent refiller seeing
-          // bump exhausted is guaranteed to find any spares already on the class list.
           Hold ch(g_hdr->classes[c].lock);
           extra_tail->next = g_hdr->classes[c].head;
           g_hdr->classes[c].head = extra_head;
@@ -236,7 +245,11 @@ void* alloc(size_t n) {
     uint64_t size = (n + sizeof(Block) + 4095) & ~4095ull;
     Block** prev = &g_hdr->free_large;
     for (b = g_hdr->free_large; b; prev = &b->next, b = b->next)
-      if (b->size == size) { *prev = b->next; break; }
+      if ((b->size & ~kPunchedBit) == size) {
+        punched = (b->size & kPunchedBit) != 0;
+        *prev = b->next;
+        break;
+      }
     if (!b) {
       fresh = true;
       g_hdr->bump = (g_hdr->bump + 4095) & ~4095ull;
@@ -246,15 +259,29 @@ void* alloc(size_t n) {
     }
     b->size = size;
   }
-  // The block is the caller's alone by now: cleared without the arena's lock, which every
-  // message of every process takes.
   b->next = nullptr;
   void* r = b + 1;
-  if (!fresh) memset(r, 0, b->size - sizeof(Block));
+  if (zero_bytes && !fresh) {
+    // Punched large blocks already have zero pages past the first 4 KiB page; zero only the
+    // first page's tail to avoid re-faulting every punched page back into RAM.
+    const size_t zlen = punched ? std::min(n, static_cast<size_t>(4096 - sizeof(Block))) : n;
+    if (zlen) memset(r, 0, zlen);
+  }
   return r;
 }
 
+}  // namespace
+
+void* alloc(size_t n) { return alloc_impl(n, true); }
+void* alloc_raw(size_t n) { return alloc_impl(n, false); }
+
 void zero(void* p, size_t len) {
+  // Only punch holes via MADV_REMOVE for large buffers (>= 256 KiB): MADV_REMOVE on the shared
+  // arena triggers unmap_mapping_range() and broadcast TLB shootdown IPI1s across all processes.
+  if (len < (256u << 10)) {
+    memset(p, 0, len);
+    return;
+  }
   uintptr_t a = reinterpret_cast<uintptr_t>(p), e = a + len;
   uintptr_t pa = (a + 4095) & ~uintptr_t{4095}, pe = e & ~uintptr_t{4095};
   if (pe <= pa) { memset(p, 0, len); return; }
@@ -267,11 +294,16 @@ void zero(void* p, size_t len) {
 void free(void* p) {
   if (!p) return;
   Block* b = static_cast<Block*>(p) - 1;
-  int c = class_of(b->size);
-  const bool small = c >= 0 && (32ull << c) == b->size;
+  const uint64_t bsize = b->size & ~kPunchedBit;
+  int c = class_of(bsize);
+  const bool small = c >= 0 && (32ull << c) == bsize;
   // Give a large block's pages back to the memfd (before the lock: it is still the
   // caller's alone); the block stays reusable.
-  if (!small) madvise(reinterpret_cast<uint8_t*>(b) + 4096, b->size > 4096 ? b->size - 4096 : 0, MADV_REMOVE);
+  if (!small) {
+    const size_t tail = bsize > 4096 ? bsize - 4096 : 0;
+    const bool punched = tail == 0 || madvise(reinterpret_cast<uint8_t*>(b) + 4096, tail, MADV_REMOVE) == 0;
+    b->size = bsize | (punched ? kPunchedBit : 0);
+  }
   if (small) {
     Hold h(g_hdr->classes[c].lock);
     b->next = g_hdr->classes[c].head;

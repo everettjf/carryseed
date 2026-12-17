@@ -45,6 +45,8 @@ namespace idroid {
 extern char g_exe_path[1024];
 }
 
+extern "C" __attribute__((visibility("hidden"))) int32_t g_fast_self_pid = 0;
+
 namespace idroid::proc {
 const char* g_guest_env[16];
 int g_nguest_env = 0;
@@ -65,8 +67,16 @@ pid_t fork_guest() {
   hostlink::torch_before_fork();
   fileport::before_fork();
   trap::necp_before_fork();
+  trap::codesign_before_fork();
+  kevent::before_fork();
+  iosurface::before_fork();
+  vm::before_fork();
   pid_t child = ::fork();
   const int saved_errno = errno;
+  vm::after_fork();
+  iosurface::after_fork(child == 0);
+  kevent::after_fork(child == 0);
+  trap::codesign_after_fork(child == 0);
   if (child == 0) {
     shm::forked();
     path::fork_child();
@@ -329,6 +339,7 @@ void init_first(int32_t pid) {
   p.asid = 100000;
   p.start_abstime = commpage::absolute_time();
   g_self = 0;
+  g_fast_self_pid = pid;
 }
 
 int32_t self_pid() { return self().pid; }
@@ -345,6 +356,19 @@ bool event_state(int32_t pid, uint32_t* execs, uint32_t* forks, bool* exited, in
   *exited = p->exited;
   *status = p->status;
   return true;
+}
+
+void event_state_batch(const int32_t* pids, EventState* out, int n) {
+  if (n <= 0) return;
+  shm::Hold h(g->lock);
+  for (int i = 0; i < n; ++i) {
+    Proc* p = by_pid(pids[i]);
+    if (!p) {
+      out[i] = {0, 0, 0, false, false};
+    } else {
+      out[i] = {p->execs, p->forks, p->status, p->exited, true};
+    }
+  }
 }
 
 int task_of_pid(int32_t pid) {
@@ -667,9 +691,9 @@ void note_tweak_culprit(const char* dylib_name, bool from_backtrace) {
 // is gone, and libdispatch ends on a breakpoint of its own then, so that the log showed that crash
 // in place of the process's own end, or the parent was told of a signal for an exit. On XNU none
 // of them gets back to its program once exit() has begun.
-static std::atomic<int> g_ending{0};
+std::atomic<int> g_ending{0};
 
-void stay_if_ending() {
+void stay_if_ending_slow() {
   const int by = g_ending.load(std::memory_order_acquire);
   if (by == 0 || by == gettid()) return;
   while (true) pause();  // (until the host ends the process)
@@ -715,6 +739,7 @@ void on_exit(int status) {
   }
   shm::wake_all(&g->events);
   torch::on_process_exit();
+  gpu::release_process(getpid());
   ipc::task_destroy(self().task, self().pid);
   shm::Hold h(g->lock);
   self().task_gone = true;
@@ -908,6 +933,18 @@ void shed_under_pressure() {
 // then tells the guest, which reaps them) and ends their tasks. Returns whether this
 // process has children that run.
 bool poll_children() {
+  // Fast path: one lock-free waitid(P_ALL) checks whether ANY child has exited without
+  // acquiring the shared proc-table lock or looping waitid(P_PID) over 100+ launchd children.
+  siginfo_t any_si{};
+  int any_r = waitid(P_ALL, 0, &any_si, WEXITED | WNOHANG | WNOWAIT);
+  if (any_r != 0 && errno == ECHILD) {
+    if (self().pid == 1) shed_under_pressure();
+    return false;
+  }
+  if (any_r == 0 && any_si.si_pid == 0) {
+    if (self().pid == 1) shed_under_pressure();
+    return true;
+  }
   struct Child { int slot; pid_t host; int32_t pid; };
   static thread_local Child kids[kMaxProcs];
   int n = 0;
@@ -942,6 +979,7 @@ bool poll_children() {
     }
     if (task >= 0) ipc::task_destroy(task, kids[i].pid);
     torch::release_process(static_cast<int32_t>(kids[i].host));
+    gpu::release_process(static_cast<int32_t>(kids[i].host));
     shm::wake_all(&g->events);
   }
   if (self().pid == 1) shed_under_pressure();
@@ -1166,7 +1204,10 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
     {
       shm::Hold h(g->lock);
       Proc& p = g->procs[pslot];
-      if (p.used && p.pid == pid) p.host_pid = host;
+      if (p.used && p.pid == pid) {
+        p.host_pid = host;
+        kevent::watch_processes();
+      }
     }
     if (want_setpgroup) {
       trap::Sys pr = proc::setpgid(pid, spawn_pgroup);
@@ -1189,6 +1230,7 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
   // Child (or exec in place).
   if (!setexec) {
     g_self = pslot;
+    g_fast_self_pid = pid;
     {
       shm::Hold h(g->lock);
       g->procs[pslot].host_pid = getpid();
@@ -1332,11 +1374,15 @@ trap::Sys fork() {
   if (host > 0) {
     shm::Hold h(g->lock);
     Proc& p = g->procs[pslot];
-    if (p.used && p.pid == pid) p.host_pid = host;
+    if (p.used && p.pid == pid) {
+      p.host_pid = host;
+      kevent::watch_processes();
+    }
     ILOG(kTrap, "  fork -> pid %d (host %d, task %d)", pid, host, slot);
     return trap::Sys::ok(static_cast<uint64_t>(pid), 0);
   }
   g_self = pslot;
+  g_fast_self_pid = pid;
   {
     shm::Hold h(g->lock);
     g->procs[pslot].host_pid = getpid();
@@ -1712,7 +1758,10 @@ void reap_auto_reaped_children() {
       }
     }
     if (reap_task >= 0) ipc::task_destroy(reap_task, out_pid);
-    if (WIFEXITED(st) || WIFSIGNALED(st)) torch::release_process(static_cast<int32_t>(r));
+    if (WIFEXITED(st) || WIFSIGNALED(st)) {
+      torch::release_process(static_cast<int32_t>(r));
+      gpu::release_process(static_cast<int32_t>(r));
+    }
   }
 }
 
@@ -1754,7 +1803,10 @@ trap::Sys wait4(trap::Ctx& c, const uint64_t* a) {
       }
     }
     if (reap_task >= 0) ipc::task_destroy(reap_task, out_pid);  // when the child could not (killed)
-    if (WIFEXITED(st) || WIFSIGNALED(st)) torch::release_process(static_cast<int32_t>(r));
+    if (WIFEXITED(st) || WIFSIGNALED(st)) {
+      torch::release_process(static_cast<int32_t>(r));
+      gpu::release_process(static_cast<int32_t>(r));
+    }
     if (autoreap && (WIFEXITED(st) || WIFSIGNALED(st))) continue;
     int dst = wait_status_to_darwin(st);
     if (a[1]) memcpy(reinterpret_cast<void*>(a[1]), &dst, 4);

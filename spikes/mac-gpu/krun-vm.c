@@ -261,6 +261,7 @@ int main(int argc, char** argv) {
   const bool debug_shell = shell_env && !strcmp(shell_env, "1");
   int cl = snprintf(cmdline, sizeof cmdline,
                     "console=hvc0 root=/dev/vda ro rootfstype=ext4 init=/sbin/carryseed-init quiet "
+                    "mitigations=off nowatchdog "
                     "hugepagesz=1G hugepages=2 hugetlb_boot_zeroed carryseed.gpu=vsock:2:5555%s%s%s%s%s%s%s%s",
                     refresh,
                     extra && *extra ? " carryseed.args=" : "", extra && *extra ? extra : "",
@@ -274,7 +275,9 @@ int main(int argc, char** argv) {
   CALL(krun_set_kernel, ctx, image, 0 /* KRUN_KERNEL_FORMAT_RAW */, NULL, cmdline);
   CALL(krun_disable_implicit_init, ctx);
   CALL(krun_add_disk2, ctx, "root", rootfs, 0 /* KRUN_DISK_FORMAT_RAW */, true);
-  CALL(krun_add_disk2, ctx, "data", data, 0, false);
+  // SyncMode::Relaxed (1) uses POSIX fsync() instead of macOS F_FULLFSYNC on APFS, avoiding
+  // 5-15 ms NVMe cache barrier stalls on every iOS SQLite/plist commit while keeping fsync durability.
+  CALL(krun_add_disk3, ctx, "data", data, 0 /* KRUN_DISK_FORMAT_RAW */, false, false, 1u);
   if (net) {
     uint8_t mac[6] = {0x5a, 0x94, 0xef, 0xe4, 0x0c, 0xee};
     const uint32_t features = 1u << 0 | 1u << 1 | 1u << 7 | 1u << 10 | 1u << 11 | 1u << 14;  // COMPAT_NET_FEATURES

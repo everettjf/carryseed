@@ -47,6 +47,8 @@ final class CameraLink: @unchecked Sendable {
     private var sending = false
     private var shutter = false
     private var lastFrame: UInt64 = 0
+    // Reused across frames so 30 fps camera capture does not churn ~41 MB/s of heap Data buffers.
+    private var packet = Data(count: 9 + width * height * 3 / 2)
 
     @MainActor func choose(_ source: Source, movie: URL? = nil) {
         if let movie { device.set(movie.path, forKey: "CameraVideoPath") }
@@ -123,22 +125,38 @@ final class CameraLink: @unchecked Sendable {
               let image = input?.scaled(pixel),
               CVPixelBufferLockBaseAddress(image, .readOnly) == kCVReturnSuccess else { return }
         defer { CVPixelBufferUnlockBaseAddress(image, .readOnly) }
-        var packet = Data(capacity: 9 + width * height * 3 / 2)
-        packet.append(shutter ? 1 : 0)
-        appendLE(Int64(now), to: &packet)
-        // Packed Y followed by interleaved CbCr. Neither plane carries row padding.
-        for plane in 0...1 {
-            guard let base = CVPixelBufferGetBaseAddressOfPlane(image, plane) else { return }
-            let stride = CVPixelBufferGetBytesPerRowOfPlane(image, plane)
-            for row in 0..<(height >> plane) {
-                packet.append((base + row * stride).assumingMemoryBound(to: UInt8.self), count: width)
+        // Pack header + tightly packed Y and interleaved CbCr into the reused buffer.
+        // Fast-path a single whole-plane memcpy whenever the pixel buffer has no row padding.
+        let ok = packet.withUnsafeMutableBytes { raw -> Bool in
+            guard let dst = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return false }
+            dst[0] = shutter ? 1 : 0
+            var ts = Int64(now).littleEndian
+            memcpy(dst + 1, &ts, 8)
+            var outOffset = 9
+            for plane in 0...1 {
+                guard let base = CVPixelBufferGetBaseAddressOfPlane(image, plane) else { return false }
+                let stride = CVPixelBufferGetBytesPerRowOfPlane(image, plane)
+                let rows = height >> plane
+                if stride == width {
+                    let bytes = rows * width
+                    memcpy(dst + outOffset, base, bytes)
+                    outOffset += bytes
+                } else {
+                    for row in 0..<rows {
+                        memcpy(dst + outOffset, base + row * stride, width)
+                        outOffset += width
+                    }
+                }
             }
+            return true
         }
+        guard ok else { return }
         shutter = false
         lastFrame = now
         sending = true
-        sender.async { [packet, fd] in
-            if !writeCamera(fd, packet) { shutdown(fd, SHUT_RDWR) }
+        let fd = self.fd
+        sender.async {
+            if !writeCamera(fd, self.packet) { shutdown(fd, SHUT_RDWR) }
             self.frames.async { self.sending = false }
         }
     }

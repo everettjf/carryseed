@@ -2,6 +2,7 @@
 
 // proc_info: the queries about this process that libSystem, libdispatch and Foundation
 // make about themselves.
+#include <fcntl.h>
 #include <unistd.h>
 
 #include <cstdio>
@@ -13,6 +14,7 @@
 #include "identity.h"
 #include "loader.h"
 #include "log.h"
+#include "path.h"
 #include "trap.h"
 #include "proc.h"
 
@@ -32,6 +34,39 @@ const char* exe_name(const char* path) {
 
 time_t g_start = time(nullptr);
 
+bool next_stat_tok(const char*& p, const char* e, const char** s_out, const char** e_out) {
+  while (p < e && (*p == ' ' || *p == '\t')) ++p;
+  if (p >= e || *p == '\n' || *p == '\r') return false;
+  *s_out = p;
+  while (p < e && *p != ' ' && *p != '\t' && *p != '\n' && *p != '\r') ++p;
+  *e_out = p;
+  return true;
+}
+
+bool parse_u64_tok(const char* s, const char* e, uint64_t* out) {
+  if (s >= e) return false;
+  uint64_t v = 0;
+  for (; s < e; ++s) {
+    if (*s < '0' || *s > '9') return false;
+    v = v * 10 + static_cast<uint64_t>(*s - '0');
+  }
+  *out = v;
+  return true;
+}
+
+bool parse_i64_tok(const char* s, const char* e, int64_t* out) {
+  if (s >= e) return false;
+  bool neg = false;
+  if (*s == '-') {
+    neg = true;
+    ++s;
+  }
+  uint64_t v = 0;
+  if (!parse_u64_tok(s, e, &v)) return false;
+  *out = neg ? -static_cast<int64_t>(v) : static_cast<int64_t>(v);
+  return true;
+}
+
 // Darwin sys/proc_info.h, proc_taskinfo. Linux /proc/PID/stat fields 14,
 // 15, 20 and 24 are CPU ticks, thread count and resident pages. Skip comm
 // through its last ')' since executable names may contain spaces and ')'.
@@ -42,18 +77,36 @@ void task_counters(int pid, uint8_t* b) {
   static const long page_size = sysconf(_SC_PAGESIZE);
   if (clk_tck <= 0 || page_size <= 0) return;
   char path[64], line[1024];
-  snprintf(path, sizeof path, "/proc/%d/stat", hp);
-  FILE* file = fopen(path, "re");
-  if (!file) return;
-  const char* end = fgets(line, sizeof line, file) ? strrchr(line, ')') : nullptr;
-  fclose(file);
+  path::format_proc_pid(path, sizeof path, hp, "/stat");
+  int fd = open(path, O_RDONLY | O_CLOEXEC);
+  if (fd < 0) return;
+  ssize_t nr = read(fd, line, sizeof line - 1);
+  close(fd);
+  if (nr <= 0) return;
+  line[nr] = '\0';
+  const char* end = strrchr(line, ')');
   if (!end) return;
-  unsigned long long user = 0, system = 0;
-  long long pages = 0;
+  uint64_t user = 0, system = 0;
+  int64_t pages = 0;
   int threads = 0;
-  if (sscanf(end + 1, " %*c %*d %*d %*d %*d %*d %*u %*llu %*llu %*llu %*llu %llu %llu"
-                      " %*lld %*lld %*ld %*ld %d %*ld %*llu %*llu %lld",
-             &user, &system, &threads, &pages) != 4) return;
+  const char* p = end + 1;
+  const char* lim = line + nr;
+  for (int field = 3; field <= 24; ++field) {
+    const char *ts = nullptr, *te = nullptr;
+    if (!next_stat_tok(p, lim, &ts, &te)) return;
+    switch (field) {
+      case 14: if (!parse_u64_tok(ts, te, &user)) return; break;
+      case 15: if (!parse_u64_tok(ts, te, &system)) return; break;
+      case 20: {
+        int64_t t = 0;
+        if (!parse_i64_tok(ts, te, &t)) return;
+        threads = static_cast<int>(t);
+        break;
+      }
+      case 24: if (!parse_i64_tok(ts, te, &pages)) return; break;
+      default: break;
+    }
+  }
   if (pages < 0) pages = 0;
   if (threads < 0) threads = 0;
   const uint64_t hz = static_cast<uint64_t>(clk_tck);

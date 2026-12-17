@@ -73,6 +73,10 @@ func connectUnix(_ path: String) -> Int32? {
     guard fd >= 0 else { return nil }
     var one: Int32 = 1
     _ = setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+    // Raise macOS AF_UNIX stream buffers from the 8 KiB default to 256 KiB for panel/audio/camera.
+    var bufSize: Int32 = 256 * 1024
+    _ = setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &bufSize, socklen_t(MemoryLayout<Int32>.size))
+    _ = setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &bufSize, socklen_t(MemoryLayout<Int32>.size))
     let connected = withUnsafePointer(to: &address) {
         $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
             connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) == 0
@@ -119,10 +123,17 @@ final class PortBridge: @unchecked Sendable {
         blocking(client)
         var one: Int32 = 1
         _ = setsockopt(guest, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+        var bufSize: Int32 = 256 * 1024
+        _ = setsockopt(client, SOL_SOCKET, SO_SNDBUF, &bufSize, socklen_t(MemoryLayout<Int32>.size))
+        _ = setsockopt(client, SOL_SOCKET, SO_RCVBUF, &bufSize, socklen_t(MemoryLayout<Int32>.size))
         let done = DispatchGroup()
         for (source, destination) in [(client, guest), (guest, client)] {
             done.enter()
-            Thread.detachNewThread { copy(from: source, to: destination); done.leave() }
+            Thread.detachNewThread {
+                pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0)
+                copy(from: source, to: destination)
+                done.leave()
+            }
         }
         done.notify(queue: .global()) { close(client); close(guest) }
     }
@@ -143,6 +154,8 @@ final class PortBridge: @unchecked Sendable {
 final class GuestVM: NSObject {
     let device: Device
     let displaySocket = HostDisplaySocket()
+    let panelSocket = HostDisplaySocket()
+    let audioSocket = HostDisplaySocket()
     var shouldStart: (() -> Bool)?
     var webPanelURL: URL? {
         guard running, ports.count == 5 else { return nil }
@@ -190,7 +203,7 @@ final class GuestVM: NSObject {
         let total = Int(ProcessInfo.processInfo.physicalMemory / mib)
         return 4096...max(4096, (total - 4096) / 1024 * 1024)
     }()
-    static var defaultCPU: Int { min(max(2, ProcessInfo.processInfo.activeProcessorCount - 2), 8) }
+    static var defaultCPU: Int { min(max(2, ProcessInfo.processInfo.activeProcessorCount - 2), 10) }
     static var defaultMemory: Int { min(8192, max(4096, Int(ProcessInfo.processInfo.physicalMemory / mib / 2))) }
     private(set) var cpu = 0
     private(set) var memory = 0
@@ -230,32 +243,38 @@ final class GuestVM: NSObject {
         changed?()
     }
 
-    private func prepareDisk(reset: Bool) throws {
+    nonisolated private static func prepareStorage(disk: URL, log: URL, reset: Bool) throws -> FileHandle? {
+        let fm = FileManager.default
         let directory = disk.deletingLastPathComponent()
-        try files.createDirectory(at: directory, withIntermediateDirectories: true)
-        diskLock = try Device.lock(directory)
-        // Probe before changing the disk or logs. krun-vm takes this lock itself at launch.
-        let probe = try Device.lockDisk(directory)
-        defer { try? probe?.close() }
-        if reset && files.fileExists(atPath: disk.path) { try files.removeItem(at: disk) }
-        let fd = open(disk.path, O_CREAT | O_EXCL | O_RDWR, 0o600)
-        if fd < 0 && errno == EEXIST { return }
-        guard fd >= 0 else { throw systemError() }
-        defer { close(fd) }
-        if ftruncate(fd, 64 << 30) != 0 {
-            let error = systemError()
-            try? files.removeItem(at: disk)
+        try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+        let lock = try Device.lock(directory)
+        do {
+            // Probe before changing the disk or logs. krun-vm takes this lock itself at launch.
+            let probe = try Device.lockDisk(directory)
+            defer { try? probe?.close() }
+            if reset && fm.fileExists(atPath: disk.path) { try fm.removeItem(at: disk) }
+            let fd = open(disk.path, O_CREAT | O_EXCL | O_RDWR, 0o600)
+            if fd >= 0 {
+                defer { close(fd) }
+                if ftruncate(fd, 64 << 30) != 0 {
+                    let error = systemError()
+                    try? fm.removeItem(at: disk)
+                    throw error
+                }
+            } else if errno != EEXIST {
+                throw systemError()
+            }
+            let logDir = log.deletingLastPathComponent()
+            try fm.createDirectory(at: logDir, withIntermediateDirectories: true)
+            if fm.fileExists(atPath: log.path) {
+                let previous = logDir.appendingPathComponent("vm.previous.log")
+                if fm.fileExists(atPath: previous.path) { try fm.removeItem(at: previous) }
+                try fm.moveItem(at: log, to: previous)
+            }
+            return lock
+        } catch {
+            try? lock.close()
             throw error
-        }
-    }
-
-    private func rotateLog() throws {
-        let directory = log.deletingLastPathComponent()
-        try files.createDirectory(at: directory, withIntermediateDirectories: true)
-        if files.fileExists(atPath: log.path) {
-            let previous = directory.appendingPathComponent("vm.previous.log")
-            if files.fileExists(atPath: previous.path) { try files.removeItem(at: previous) }
-            try files.moveItem(at: log, to: previous)
         }
     }
 
@@ -279,27 +298,39 @@ final class GuestVM: NSObject {
             report("Failed", "This copy of Carryseed is incomplete. Download it again from carryseed’s releases.")
             return
         }
-        do {
-            try prepareDisk(reset: reset)
-            try rotateLog()
-            try prepareBridges()
-            let boot = GPUBoot()
-            gpu = boot
-            report("Starting")
-            Task {
-                let reason = await boot.run(bin: gpuBin, resources: resources, disk: disk, log: log,
-                                            cpu: cpu, memory: memory, model: device.model, bridges: bridges,
-                                            display: displaySocket, packages: packages) { report("Running") }
+        let boot = GPUBoot()
+        gpu = boot
+        report("Starting")
+        let diskURL = disk, logURL = log, model = device.model, pkg = packages
+        let cpus = cpu, mem = memory
+        Task {
+            do {
+                diskLock = try await Task.detached(priority: .userInitiated) {
+                    try GuestVM.prepareStorage(disk: diskURL, log: logURL, reset: reset)
+                }.value
+                try prepareBridges()
+            } catch {
                 gpu = nil
                 diskLock = nil
                 let callbacks = stopCallbacks
                 stopCallbacks.removeAll()
-                if let reason { report("Failed", reason) }
-                else if callbacks.isEmpty { report("Failed", "Linux shut down unexpectedly.") }
-                else { report("Stopped") }
+                report("Failed", error.localizedDescription)
                 callbacks.forEach { $0(true) }
+                return
             }
-        } catch { diskLock = nil; report("Failed", error.localizedDescription) }
+            let reason = await boot.run(bin: gpuBin, resources: resources, disk: diskURL, log: logURL,
+                                        cpu: cpus, memory: mem, model: model, bridges: bridges,
+                                        display: displaySocket, panelSocket: panelSocket,
+                                        audioSocket: audioSocket, packages: pkg) { report("Running") }
+            gpu = nil
+            diskLock = nil
+            let callbacks = stopCallbacks
+            stopCallbacks.removeAll()
+            if let reason { report("Failed", reason) }
+            else if callbacks.isEmpty { report("Failed", "Linux shut down unexpectedly.") }
+            else { report("Stopped") }
+            callbacks.forEach { $0(true) }
+        }
     }
 
     func stop(_ completion: @escaping (Bool) -> Void) {
@@ -333,7 +364,9 @@ private final class GPUBoot {
     // krun-vm (spikes/mac-gpu/krun-vm.c): the guest's RAM in shared memory, gpu-host over it, and
     // libkrun's VM with every port a socket in `sockets`. gpu-host's output goes to its log.
     func run(bin: URL, resources: URL, disk: URL, log: URL, cpu: Int, memory: Int,
-             model: DeviceModel, bridges: [PortBridge], display: HostDisplaySocket, packages: String?, ready: () -> Void) async -> String? {
+             model: DeviceModel, bridges: [PortBridge], display: HostDisplaySocket,
+             panelSocket: HostDisplaySocket, audioSocket: HostDisplaySocket,
+             packages: String?, ready: () -> Void) async -> String? {
         guard !stopRequested else { return nil }
         let home = disk.deletingLastPathComponent().appendingPathComponent("gpu")
         let hostLog = log.deletingLastPathComponent().appendingPathComponent("gpu-host.log")
@@ -348,6 +381,10 @@ private final class GPUBoot {
             var env = ProcessInfo.processInfo.environment
             env["HOME"] = home.path
             env["TMPDIR"] = home.path
+            // Persistent MTLBinaryArchive cache across boots (reims-vgpu-metal).
+            if env["CARRYSEED_METAL_ARCHIVE"] == nil {
+                env["CARRYSEED_METAL_ARCHIVE"] = home.appendingPathComponent("metal-pipeline-cache.metallib").path
+            }
             // The guest's network: gvproxy's NAT (bundle-gpu.sh).
             env["CARRYSEED_GVPROXY"] = bin.appendingPathComponent("gvproxy").path
             // The screen straight from gpu-host's layer into the window (main.swift's HostDisplay).
@@ -385,11 +422,13 @@ private final class GPUBoot {
                     throw NSError(domain: "Carryseed", code: 1, userInfo: [
                         NSLocalizedDescriptionKey: "The VM did not start within 15 seconds. See \(hostLog.path)."])
                 }
-                try await Task.sleep(for: .milliseconds(100))
+                try await Task.sleep(for: .milliseconds(5))
             }
             if vm.isRunning && !stopRequested {
                 for bridge in bridges { bridge.forward = "\(sockets)/\(bridge.guestPort).sock" }
                 display.path = "\(sockets)/display.sock"
+                panelSocket.path = "\(sockets)/27042.sock"
+                audioSocket.path = "\(sockets)/27043.sock"
                 ready()
             }
             // The first event wins: the VM's exit, or a stop.
@@ -398,6 +437,8 @@ private final class GPUBoot {
 
         bridges.forEach { $0.forward = nil }
         display.path = nil
+        panelSocket.path = nil
+        audioSocket.path = nil
         if vm.isRunning {
             // The guest's own shutdown (vm/init: port 27044; iOS shuts down as at its Power Off,
             // for up to 8 seconds, then Linux), then krun-vm's end.

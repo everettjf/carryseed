@@ -24,6 +24,14 @@ void* shared_slot(const char* name, size_t size);
 // process's counters. False if there is no such process.
 std::atomic<uint32_t>* events_word();
 bool event_state(int32_t pid, uint32_t* execs, uint32_t* forks, bool* exited, int32_t* status);
+struct EventState {
+  uint32_t execs, forks;
+  int32_t status;
+  bool exited;
+  bool found;
+};
+// Batched event_state lookup under a single shared proc-table lock acquisition.
+void event_state_batch(const int32_t* pids, EventState* out, int n);
 
 // Replaces this process's guest image with `path` and enters it (dyld). The strings are
 // copied before the old image goes. Used by the first process, posix_spawn's child and
@@ -36,7 +44,11 @@ void on_exit(int status);
 // so the safe-mode notice can report which tweak to remove in Sileo.
 void note_tweak_culprit(const char* dylib_name, bool from_backtrace);
 // Does not return on a thread of a process that another of its threads is ending.
-void stay_if_ending();
+extern std::atomic<int> g_ending;
+void stay_if_ending_slow();
+inline void stay_if_ending() {
+  if (__builtin_expect(g_ending.load(std::memory_order_acquire) != 0, 0)) stay_if_ending_slow();
+}
 
 trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a);
 trap::Sys execve(trap::Ctx& c, const uint64_t* a);

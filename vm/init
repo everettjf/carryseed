@@ -70,7 +70,25 @@ shutdown() {
 # EXIT also covers failures during early boot.
 trap shutdown EXIT TERM INT "$power_signal"
 mount -t proc proc /proc
-device=$(tr ' ' '\n' < /proc/cmdline | sed -n 's/^carryseed\.device=//p')
+mount -t sysfs sysfs /sys
+mountpoint -q /dev || mount -t devtmpfs devtmpfs /dev
+device=""
+gpu_host=""
+kernel_args=""
+packages=""
+refresh=""
+debug_shell=0
+read -r cmdline < /proc/cmdline || cmdline=""
+for tok in $cmdline; do
+    case "$tok" in
+        carryseed.device=*) device=${tok#carryseed.device=} ;;
+        carryseed.gpu=*) gpu_host=${tok#carryseed.gpu=} ;;
+        carryseed.args=*) kernel_args=$(printf '%s' "${tok#carryseed.args=}" | tr , ' ') ;;
+        carryseed.packages=*) packages=${tok#carryseed.packages=} ;;
+        carryseed.refresh=*) refresh=${tok#carryseed.refresh=} ;;
+        carryseed.shell=1) debug_shell=1 ;;
+    esac
+done
 # Which models there are is the model table's to say (tools/fwprep/devices.json, which
 # docker/entrypoint.sh asks, and stops at a model it has not): a name here only has to look
 # like one. Without a name, the first iPhone.
@@ -78,20 +96,10 @@ case "$device" in
     ""|*[!A-Za-z0-9,]*) export IDROID_DEVICE=iPhone14,7 ;;
     *) export IDROID_DEVICE="$device" ;;
 esac
-mount -t sysfs sysfs /sys
-mountpoint -q /dev || mount -t devtmpfs devtmpfs /dev
-# libkrun's console is virtio's hvc0. carryseed.gpu= names the Mac's GPU host (vsock:2:PORT).
-gpu_host=$(sed -n 's/.*carryseed\.gpu=\([^ ]*\).*/\1/p' /proc/cmdline)
-# carryseed.args= (development, krun-vm's CARRYSEED_KERNEL_ARGS): more ikernel arguments, commas
-# between them.
-kernel_args=$(sed -n 's/.*carryseed\.args=\([^ ]*\).*/\1/p' /proc/cmdline | tr , ' ')
-# carryseed.packages= (krun-vm's CARRYSEED_PACKAGES, the Mac app's Settings): "sileo" or
-# "sileo,tweaks" (rootless), or "roothide", the packages docker/entrypoint.sh sets up, or
-# "remove" to delete them.
-packages=$(sed -n 's/.*carryseed\.packages=\([a-z,]*\).*/\1/p' /proc/cmdline)
-# carryseed.refresh= (krun-vm's CARRYSEED_REFRESH): the Mac's screen's rate, in Hz, in place of 60.
-refresh=$(sed -n 's/.*carryseed\.refresh=\([0-9]*\).*/\1/p' /proc/cmdline)
-[ -z "$refresh" ] || export IDROID_REFRESH="$refresh"
+case "$refresh" in
+    ""|*[!0-9]*) ;;
+    *) export IDROID_REFRESH="$refresh" ;;
+esac
 exec >/dev/hvc0 2>&1
 log "Mounting writable directories"
 for dir in /run /tmp /var/tmp /var/log /root; do
@@ -103,11 +111,50 @@ mkdir -p /dev/shm /dev/pts
 mount -t tmpfs tmpfs /dev/shm
 mount -t devpts devpts /dev/pts
 busybox hostname carryseed
+# Allow ikernel's per-thread iOS QoS niceness to schedule across sessions (launchd daemons vs apps).
+[ -w /proc/sys/kernel/sched_autogroup_enabled ] && echo 0 > /proc/sys/kernel/sched_autogroup_enabled || true
+# Prevent 2 MiB THP fragmentation/compaction/allocstall storms across small iOS mappings,
+# retain ext4 inode/dentry cache for app launches, and tune swap/reclaim for zram.
+[ -w /proc/sys/vm/compaction_proactiveness ] && echo 0 > /proc/sys/vm/compaction_proactiveness || true
+[ -w /proc/sys/vm/vfs_cache_pressure ] && echo 50 > /proc/sys/vm/vfs_cache_pressure || true
+[ -w /proc/sys/vm/watermark_boost_factor ] && echo 0 > /proc/sys/vm/watermark_boost_factor || true
+[ -w /proc/sys/vm/page-cluster ] && echo 0 > /proc/sys/vm/page-cluster || true
+[ -w /proc/sys/vm/swappiness ] && echo 60 > /proc/sys/vm/swappiness || true
+[ -w /sys/kernel/mm/transparent_hugepage/enabled ] && echo madvise > /sys/kernel/mm/transparent_hugepage/enabled || true
+[ -w /sys/kernel/mm/transparent_hugepage/defrag ] && echo madvise > /sys/kernel/mm/transparent_hugepage/defrag || true
+# Enable LZ4 zram swap and spread virtio IRQs in the background so mkswap/swapon and /proc
+# scans overlap with mounting /data and starting iOS.
+(
+    if [ -e /sys/block/zram0/disksize ]; then
+        mem_kb=0
+        while read -r k v _; do
+            if [ "$k" = "MemTotal:" ]; then mem_kb=$v; break; fi
+        done < /proc/meminfo
+        zram_mb=$((mem_kb * 40 / 100 / 1024))
+        [ "$zram_mb" -gt 4096 ] && zram_mb=4096
+        if [ "$zram_mb" -ge 512 ]; then
+            echo lz4 > /sys/block/zram0/comp_algorithm 2>/dev/null || true
+            echo "${zram_mb}M" > /sys/block/zram0/disksize 2>/dev/null && \
+                mkswap /dev/zram0 >/dev/null 2>&1 && \
+                swapon -p 100 /dev/zram0 2>/dev/null || true
+        fi
+    fi
+    ncpus=$(nproc 2>/dev/null || echo 1)
+    if [ "$ncpus" -gt 1 ]; then
+        cpu_idx=0
+        for irq in $(awk '/virtio/ { gsub(/:/, "", $1); print $1 }' /proc/interrupts 2>/dev/null); do
+            if [ -w "/proc/irq/$irq/smp_affinity_list" ]; then
+                echo "$cpu_idx" > "/proc/irq/$irq/smp_affinity_list" 2>/dev/null || true
+                cpu_idx=$(( (cpu_idx + 1) % ncpus ))
+            fi
+        done
+    fi
+) &
 # A direct host shutdown signal also works without an ACPI event daemon.
 socat VSOCK-LISTEN:27044,reuseaddr EXEC:'/bin/kill -TERM 1' &
 # carryseed.shell=1 (development, krun-vm's CARRYSEED_DEBUG_SHELL): a root shell on vsock 27047,
 # which krun-vm offers only on its own sockets directory.
-if grep -qw 'carryseed\.shell=1' /proc/cmdline; then
+if [ "$debug_shell" = 1 ]; then
     socat VSOCK-LISTEN:27047,reuseaddr,fork EXEC:/bin/sh,stderr &
 fi
 log "Configuring networking"
@@ -116,47 +163,71 @@ ip link set lo up
 network=
 if [ -e /sys/class/net/eth0 ]; then
     ip link set eth0 up
-    # Beside the disk's check; the service starts once both are done.
-    busybox udhcpc -i eth0 -q -n -s /sbin/carryseed-dhcp &
-    network=$!
+    # Run DHCP beside the disk check and Carryseed's warm-boot setup; entrypoint.sh waits before
+    # downloads or exec ikernel so the 140 ms lease round-trip overlaps pre-boot work.
+    (busybox udhcpc -i eth0 -q -n -s /sbin/carryseed-dhcp; : > /run/dhcp.done) &
+    export IDROID_DHCP_WAIT=/run/dhcp.done
 else
     log "No network device"
 fi
 log "Checking data disk"
 test -b /dev/vdb
-if ! dumpe2fs -h /dev/vdb >/dev/null 2>&1; then
+fs_info=$(dumpe2fs -h /dev/vdb 2>/dev/null || true)
+if [ -z "$fs_info" ]; then
     # A failed probe alone could also mean a damaged filesystem or I/O error.
     cmp -n 1048576 /dev/vdb /dev/zero || { log "Unrecognized nonempty disk, refusing to format"; exit 1; }
     log "Formatting new data disk"
     mkfs.ext4 -F -L carryseed-data /dev/vdb
+    fs_info="Filesystem state: clean"
 fi
-# A VM that ended without shutting down (the Mac lost power, the VM was killed) can leave the
-# filesystem needing repair: e2fsck mends what it safely can by itself (-p, quick on a clean
-# disk), and what it cannot, answering yes (-y). 1 and 2 mean it fixed something.
-set +e
-e2fsck -p /dev/vdb
-status=$?
-if [ "$status" -ge 4 ]; then
-    log "Data disk needs repair beyond the automatic one (e2fsck $status); repairing"
-    e2fsck -fy /dev/vdb
-    status=$?
-fi
-set -e
-case $status in
-0) ;;
-1|2|3) log "Data disk repaired" ;;
-*) log "Data disk could not be fully repaired (e2fsck $status)" ;;
+# Skip e2fsck on a cleanly unmounted filesystem with no pending journal recovery; otherwise
+# run e2fsck -p (and -fy if it needs repair beyond automatic).
+need_fsck=1
+case "$fs_info" in
+    *"Filesystem state:"*clean*)
+        case "$fs_info" in
+            *needs_recovery*) need_fsck=1 ;;
+            *) need_fsck=0 ;;
+        esac
+        ;;
 esac
-mount -t ext4 /dev/vdb /data
-# iOS reads its shared cache and frameworks by page faults all over large files. 1 MiB of
-# read-ahead (128 KiB by default) halves the requests that takes, at boot and when apps open.
+if [ "$need_fsck" = 1 ]; then
+    set +e
+    e2fsck -p /dev/vdb
+    status=$?
+    if [ "$status" -ge 4 ]; then
+        log "Data disk needs repair beyond the automatic one (e2fsck $status); repairing"
+        e2fsck -fy /dev/vdb
+        status=$?
+    fi
+    set -e
+    case $status in
+    0) ;;
+    1|2|3) log "Data disk repaired" ;;
+    *) log "Data disk could not be fully repaired (e2fsck $status)" ;;
+    esac
+fi
+mount -t ext4 -o noatime,nodiratime,commit=30 /dev/vdb /data
+# Virtualized NVMe/APFS block devices do not benefit from mq-deadline's global lock; use none
+# and let completions finish locally within the shared-LLC cluster (rq_affinity=1 avoids cross-vCPU
+# IPI1 storms on every read). Larger read-ahead halves page-fault I/O bursts.
+for blk in vda vdb; do
+    [ -w "/sys/block/$blk/queue/scheduler" ] && echo none > "/sys/block/$blk/queue/scheduler" 2>/dev/null || true
+    [ -w "/sys/block/$blk/queue/rq_affinity" ] && echo 1 > "/sys/block/$blk/queue/rq_affinity" 2>/dev/null || true
+done
+[ -w /sys/block/vda/queue/read_ahead_kb ] && echo 512 > /sys/block/vda/queue/read_ahead_kb 2>/dev/null || true
 echo 1024 > /sys/block/vdb/queue/read_ahead_kb
-[ -z "$network" ] || wait "$network"
 [ -z "$gpu_host" ] || export IDROID_GPU_HOST="$gpu_host"
 [ -z "$kernel_args" ] || export IDROID_ARGS="$kernel_args"
 [ -z "$packages" ] || export IDROID_PACKAGES="$packages"
 log "Starting vsock relay"
-/usr/bin/python3 -I /sbin/carryseed-vsock-relay 27042 27043 8080 27045 27046 &
+# Panel (27042) and audio (27043) are accepted directly by ikernel over AF_VSOCK (zero relay hops);
+# vsock-relay handles the web panel (8080), volume (27045), and camera (27046).
+if head -c 2 /sbin/carryseed-vsock-relay 2>/dev/null | grep -q '^#!'; then
+    /usr/bin/python3 -I /sbin/carryseed-vsock-relay 8080 27045 27046 &
+else
+    /sbin/carryseed-vsock-relay 8080 27045 27046 &
+fi
 log "Starting Carryseed"
 /usr/bin/tini -s -g -- /opt/idroid/docker/entrypoint.sh &
 service=$!

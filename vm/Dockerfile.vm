@@ -1,4 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+FROM debian:bookworm-slim AS relay-build
+RUN apt-get update -qq && apt-get install -y --no-install-recommends gcc libc6-dev linux-libc-dev \
+    && rm -rf /var/lib/apt/lists/*
+COPY vm/vsock-relay.c /tmp/vsock-relay.c
+RUN gcc -O3 -pthread -s -o /tmp/carryseed-vsock-relay /tmp/vsock-relay.c
+
 FROM carryseed-guest
 RUN apt-get update -qq && apt-get install -y --no-install-recommends \
       busybox procps diffutils socat e2fsprogs iproute2 util-linux mount zstd \
@@ -8,5 +14,5 @@ RUN apt-get update -qq && apt-get install -y --no-install-recommends \
     && socat -hh | grep -i vsock-listen
 COPY vm/init /sbin/carryseed-init
 COPY vm/udhcpc /sbin/carryseed-dhcp
-COPY vm/vsock-relay /sbin/carryseed-vsock-relay
+COPY --from=relay-build /tmp/carryseed-vsock-relay /sbin/carryseed-vsock-relay
 RUN chmod 755 /sbin/carryseed-init /sbin/carryseed-dhcp /sbin/carryseed-vsock-relay

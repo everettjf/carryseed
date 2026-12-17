@@ -62,7 +62,7 @@ final class Device {
     var cpu: Int { setting("vmCPU", GuestVM.defaultCPU, GuestVM.cpuRange) }
     var memory: Int { (setting("vmMemory", model.defaultMemory, GuestVM.memoryRange) + 1023) / 1024 * 1024 }
 
-    static func lock(_ folder: URL) throws -> FileHandle {
+    nonisolated static func lock(_ folder: URL) throws -> FileHandle {
         let fd = open(folder.appendingPathComponent("vm.lock").path,
                       O_CREAT | O_RDWR | O_EXLOCK | O_NONBLOCK | O_CLOEXEC, 0o600)
         if fd < 0 && errno == EWOULDBLOCK {
@@ -74,7 +74,7 @@ final class Device {
     }
 
     // After a crash, krun-vm can still hold its flock on data.img while it flushes the disk.
-    static func lockDisk(_ folder: URL) throws -> FileHandle? {
+    nonisolated static func lockDisk(_ folder: URL) throws -> FileHandle? {
         let fd = open(folder.appendingPathComponent("data.img").path, O_RDONLY | O_EXLOCK | O_NONBLOCK | O_CLOEXEC)
         if fd < 0 && errno == ENOENT { return nil }
         if fd < 0 && errno == EWOULDBLOCK {

@@ -25,10 +25,10 @@ make -s linux-sysroot/.sysroot_ready
 CC_LINUX=$(make -s -f Makefile -f .print-cc.mk print-cc)
 rm -f .print-cc.mk
 llvm=$(brew --prefix llvm)/lib
-CC_LINUX="$CC_LINUX" LIBCLANG_PATH="$llvm" DYLD_FALLBACK_LIBRARY_PATH="$llvm" \
+RUSTFLAGS="${RUSTFLAGS:-} -C target-cpu=apple-m1" CC_LINUX="$CC_LINUX" LIBCLANG_PATH="$llvm" DYLD_FALLBACK_LIBRARY_PATH="$llvm" \
     cargo build --release --features blk --features net
 mkdir -p "$repo/build"
-xcrun clang -O2 -Wall -Wextra -Wno-unused-parameter -Wno-deprecated-non-prototype \
+xcrun clang -O3 -mcpu=apple-m1 -Wall -Wextra -Wno-unused-parameter -Wno-deprecated-non-prototype \
     -Wl,-headerpad_max_install_names "$here/krun-vm.c" -o "$repo/build/krun-vm"
 codesign -f -s - --entitlements "$repo/tools/mac-panel/hypervisor.entitlements" "$repo/build/krun-vm"
 # The guest's network: gvproxy (gvisor-tap-vsock, Apache-2.0), which krun-vm starts with

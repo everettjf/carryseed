@@ -11,9 +11,9 @@ platform=${1:-metal}
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 R="$repo/work/src/reims-vgpu"
 D="$R/target/dist-$platform"
-(cd "$R" && cargo xtask dist --platform "$platform")
+(cd "$R" && RUSTFLAGS="${RUSTFLAGS:-} -C target-cpu=apple-m1" cargo xtask dist --platform "$platform")
 mkdir -p "$repo/build"
-flags="-arch arm64 -std=c++17 -O2 -g -Wall -Wextra -Werror -Wno-unused-parameter"
+flags="-arch arm64 -mcpu=apple-m1 -std=c++17 -O3 -g -Wall -Wextra -Werror -Wno-unused-parameter"
 # The Metal platform pins the guest's GPU addresses where Metal can (gpu-host.cpp, kContextVaBase).
 [ "$platform" = metal ] && flags="$flags -DCARRYSEED_GPU_HOST_METAL=1"
 xcrun clang++ $flags -fobjc-arc -I "$D/include" -c "$repo/gpu/host/display_out_mac.mm" \
@@ -21,6 +21,6 @@ xcrun clang++ $flags -fobjc-arc -I "$D/include" -c "$repo/gpu/host/display_out_m
 xcrun clang++ $flags -I "$D/include" -I "$R/crates/reims-vgpu-c/include" \
     -I "$R/crates/reims-vgpu-graphics/include" -I "$R/guest/kext/src" -I "$repo/kernel" \
     "$repo/gpu/host/gpu-host.cpp" "$repo/build/display_out_mac-$platform.o" -L "$D/lib" -lreims_vgpu \
-    -framework QuartzCore -framework Foundation -framework CoreGraphics \
+    -framework Metal -framework QuartzCore -framework Foundation -framework CoreGraphics -framework CoreVideo \
     -Wl,-rpath,@executable_path/../lib -o "$D/bin/gpu-host"
 echo "$D/bin/gpu-host"

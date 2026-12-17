@@ -1596,19 +1596,24 @@ void refresh_route() {
 }
 
 Sys necp_open() {
-  std::lock_guard<std::mutex> lock(g_necp_lock);
-  int fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
-  if (fd < 0) return host(fd);
-  void* p = mmap(nullptr, sizeof(NecpState), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
-  if (p == MAP_FAILED) {
-    int error = errno;
-    close(fd);
-    return Sys::fail(d::err(error));
+  int fd = -1;
+  bool was_open = false;
+  {
+    std::lock_guard<std::mutex> lock(g_necp_lock);
+    fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+    if (fd < 0) return host(fd);
+    void* p = mmap(nullptr, sizeof(NecpState), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    if (p == MAP_FAILED) {
+      int error = errno;
+      close(fd);
+      return Sys::fail(d::err(error));
+    }
+    auto& desc = g_necp.emplace_back();
+    desc.state.reset(new (p) NecpState);
+    desc.fds.push_back({fd, true});
+    was_open = g_has_necp.exchange(true, std::memory_order_acq_rel);
   }
-  auto& desc = g_necp.emplace_back();
-  desc.state.reset(new (p) NecpState);
-  desc.fds.push_back({fd, true});
-  g_has_necp = true;
+  if (!was_open) kevent::wake_timers();
   return Sys::ok(static_cast<uint64_t>(fd));
 }
 
@@ -2008,6 +2013,8 @@ bool net_route_fd(int fd) {
 
 // A network-v4 file can outlive its publisher, e.g. a standalone guest
 // running against the app root. Check even when inotify is available.
+bool necp_has_route_watch() { return g_has_necp.load(std::memory_order_acquire); }
+
 void necp_route_tick() {
   if (!g_has_necp) return;
   std::lock_guard<std::mutex> lock(g_necp_lock);

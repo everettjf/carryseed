@@ -180,12 +180,13 @@ private final class PanelLink {
 
     // Assigned once before the first setVisible(true).
     var port: UInt16 = 0
+    var unixSocket: HostDisplaySocket?
     /// Called on the main thread when there is something new to take (takeSnapshot()): once for
     /// all that came since it was last called.
     var changed: (() -> Void)?
     let motion: MotionSensors
     init(heading: Int) { motion = MotionSensors(heading: heading) }
-    private let queue = DispatchQueue(label: "mac-panel.display", qos: .userInitiated)
+    private let queue = DispatchQueue(label: "mac-panel.display", qos: .userInteractive)
     private let lock = NSLock()
     private var visible = false
     private var visibilityEpoch: UInt64 = 0
@@ -265,7 +266,8 @@ private final class PanelLink {
         lock.unlock()
         guard active else { return }
 
-        if let fd = connectLoopback(port) {
+        let connected: Int32? = if let path = unixSocket?.path { connectUnix(path) } else { connectLoopback(port) }
+        if let fd = connected {
             lock.lock()
             if visible && visibilityEpoch == epoch {
                 sessionCounter &+= 1
@@ -385,11 +387,8 @@ private final class AudioBuffer {
 
     func render(frames: Int, into buffers: UnsafeMutablePointer<AudioBufferList>) -> Bool {
         let output = UnsafeMutableAudioBufferListPointer(buffers)
-        for buffer in output {
-            if let data = buffer.mData { memset(data, 0, Int(buffer.mDataByteSize)) }
-        }
-
         var written = 0
+        let invScale: Float = 1.0 / 32768.0
         while written < frames {
             if offset == chunkFrames {
                 guard lock.try() else { break }
@@ -415,11 +414,19 @@ private final class AudioBuffer {
                 }
                 for index in 0..<length {
                     let sample = Int16(littleEndian: current[(offset + index) * channels + channel])
-                    data[written + index] = Float(sample) / 32768
+                    data[written + index] = Float(sample) * invScale
                 }
             }
             written += length
             offset += length
+        }
+        if written < frames {
+            let tailBytes = (frames - written) * MemoryLayout<Float>.stride
+            for buffer in output {
+                if let data = buffer.mData {
+                    memset(data.advanced(by: written * MemoryLayout<Float>.stride), 0, tailBytes)
+                }
+            }
         }
         return written == 0
     }
@@ -427,6 +434,7 @@ private final class AudioBuffer {
 
 private final class AudioLink: @unchecked Sendable {
     private let port: UInt16
+    private let unixSocket: HostDisplaySocket?
     private let volumePort: UInt16
     private let queue = DispatchQueue(label: "mac-panel.audio", qos: .userInitiated)
     private let volumeQueue = DispatchQueue(label: "mac-panel.volume", qos: .userInitiated)
@@ -437,8 +445,9 @@ private final class AudioLink: @unchecked Sendable {
     // Each change of iOS's volume after the first record of a connection (which says what it is).
     var changed: (@Sendable (Float) -> Void)?
 
-    init(port: UInt16, volumePort: UInt16) {
+    init(port: UInt16, unixSocket: HostDisplaySocket? = nil, volumePort: UInt16) {
         self.port = port
+        self.unixSocket = unixSocket
         self.volumePort = volumePort
     }
 
@@ -478,7 +487,8 @@ private final class AudioLink: @unchecked Sendable {
     }
 
     private func run() {
-        if let fd = connectLoopback(port) {
+        let connected: Int32? = if let path = unixSocket?.path { connectUnix(path) } else { connectLoopback(port) }
+        if let fd = connected {
             play(fd)
             close(fd)
         }
@@ -494,23 +504,9 @@ private final class AudioLink: @unchecked Sendable {
 
         let buffer = AudioBuffer(rate: Int(header.first), channels: Int(header.second))
         let engine = AVAudioEngine()
-        // Says once that the output device's own render thread pulled sound, not silence:
-        // from there it is the Mac's mixer and speaker.
-        final class Once: @unchecked Sendable { var said = false }
-        let once = Once()
         let source = AVAudioSourceNode(format: format) { silence, _, frames, output in
             let quiet = buffer.render(frames: Int(frames), into: output)
             silence.pointee = ObjCBool(quiet)
-            if !quiet, !once.said, UnsafeMutableAudioBufferListPointer(output).contains(where: { b in
-                guard let data = b.mData else { return false }
-                let bytes = UnsafeRawBufferPointer(start: data, count: Int(b.mDataByteSize))
-                return bytes.contains { $0 != 0 }
-            }) {
-                once.said = true
-                DispatchQueue.global().async {
-                    fputs("Audio output: the output device is pulling sound (\(frames) frames a cycle)\n", stderr)
-                }
-            }
             return noErr
         }
         engine.attach(source)
@@ -3116,7 +3112,8 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
     private func connect(panelPort: UInt16, audioPort: UInt16, volumePort: UInt16, cameraPort: UInt16) {
         if audio == nil {
             panel.port = panelPort
-            audio = AudioLink(port: audioPort, volumePort: volumePort)
+            panel.unixSocket = vm.panelSocket
+            audio = AudioLink(port: audioPort, unixSocket: vm.audioSocket, volumePort: volumePort)
             audio?.changed = { [weak self] level in
                 DispatchQueue.main.async { self?.view.volume.show(level) }
             }

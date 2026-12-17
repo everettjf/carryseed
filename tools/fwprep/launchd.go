@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"syscall"
 
 	"github.com/blacktop/go-plist"
 )
@@ -16,7 +17,7 @@ import (
 // Bump whenever launchdDisabledLabels, launchdDisabledAppExtensions, or
 // launchdCoreKeepLabels changes so existing roots automatically re-prune from
 // launchd.plist.orig on the next `fwprep data` or `fwprep job`.
-const launchdPruneVersion = "p1-2-v20\n"
+const launchdPruneVersion = "p1-2-v21\n"
 
 // Daemons disabled in /private/var/db/com.apple.xpc.launchd/disabled.plist and removed
 // from /System/Library/xpc/launchd.plist. Covers hardware drivers absent on Android,
@@ -138,6 +139,13 @@ var launchdDisabledLabels = []string{
 	"com.apple.modelcatalogd",
 	"com.apple.modelmanagerd",
 	"com.apple.visualintelligenced",
+	"com.apple.intelligenceflowd",
+	"com.apple.intelligencecontextd",
+	"com.apple.intelligenceplatformd",
+	"com.apple.intelligencetasksd",
+	"com.apple.callintelligenced",
+	"com.apple.fitnessintelligenced",
+	"com.apple.servicesintelligenced",
 	"com.apple.spotlightknowledged",
 	"com.apple.spotlightknowledged.updater",
 	"com.apple.parsecd",
@@ -161,8 +169,11 @@ var launchdDisabledLabels = []string{
 	"com.apple.telephonyutilities.callservicesd",
 	"com.apple.callverificationd",
 	"com.apple.voicemail.vmd",
+	"com.apple.safetyalertsd",
+	"com.apple.sosd",
 	"com.apple.identityservicesd",
 	"com.apple.imagent",
+	"com.apple.communicationtrustd",
 	"com.apple.transparencyd",
 	"com.apple.StatusKitAgent",
 	"com.apple.sociallayerd",
@@ -184,6 +195,11 @@ var launchdDisabledLabels = []string{
 	"com.apple.adid",
 	"com.apple.amsengagementd",
 	"com.apple.watchlistd",
+	"com.apple.sportsd",
+	"com.apple.itunescloudd",
+	"com.apple.icloudmailagent",
+	"com.apple.atc",
+	"com.apple.biomesyncd",
 	"com.apple.videosubscriptionsd",
 	"com.apple.gamed",
 	"com.apple.gamepolicyd",
@@ -193,6 +209,8 @@ var launchdDisabledLabels = []string{
 	// Routine / Find My / Maps Push / Health.
 	"com.apple.routined",
 	"com.apple.Maps.mapspushd",
+	"com.apple.findmy.findmybeaconingd",
+	"com.apple.pipelined",
 	"com.apple.findmy.findmylocated",
 	"com.apple.icloud.findmydeviced",
 	"com.apple.icloud.searchpartyd",
@@ -228,6 +246,10 @@ var launchdDisabledLabels = []string{
 	"com.apple.centaurid",
 	"com.apple.networkserviceproxy",
 	"com.apple.symptomsd",
+	"com.apple.symptomsd-diag",
+	"com.apple.symptomsd-darwin",
+	"com.apple.symptomsd.distributed",
+	"com.apple.symptomsd.helper",
 	"com.apple.pfd",
 	"com.apple.mediaanalysisd",
 
@@ -606,6 +628,18 @@ func installerJob() map[string]any {
 	}
 }
 
+const ownJobsStampVersion = "own-v1"
+
+func ownJobsStamp(root string, st os.FileInfo) string {
+	_, dnsErr := os.Stat(filepath.Join(root, "usr/libexec/idroid-dns"))
+	var ino uint64
+	if sys, ok := st.Sys().(*syscall.Stat_t); ok {
+		ino = sys.Ino
+	}
+	return fmt.Sprintf("%s dns=%t size=%d mtime=%d ino=%d\n",
+		ownJobsStampVersion, dnsErr == nil, st.Size(), st.ModTime().UnixNano(), ino)
+}
+
 // ensureOwnJobs puts iDroid's daemons into /System/Library/xpc/launchd.plist where they are
 // missing or differ (`fwprep data`, and `fwprep job`, which the app runs before each boot).
 // pruneLaunchdCache puts them in too when it makes the cache again from the firmware's.
@@ -613,11 +647,21 @@ func ensureOwnJobs(root string) error {
 	if isWatch(root) {
 		return nil // iDroid's daemons are built for the phone's system
 	}
-	cachePath := filepath.Join(root, "System/Library/xpc/launchd.plist")
-	raw, err := os.ReadFile(cachePath)
+	xpcDir := filepath.Join(root, "System/Library/xpc")
+	cachePath := filepath.Join(xpcDir, "launchd.plist")
+	st, err := os.Stat(cachePath)
 	if os.IsNotExist(err) {
 		return nil
 	}
+	if err != nil {
+		return fmt.Errorf("read launchd.plist: %w", err)
+	}
+	ownStampPath := filepath.Join(xpcDir, ".launchd.own")
+	wantStamp := ownJobsStamp(root, st)
+	if b, err := os.ReadFile(ownStampPath); err == nil && string(b) == wantStamp && validBinaryPlist(cachePath) {
+		return nil
+	}
+	raw, err := os.ReadFile(cachePath)
 	if err != nil {
 		return fmt.Errorf("read launchd.plist: %w", err)
 	}
@@ -629,16 +673,19 @@ func ensureOwnJobs(root string) error {
 	if !ok {
 		return fmt.Errorf("launchd.plist has no LaunchDaemons")
 	}
-	if !ownJobs(root, lds) {
-		return nil
+	if ownJobs(root, lds) {
+		out, err := plist.Marshal(doc, plist.BinaryFormat)
+		if err != nil {
+			return fmt.Errorf("marshal launchd.plist: %w", err)
+		}
+		if err := writeFileAtomic(cachePath, out); err != nil {
+			return fmt.Errorf("write launchd.plist: %w", err)
+		}
+		if st, err = os.Stat(cachePath); err == nil {
+			wantStamp = ownJobsStamp(root, st)
+		}
 	}
-	out, err := plist.Marshal(doc, plist.BinaryFormat)
-	if err != nil {
-		return fmt.Errorf("marshal launchd.plist: %w", err)
-	}
-	if err := writeFileAtomic(cachePath, out); err != nil {
-		return fmt.Errorf("write launchd.plist: %w", err)
-	}
+	_ = writeFileAtomic(ownStampPath, []byte(wantStamp))
 	return nil
 }
 

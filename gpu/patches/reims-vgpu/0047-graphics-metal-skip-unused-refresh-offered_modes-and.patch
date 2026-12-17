@@ -1,0 +1,86 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ryan Nair <ryan@swiftbyte.app>
+Date: Thu, 17 Dec 2026 12:43:20 -0500
+Subject: [PATCH] graphics, metal: skip unused refresh offered_modes and idle
+ commit notify_all
+
+Signed-off-by: Ryan Nair <ryan@swiftbyte.app>
+---
+ crates/reims-vgpu-graphics/src/device.rs   |  7 +++++--
+ crates/reims-vgpu-metal/src/gpu/command.rs | 13 +++++++++++--
+ 2 files changed, 16 insertions(+), 4 deletions(-)
+
+diff --git a/crates/reims-vgpu-graphics/src/device.rs b/crates/reims-vgpu-graphics/src/device.rs
+index 2a7fbd438c2cb7aae5e42c3f56851642a19610d6..374c1e597cb5ac3c14ef8021f79f643b8fc9688e 100644
+--- a/crates/reims-vgpu-graphics/src/device.rs
++++ b/crates/reims-vgpu-graphics/src/device.rs
+@@ -6333,14 +6333,17 @@ impl Shared {
+             self.watch_version_leave(now);
+         }
+         let epoch = self.epoch.load(Ordering::Acquire);
+-        let modes = self.offered_modes(display);
+         let seen = id < self.displays_seen();
+         // Read under the display's lock, which a plug or an unplug changes it under.
+         let connected = &display.connected;
++        let check_modes = display.state.lock().told.is_some();
++        let modes = check_modes.then(|| self.offered_modes(display));
+         let (scanout, vblank, changed) = {
+             let mut display = display.state.lock();
+             display.refreshes = display.refreshes.wrapping_add(1);
+-            if display.told.as_ref().is_some_and(|told| *told != modes) {
++            if let Some(modes) = modes
++                && display.told.as_ref().is_some_and(|told| *told != modes)
++            {
+                 display.told = Some(modes);
+                 display.changed = true;
+             }
+diff --git a/crates/reims-vgpu-metal/src/gpu/command.rs b/crates/reims-vgpu-metal/src/gpu/command.rs
+index da7d3b0e7bf975f1ce351ee7af9a9063ac82355c..ec4c3be52e5ad3806d35d93c616fb4a77e2edda9 100644
+--- a/crates/reims-vgpu-metal/src/gpu/command.rs
++++ b/crates/reims-vgpu-metal/src/gpu/command.rs
+@@ -32,6 +32,8 @@ struct Commits {
+     serial: u64,
+     /// Work whose final completion handler has yet to run.
+     pending: BTreeMap<u64, u64>,
++    /// Active waiters in `wait_idle` / `settle` so `retired` skips condvar broadcasts when idle.
++    waiters: usize,
+ }
+ 
+ /// A device may have several queues, shared across platform handles.
+@@ -52,6 +54,7 @@ fn submitted(device: u64) -> u64 {
+ pub(super) fn wait_idle(device: u64) {
+     let mut commits = COMMITS.lock();
+     let through = commits.serial;
++    commits.waiters += 1;
+     while commits
+         .pending
+         .range(..=through)
+@@ -59,12 +62,16 @@ pub(super) fn wait_idle(device: u64) {
+     {
+         PROGRESS.wait(&mut commits);
+     }
++    commits.waiters -= 1;
+ }
+ 
+ /// Retire a refused commit or the final completed handler.
+ fn retired(serial: u64) {
+-    COMMITS.lock().pending.remove(&serial);
+-    PROGRESS.notify_all();
++    let mut commits = COMMITS.lock();
++    commits.pending.remove(&serial);
++    if commits.waiters > 0 {
++        PROGRESS.notify_all();
++    }
+ }
+ 
+ /// Wait only for this device's commits through the snapshot serial.
+@@ -119,7 +126,9 @@ pub(super) fn settle(
+         } else {
+             end.min(ceiling).min(notice)
+         };
++        commits.waiters += 1;
+         let _ = clock.wait_until(&PROGRESS, &mut commits, Deadline::Mono(until));
++        commits.waiters -= 1;
+     }
+ }
+ 

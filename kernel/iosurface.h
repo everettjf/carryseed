@@ -51,6 +51,8 @@ void init();
 // Forgets this process's mappings (exec: the address space is gone).
 void reset();
 // In a fork's child: a lock a thread of the parent's held is not held here.
+void before_fork();
+void after_fork(bool child);
 void reset_after_fork();
 void port_gone(uint32_t id);
 

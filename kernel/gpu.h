@@ -49,6 +49,8 @@ void close(uint32_t type);
 void reset();
 // In a fork's child: the parent's client and context are not its own.
 void reset_after_fork();
+// Closes any pure-SHM GPU client owned by the exited or killed host process.
+void release_process(int32_t host_pid);
 
 // A user-client method on a connection of `type`. struct_out_max is the size the caller
 // gave for its struct output. Returns an IOReturn; out keeps the count asked for,
@@ -89,6 +91,14 @@ void event_signal(uint64_t name, uint64_t value);
 // the compositor gave the swap, and `period_ns` the panel's refresh period, which the host times
 // its part of the frame against (kernel/gpu_link.h's kPresent).
 bool present_surface(uint32_t surface, bool* copied = nullptr, uint64_t since_ns = 0, uint64_t period_ns = 0);
+// Compound swap RPC: performs event waits, optional present_surface, prev-swap signals, and
+// (when copied) curr-swap signals in a single host round-trip. Returns false only if the host
+// link is unavailable (caller should fall back to individual calls).
+bool swap_present(uint32_t surface, uint64_t since_ns, uint64_t period_ns, uint32_t wait_ms,
+                  const gpulink::SwapEvent* waits, size_t n_waits,
+                  const gpulink::SwapEvent* prev_signals, size_t n_prev_signals,
+                  const gpulink::SwapEvent* curr_signals, size_t n_curr_signals,
+                  bool* on_host, bool* copied, uint64_t* wait_timeout_mask);
 
 // ---- surfaces in place (with a host) -------------------------------------------------------------
 //
