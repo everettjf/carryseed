@@ -5,6 +5,7 @@
 
 #include <cstdlib>
 #include <pthread.h>
+#include <sys/prctl.h>
 #include <unistd.h>
 
 #include <atomic>
@@ -1553,6 +1554,7 @@ std::atomic<ReadyHook> g_hook{nullptr};
 std::atomic<ReadyBatchHook> g_batch_hook{nullptr};
 
 void* timer_main(void*) {
+  unsigned long cur_slack = 50000;
   while (true) {
     uint32_t seq = g_timer_seq.load(std::memory_order_acquire);
     uint64_t next = UINT64_MAX;
@@ -1585,6 +1587,12 @@ void* timer_main(void*) {
       uint64_t now = commpage::absolute_time();
       if (next <= now) continue;
       ns = abs_to_ns(next - now);
+      const unsigned long want_slack =
+          (ns >= 1'000'000'000ull) ? 10'000'000ul : (ns >= 100'000'000ull) ? 2'000'000ul : 50'000ul;
+      if (want_slack != cur_slack) {
+        prctl(PR_SET_TIMERSLACK, want_slack, 0, 0, 0);
+        cur_slack = want_slack;
+      }
       ts = {static_cast<time_t>(ns / 1000000000), static_cast<long>(ns % 1000000000)};
       tp = &ts;
     }

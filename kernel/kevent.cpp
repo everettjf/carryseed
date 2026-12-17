@@ -8,6 +8,7 @@
 #include <sys/eventfd.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/prctl.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -808,13 +809,22 @@ bool wl_watchdog_locked() {
   return any_active;
 }
 
+// Advance a due periodic timer from its old deadline, preserving the phase.
+void advance_periods(Knote& k, uint64_t now) {
+  uint64_t missed = (now - k.deadline) / k.interval + 1;
+  k.fired += static_cast<int64_t>(missed);
+  k.deadline += missed * k.interval;
+}
+
 void* timer_main(void*) {
   uint64_t watchdog_at = 0;
   uint64_t network_at = 0;
+  unsigned long cur_slack = 50000;
   while (true) {
     uint32_t seq = g_timer_seq.load(std::memory_order_acquire);
     uint64_t next = UINT64_MAX;
     bool has_guest_timer = false;
+    bool next_critical = false;
     bool run_necp = false;
     {
       KevHold h;
@@ -824,44 +834,55 @@ void* timer_main(void*) {
         int i = g_timer_knotes[t];
         Knote& k = g_knotes[i];
         if (!k.used || k.kev.filter != EVFILT_TIMER || !k.deadline) continue;
+        // Keep the first expiration pending even while disabled, but don't wake for further
+        // periods until EV_ENABLE can deliver them.
+        if (!k.enabled && k.fired) continue;
         if (k.deadline <= now) {
           if (k.interval) {
-            uint64_t missed = (now - k.deadline) / k.interval + 1;
-            k.fired += static_cast<int64_t>(missed);
-            k.deadline += missed * k.interval;
+            advance_periods(k, now);
           } else {
             k.fired += 1;
             k.deadline = 0;
           }
           activate(i);
+          if (!k.enabled) continue;
         }
         if (k.deadline) {
           has_guest_timer = true;
-          if (k.deadline < next) next = k.deadline;
+          if (k.deadline < next) {
+            next = k.deadline;
+            next_critical = (k.kev.fflags & 0x10u /* NOTE_CRITICAL */) != 0;
+          }
         }
       }
       if (g_wl_watch_armed) {
         if (watchdog_at == 0) {
-          watchdog_at = now + sec;
+          watchdog_at = now + 2 * sec;
         } else if (now >= watchdog_at) {
-          if (wl_watchdog_locked()) watchdog_at = commpage::absolute_time() + sec;
+          if (wl_watchdog_locked()) watchdog_at = commpage::absolute_time() + 2 * sec;
           else {
             g_wl_watch_armed = false;
             watchdog_at = 0;
           }
         }
-        if (g_wl_watch_armed && watchdog_at < next) next = watchdog_at;
+        if (g_wl_watch_armed && watchdog_at < next) {
+          next = watchdog_at;
+          next_critical = false;
+        }
       } else {
         watchdog_at = 0;
       }
       if (trap::necp_has_route_watch()) {
         if (network_at == 0) {
-          network_at = now + 3 * sec;
+          network_at = now + 10 * sec;
         } else if (now >= network_at) {
           run_necp = true;
-          network_at = now + 3 * sec;
+          network_at = now + 10 * sec;
         }
-        if (network_at < next) next = network_at;
+        if (network_at < next) {
+          next = network_at;
+          next_critical = false;
+        }
       } else {
         network_at = 0;
       }
@@ -883,6 +904,16 @@ void* timer_main(void*) {
       uint64_t now = commpage::absolute_time();
       uint64_t ns = next > now ? abs_to_ns(next - now) : 0;
       if (has_guest_timer && ns > 60'000'000'000ull) ns = 60'000'000'000ull;
+      // Coalesce long-horizon non-critical daemon timers while keeping 50 us precision for
+      // <100 ms timers and any NOTE_CRITICAL (DISPATCH_TIMER_STRICT) timer.
+      const unsigned long want_slack =
+          (next_critical || ns < 100'000'000ull) ? 50'000ul
+          : (ns >= 1'000'000'000ull)             ? 10'000'000ul
+                                                 : 2'000'000ul;
+      if (want_slack != cur_slack) {
+        prctl(PR_SET_TIMERSLACK, want_slack, 0, 0, 0);
+        cur_slack = want_slack;
+      }
       ts = {static_cast<time_t>(ns / 1000000000), static_cast<long>(ns % 1000000000)};
       tp = &ts;
     }
@@ -1227,6 +1258,12 @@ int apply(int kq, const Kev& c) {
   }
   if (c.flags & EV_DISABLE) k.enabled = false;
   if (c.flags & EV_ENABLE) {
+    if (!k.enabled && c.filter == EVFILT_TIMER && k.interval && k.fired && k.deadline) {
+      // Fold in missed periods before delivery and resume timing.
+      uint64_t now = commpage::absolute_time();
+      if (k.deadline <= now) advance_periods(k, now);
+      kick_timers();
+    }
     k.enabled = true;
     if (k.kev.filter == EVFILT_READ || k.kev.filter == EVFILT_WRITE ||
         (k.kev.filter == EVFILT_SOCK && is_sock_connecting(static_cast<int>(k.kev.ident))))
