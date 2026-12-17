@@ -45,17 +45,17 @@ struct Header {
   alignas(128) Lock lock;
   uint64_t bump;  // offset of the first unused byte
   Block* free_large;
+  uint64_t unpunched_large_bytes;
   SizeClass classes[kClasses];
 };
 
 Header* g_hdr;
 uint8_t* g_base;
 
-int class_of(size_t n) {
-  size_t c = 32;
-  for (int i = 0; i < kClasses; ++i, c <<= 1)
-    if (n <= c) return i;
-  return -1;
+inline int class_of(size_t n) {
+  if (n <= 32) return 0;
+  const int b = 64 - __builtin_clzl(n - 1) - 5;
+  return b < kClasses ? b : -1;
 }
 
 }  // namespace
@@ -102,6 +102,7 @@ bool thread_alive(uint32_t tid) {
 void forked() { t_tid = 0; }
 
 void Lock::lock_slow() {
+  const int saved_errno = errno;
   if (__builtin_expect(t_tid == 0, 0)) t_tid = static_cast<uint32_t>(gettid());
   const uint32_t tid = t_tid;
   bool waited = false, looked = false;
@@ -110,7 +111,10 @@ void Lock::lock_slow() {
     if ((v & kTid) == 0) {
       // Free: take it. After a wait keep the waiters bit, others may still sleep on it.
       uint32_t nv = tid | (waited || (v & kWaiters) ? kWaiters : 0);
-      if (s_.compare_exchange_weak(v, nv, std::memory_order_acquire)) return;
+      if (s_.compare_exchange_weak(v, nv, std::memory_order_acquire)) {
+        errno = saved_errno;
+        return;
+      }
       continue;
     }
     if (!looked) {
@@ -122,10 +126,11 @@ void Lock::lock_slow() {
         return l ? l : 1;
       }();
       uint64_t t0 = ticks();
+      int iters = 0;
       do {
         asm volatile("yield");
         v = s_.load(std::memory_order_relaxed);
-      } while ((v & kTid) != 0 && ticks() - t0 < kLimit);
+      } while ((v & kTid) != 0 && ((++iters & 15) != 0 || ticks() - t0 < kLimit));
       continue;
     }
     if (!(v & kWaiters)) {
@@ -140,6 +145,7 @@ void Lock::lock_slow() {
       // whoever replaces the dead owner's word has the lock.
       if (s_.compare_exchange_strong(v, tid | kWaiters, std::memory_order_acquire)) {
         logf("ikernel: recovered a lock whose owner (thread %u) died", v & kTid);
+        errno = saved_errno;
         return;
       }
     }
@@ -247,6 +253,7 @@ void* alloc_impl(size_t n, bool zero_bytes) {
     for (b = g_hdr->free_large; b; prev = &b->next, b = b->next)
       if ((b->size & ~kPunchedBit) == size) {
         punched = (b->size & kPunchedBit) != 0;
+        if (!punched && g_hdr->unpunched_large_bytes >= size) g_hdr->unpunched_large_bytes -= size;
         *prev = b->next;
         break;
       }
@@ -297,22 +304,34 @@ void free(void* p) {
   const uint64_t bsize = b->size & ~kPunchedBit;
   int c = class_of(bsize);
   const bool small = c >= 0 && (32ull << c) == bsize;
-  // Give a large block's pages back to the memfd (before the lock: it is still the
-  // caller's alone); the block stays reusable.
-  if (!small) {
-    const size_t tail = bsize > 4096 ? bsize - 4096 : 0;
-    const bool punched = tail == 0 || madvise(reinterpret_cast<uint8_t*>(b) + 4096, tail, MADV_REMOVE) == 0;
-    b->size = bsize | (punched ? kPunchedBit : 0);
-  }
   if (small) {
     Hold h(g_hdr->classes[c].lock);
     b->next = g_hdr->classes[c].head;
     g_hdr->classes[c].head = b;
-  } else {
-    Hold h(g_hdr->lock);
-    b->next = g_hdr->free_large;
-    g_hdr->free_large = b;
+    return;
   }
+  // Retain up to 16 MiB of freed large blocks unpunched so repeated large Mach OOL/shared
+  // allocations reuse hot pages without triggering broadcast MADV_REMOVE TLB shootdown IPI1s.
+  constexpr uint64_t kMaxUnpunchedLarge = 16ull << 20;
+  bool keep_hot = false;
+  if (bsize <= (4ull << 20)) {
+    Hold h(g_hdr->lock);
+    if (g_hdr->unpunched_large_bytes + bsize <= kMaxUnpunchedLarge) {
+      b->size = bsize;
+      b->next = g_hdr->free_large;
+      g_hdr->free_large = b;
+      g_hdr->unpunched_large_bytes += bsize;
+      keep_hot = true;
+    }
+  }
+  if (keep_hot) return;
+  // Give the large block's pages back to the memfd before taking the lock.
+  const size_t tail = bsize > 4096 ? bsize - 4096 : 0;
+  const bool punched = tail == 0 || madvise(reinterpret_cast<uint8_t*>(b) + 4096, tail, MADV_REMOVE) == 0;
+  b->size = bsize | (punched ? kPunchedBit : 0);
+  Hold h(g_hdr->lock);
+  b->next = g_hdr->free_large;
+  g_hdr->free_large = b;
 }
 
 }  // namespace idroid::shm

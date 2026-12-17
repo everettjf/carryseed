@@ -37,6 +37,7 @@
 #include "memobj.h"
 #include "shm.h"
 #include "signals.h"
+#include "threads.h"
 #include "vm.h"
 
 namespace idroid { extern char g_exe_path[1024]; }
@@ -236,9 +237,13 @@ int g_doorbell_fd = -1;
 
 // Guest-side shared futex table living in ikernel's memfd arena (normal tmpfs pages so Linux
 // FUTEX_WAIT/FUTEX_WAKE works across processes even when g_shm_rpc is mapped via /dev/mem).
+// Each entry is 128-byte aligned to avoid false sharing across Apple Silicon cache lines.
+struct alignas(128) PaddedAtomicU32 {
+  std::atomic<uint32_t> v;
+};
 struct ShmWaitTable {
-  std::atomic<uint32_t> slot_seq[gpulink::kShmRpcSlots];
-  std::atomic<uint32_t> client_seq[gpulink::kShmClientWakes];
+  PaddedAtomicU32 slot_seq[gpulink::kShmRpcSlots];
+  PaddedAtomicU32 client_seq[gpulink::kShmClientWakes];
 };
 ShmWaitTable* g_wait_table = nullptr;
 
@@ -251,10 +256,21 @@ struct ShmClientEntry {
 };
 struct ShmClientTable {
   shm::Lock lock;
+  std::atomic<uint32_t> active_count;
   ShmClientEntry entries[gpulink::kShmClientWakes];
 };
 ShmClientTable* g_client_table = nullptr;
 bool g_shm_client_owned = false;
+pid_t g_cached_host_pid = 0;
+
+inline pid_t cached_host_pid() {
+  pid_t p = g_cached_host_pid;
+  if (__builtin_expect(p == 0, 0)) {
+    p = getpid();
+    g_cached_host_pid = p;
+  }
+  return p;
+}
 
 inline uint64_t guest_cntvct() {
 #if defined(__aarch64__)
@@ -282,6 +298,10 @@ inline uint64_t guest_spin_ticks(uint64_t us) {
 }
 
 inline void futex_wait_shared(std::atomic<uint32_t>* addr, uint32_t expected, long timeout_ns) {
+  if (timeout_ns <= 0) {
+    syscall(SYS_futex, reinterpret_cast<uint32_t*>(addr), FUTEX_WAIT, expected, nullptr, nullptr, 0);
+    return;
+  }
   timespec ts{timeout_ns / 1'000'000'000L, timeout_ns % 1'000'000'000L};
   syscall(SYS_futex, reinterpret_cast<uint32_t*>(addr), FUTEX_WAIT, expected, &ts, nullptr, 0);
 }
@@ -300,25 +320,25 @@ void* shm_watcher_main(void*) {
     while (dm) {
       const uint32_t idx = static_cast<uint32_t>(__builtin_ctz(dm));
       dm &= ~(1u << idx);
-      g_wait_table->slot_seq[idx].fetch_add(1u, std::memory_order_seq_cst);
-      futex_wake_shared(&g_wait_table->slot_seq[idx], 1);
+      g_wait_table->slot_seq[idx].v.fetch_add(1u, std::memory_order_seq_cst);
+      futex_wake_shared(&g_wait_table->slot_seq[idx].v, 1);
     }
     uint64_t cm = g_shm_rpc->client_wake_mask.exchange(0ull, std::memory_order_seq_cst);
     while (cm) {
       const uint32_t ws = static_cast<uint32_t>(__builtin_ctzll(cm));
       cm &= ~(1ull << ws);
-      g_wait_table->client_seq[ws].fetch_add(1u, std::memory_order_seq_cst);
-      futex_wake_shared(&g_wait_table->client_seq[ws], INT_MAX);
+      g_wait_table->client_seq[ws].v.fetch_add(1u, std::memory_order_seq_cst);
+      futex_wake_shared(&g_wait_table->client_seq[ws].v, INT_MAX);
     }
   }
   g_shm_rpc->host_alive.store(0u, std::memory_order_release);
   for (uint32_t idx = 0; idx < gpulink::kShmRpcSlots; ++idx) {
-    g_wait_table->slot_seq[idx].fetch_add(1u, std::memory_order_seq_cst);
-    futex_wake_shared(&g_wait_table->slot_seq[idx], INT_MAX);
+    g_wait_table->slot_seq[idx].v.fetch_add(1u, std::memory_order_seq_cst);
+    futex_wake_shared(&g_wait_table->slot_seq[idx].v, INT_MAX);
   }
   for (uint32_t ws = 0; ws < gpulink::kShmClientWakes; ++ws) {
-    g_wait_table->client_seq[ws].fetch_add(1u, std::memory_order_seq_cst);
-    futex_wake_shared(&g_wait_table->client_seq[ws], INT_MAX);
+    g_wait_table->client_seq[ws].v.fetch_add(1u, std::memory_order_seq_cst);
+    futex_wake_shared(&g_wait_table->client_seq[ws].v, INT_MAX);
   }
   return nullptr;
 }
@@ -525,7 +545,7 @@ bool shm_exchange(const gpulink::Request& rq, const void* struct_in, gpulink::Re
       break;
   }
   gpulink::ShmRpcSlot& slot = g_shm_rpc->slots[idx];
-  slot.owner_pid = static_cast<uint32_t>(getpid());
+  slot.owner_pid = static_cast<uint32_t>(cached_host_pid());
   slot.flags = fast_lane ? 1u : 0u;
   slot.guest_sleeping.store(0u, std::memory_order_relaxed);
   slot.rq = rq;
@@ -535,7 +555,8 @@ bool shm_exchange(const gpulink::Request& rq, const void* struct_in, gpulink::Re
   auto& sub_mask = fast_lane ? g_shm_rpc->fast_submitted_mask : g_shm_rpc->slow_submitted_mask;
   const uint32_t sleep_bit = fast_lane ? 1u : 2u;
   sub_mask.fetch_or(bit, std::memory_order_seq_cst);
-  if ((g_shm_rpc->host_sleeping.load(std::memory_order_seq_cst) & sleep_bit) != 0 && g_doorbell_fd >= 0) {
+  if (g_doorbell_fd >= 0 &&
+      (g_shm_rpc->host_sleeping.load(std::memory_order_seq_cst) & sleep_bit) != 0) {
     const uint8_t b = 1;
     (void)send(g_doorbell_fd, &b, 1, MSG_NOSIGNAL | MSG_DONTWAIT);
   }
@@ -548,28 +569,43 @@ bool shm_exchange(const gpulink::Request& rq, const void* struct_in, gpulink::Re
   int iters = 0;
   uint32_t st = slot.state.load(std::memory_order_acquire);
   while (st != 2u) {
-    if (!g_shm_rpc->host_alive.load(std::memory_order_acquire)) {
-      slot.guest_sleeping.store(0u, std::memory_order_relaxed);
-      slot.state.store(0u, std::memory_order_release);
-      g_shm_rpc->free_mask.fetch_or(bit, std::memory_order_release);
-      return false;
-    }
     if (spinning) {
 #if defined(__aarch64__)
       asm volatile("yield" ::: "memory");
 #endif
-      if ((++iters & 31) == 0 && guest_cntvct() >= spin_deadline) spinning = false;
+      if ((++iters & 31) == 0) {
+        if (!g_shm_rpc->host_alive.load(std::memory_order_acquire)) {
+          slot.guest_sleeping.store(0u, std::memory_order_relaxed);
+          slot.state.store(0u, std::memory_order_release);
+          g_shm_rpc->free_mask.fetch_or(bit, std::memory_order_release);
+          return false;
+        }
+        if (guest_cntvct() >= spin_deadline) spinning = false;
+      }
       st = slot.state.load(std::memory_order_acquire);
     } else if (g_wait_table) {
-      const uint32_t seq = g_wait_table->slot_seq[idx].load(std::memory_order_seq_cst);
+      if (!g_shm_rpc->host_alive.load(std::memory_order_acquire)) {
+        slot.guest_sleeping.store(0u, std::memory_order_relaxed);
+        slot.state.store(0u, std::memory_order_release);
+        g_shm_rpc->free_mask.fetch_or(bit, std::memory_order_release);
+        return false;
+      }
+      const uint32_t seq = g_wait_table->slot_seq[idx].v.load(std::memory_order_seq_cst);
       slot.guest_sleeping.store(1u, std::memory_order_seq_cst);
       st = slot.state.load(std::memory_order_seq_cst);
       if (st != 2u && g_shm_rpc->host_alive.load(std::memory_order_acquire)) {
-        futex_wait_shared(&g_wait_table->slot_seq[idx], seq, 50'000'000L);
+        threads::BlockingGuard bg;
+        futex_wait_shared(&g_wait_table->slot_seq[idx].v, seq, 250'000'000L);
         st = slot.state.load(std::memory_order_acquire);
       }
       slot.guest_sleeping.store(0u, std::memory_order_relaxed);
     } else {
+      if (!g_shm_rpc->host_alive.load(std::memory_order_acquire)) {
+        slot.guest_sleeping.store(0u, std::memory_order_relaxed);
+        slot.state.store(0u, std::memory_order_release);
+        g_shm_rpc->free_mask.fetch_or(bit, std::memory_order_release);
+        return false;
+      }
       timespec ts{0, 250'000L};
       nanosleep(&ts, nullptr);
       st = slot.state.load(std::memory_order_acquire);
@@ -721,6 +757,7 @@ void unregister_shm_client(uint64_t client, uint64_t key) {
   for (auto& e : g_client_table->entries) {
     if (e.client == client && e.key == key) {
       e = {};
+      g_client_table->active_count.fetch_sub(1u, std::memory_order_release);
       break;
     }
   }
@@ -734,6 +771,7 @@ void register_shm_client(int32_t host_pid, uint64_t client, uint64_t key, int wa
     if (wake_slot >= 0 && static_cast<uint32_t>(wake_slot) < gpulink::kShmClientWakes &&
         g_client_table->entries[wake_slot].client == 0) {
       g_client_table->entries[wake_slot] = {host_pid, client, key};
+      g_client_table->active_count.fetch_add(1u, std::memory_order_release);
       return;
     }
     int free_idx = -1;
@@ -744,10 +782,14 @@ void register_shm_client(int32_t host_pid, uint64_t client, uint64_t key, int wa
       } else if (e.host_pid > 0 && kill(e.host_pid, 0) < 0 && errno == ESRCH) {
         stale.push_back({e.client, e.key});
         e = {};
+        g_client_table->active_count.fetch_sub(1u, std::memory_order_release);
         if (free_idx < 0) free_idx = static_cast<int>(i);
       }
     }
-    if (free_idx >= 0) g_client_table->entries[free_idx] = {host_pid, client, key};
+    if (free_idx >= 0) {
+      g_client_table->entries[free_idx] = {host_pid, client, key};
+      g_client_table->active_count.fetch_add(1u, std::memory_order_release);
+    }
   }
   for (const auto& [cid, ckey] : stale) close_shm_client(cid, ckey);
 }
@@ -826,8 +868,8 @@ std::pair<uint64_t, uint64_t> end_client() {
   g_blocks.clear();
   g_generation.fetch_add(1u, std::memory_order_release);
   if (old_ws >= 0 && g_wait_table) {
-    g_wait_table->client_seq[old_ws].fetch_add(1u, std::memory_order_seq_cst);
-    futex_wake_shared(&g_wait_table->client_seq[old_ws], INT_MAX);
+    g_wait_table->client_seq[old_ws].v.fetch_add(1u, std::memory_order_seq_cst);
+    futex_wake_shared(&g_wait_table->client_seq[old_ws].v, INT_MAX);
   }
   if (old_client != 0) unregister_shm_client(old_client, old_key);
   return {old_client, old_key};
@@ -1016,14 +1058,15 @@ int32_t host_method(uint32_t selector, const std::vector<uint64_t>& in, const st
           out[0] = w;
           return kIOReturnNotOpen;
         }
-        const uint32_t seq = g_wait_table->client_seq[ws].load(std::memory_order_seq_cst);
+        const uint32_t seq = g_wait_table->client_seq[ws].v.load(std::memory_order_seq_cst);
         cw.sleeping.fetch_add(1u, std::memory_order_seq_cst);
         const uint64_t w2 = cw.wakes.load(std::memory_order_seq_cst);
         const bool ended = cw.closed.load(std::memory_order_seq_cst) != 0 || cw.client_id != cid ||
                            g_generation.load(std::memory_order_acquire) != gen ||
                            !g_shm_rpc->host_alive.load(std::memory_order_acquire);
         if (w2 == in[0] && !ended) {
-          futex_wait_shared(&g_wait_table->client_seq[ws], seq, 500'000'000L);
+          threads::BlockingGuard bg;
+          futex_wait_shared(&g_wait_table->client_seq[ws].v, seq, 5'000'000'000L);
         }
         cw.sleeping.fetch_sub(1u, std::memory_order_release);
       }
@@ -1228,7 +1271,15 @@ bool use_host(const char* socket_path) {
       }
     }
   }
-  if (ok) g_gone = shm::make<GonePorts>();
+  if (ok) {
+    g_gone = shm::make<GonePorts>();
+    // Pre-populate immutable boot-wide host answers before the first fork so child processes
+    // inherit them without each opening a throwaway vsock connection.
+    int ram_fd = -1;
+    uint64_t ram_size = 0;
+    if (tcp()) surface_ram(&ram_fd, &ram_size);
+    (void)vt_offered();
+  }
   return ok;
 }
 
@@ -1306,6 +1357,7 @@ void reset() {
 
 void release_process(int32_t host_pid) {
   if (!g_shm_rpc || !g_client_table || host_pid <= 0) return;
+  if (g_client_table->active_count.load(std::memory_order_acquire) == 0) return;
   std::vector<std::pair<uint64_t, uint64_t>> to_close;
   {
     shm::Hold hold(g_client_table->lock);
@@ -1313,6 +1365,7 @@ void release_process(int32_t host_pid) {
       if (e.host_pid == host_pid && e.client != 0) {
         to_close.push_back({e.client, e.key});
         e = {};
+        g_client_table->active_count.fetch_sub(1u, std::memory_order_release);
       }
     }
   }
@@ -1322,6 +1375,7 @@ void release_process(int32_t host_pid) {
 void reset_after_fork() {
   // The parent's client is the parent's: its connections are only closed here, which ends
   // nothing while the parent holds them, and its window's range is free again.
+  g_cached_host_pid = 0;
   new (&g_lock) std::mutex();
   new (&g_plain_lock) std::mutex();
   new (&g_ram_lock) std::mutex();

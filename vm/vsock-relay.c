@@ -101,7 +101,12 @@ static void* serve_main(void* arg) {
   b->dst = c.host_fd;
 
   pthread_t t_other;
-  if (pthread_create(&t_other, NULL, pump_main, b) != 0) {
+  pthread_attr_t attr;
+  pthread_attr_init(&attr);
+  pthread_attr_setstacksize(&attr, 256 * 1024);
+  int cr = pthread_create(&t_other, &attr, pump_main, b);
+  pthread_attr_destroy(&attr);
+  if (cr != 0) {
     free(a);
     free(b);
     close(guest_fd);

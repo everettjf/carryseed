@@ -122,6 +122,34 @@ void stat_from_linux(const struct ::stat& s, stat64_* o) {
 
 namespace {
 constexpr const char* kModeAttr = "user.idroid.mode";
+constexpr const char* kOwnerAttr = "user.idroid.owner";
+constexpr const char* kFlagsAttr = "user.idroid.flags";
+
+// Per-thread xattr metadata cache keyed by (st_dev, st_ino, st_ctim, is_link, t_xattr_gen).
+// Linux updates st_ctim on every setxattr/removexattr/chmod/chown across processes, so a hit
+// proves the cached (owner, mode, flags) xattrs are fresh without issuing 3 getxattr syscalls.
+struct XattrMetaEntry {
+  uint64_t dev;
+  uint64_t ino;
+  int64_t ctim_sec;
+  int64_t ctim_nsec;
+  uint64_t gen;
+  uint32_t uid;
+  uint32_t gid;
+  uint32_t flags;
+  uint16_t mode;
+  uint8_t valid;     // 1 = populated
+  uint8_t bitflags;  // bit 0: has_owner, bit 1: has_mode, bit 2: is_link
+};
+constexpr size_t kXattrCacheSize = 128;
+thread_local XattrMetaEntry t_xattr_cache[kXattrCacheSize]{};
+thread_local uint64_t t_xattr_gen = 1;
+
+inline size_t xattr_slot(uint64_t dev, uint64_t ino) {
+  uint64_t h = (dev * 0x9e3779b97f4a7c15ull) ^ (ino * 0xbf58476d1ce4e5b9ull);
+  h ^= h >> 30;
+  return static_cast<size_t>(h) & (kXattrCacheSize - 1);
+}
 }
 
 int set_guest_mode(const char* host_path, int fd, uint32_t mode, bool follow) {
@@ -142,11 +170,9 @@ int set_guest_mode(const char* host_path, int fd, uint32_t mode, bool follow) {
     if (fd >= 0) fremovexattr(fd, kModeAttr);
     else removexattr(host_path, kModeAttr);
   }
+  ++t_xattr_gen;
   return 0;
 }
-
-constexpr const char* kOwnerAttr = "user.idroid.owner";
-constexpr const char* kFlagsAttr = "user.idroid.flags";
 
 // Files on the immutable System volume or /dev never carry user.idroid.* xattrs and are
 // always owned by root (0:0) with host permissions and flags == 0. Skipping xattr queries
@@ -179,12 +205,14 @@ int set_guest_flags(const char* host_path, int fd, uint32_t flags, bool follow) 
     if (fd >= 0) fremovexattr(fd, kFlagsAttr);
     else if (follow) removexattr(host_path, kFlagsAttr);
     else lremovexattr(host_path, kFlagsAttr);
+    ++t_xattr_gen;
     return 0;
   }
   r = fd >= 0 ? fsetxattr(fd, kFlagsAttr, &flags, 4, 0)
               : (follow ? setxattr(host_path, kFlagsAttr, &flags, 4, 0)
                         : lsetxattr(host_path, kFlagsAttr, &flags, 4, 0));
   if (r != 0 && errno != ENOTSUP && errno != EOPNOTSUPP) return err(errno);
+  ++t_xattr_gen;
   return 0;
 }
 
@@ -287,11 +315,12 @@ int set_owner(const char* host_path, int fd, uint32_t uid, uint32_t gid, bool fo
   }
   // A file system without extended attributes keeps no owner, as it keeps no flags.
   if (r != 0 && errno != ENOTSUP && errno != EOPNOTSUPP) return err(errno);
+  ++t_xattr_gen;
   return 0;
 }
 
 void apply_guest_mode(struct ::stat& st, const char* host_path, int fd, bool follow,
-                      bool need_owner, bool need_mode) {
+                      bool need_owner, bool need_mode, uint32_t* flags_out) {
   // WebKit counts a body once while its Blobs entry has at least one record link.
   if (host_path && st.st_nlink && S_ISREG(st.st_mode) && strstr(host_path, "/Blobs/.idroid/")) {
     uint32_t links;
@@ -299,9 +328,95 @@ void apply_guest_mode(struct ::stat& st, const char* host_path, int fd, bool fol
                         : lgetxattr(host_path, kBlobLinks, &links, sizeof links);
     if (n == sizeof links) st.st_nlink = links;
   }
-  if (!need_owner && !need_mode) return;
+  if (!need_owner && !need_mode && !flags_out) return;
+  if (host_path && is_macos_sealed_host_path(host_path)) {
+    if (need_owner) st.st_uid = st.st_gid = 0;
+    if (flags_out) *flags_out = 0x00080000u;  // SF_RESTRICTED
+    return;
+  }
   if (host_path && is_immutable_system_path(host_path)) {
     if (need_owner) st.st_uid = st.st_gid = 0;
+    if (flags_out) *flags_out = 0;
+    return;
+  }
+  const uint8_t is_link = S_ISLNK(st.st_mode) ? 4u : 0u;
+  // Use the per-thread (dev, ino, ctime) cache for regular files/dirs/symlinks when not macOS sealed.
+  if (!g_macos_ssv || host_path != nullptr) {
+    XattrMetaEntry& ent = t_xattr_cache[xattr_slot(st.st_dev, st.st_ino)];
+    const bool hit = ent.valid && ent.gen == t_xattr_gen && ent.dev == st.st_dev && ent.ino == st.st_ino &&
+                     ent.ctim_sec == st.st_ctim.tv_sec && ent.ctim_nsec == st.st_ctim.tv_nsec &&
+                     (ent.bitflags & 4u) == is_link;
+    if (!hit) {
+      ent.valid = 1;
+      ent.gen = t_xattr_gen;
+      ent.dev = st.st_dev;
+      ent.ino = st.st_ino;
+      ent.ctim_sec = st.st_ctim.tv_sec;
+      ent.ctim_nsec = st.st_ctim.tv_nsec;
+      ent.uid = 0;
+      ent.gid = 0;
+      ent.flags = 0;
+      ent.mode = 0;
+      ent.bitflags = is_link;
+      char list_buf[256];
+      const ssize_t ln = fd >= 0 ? flistxattr(fd, list_buf, sizeof list_buf)
+                                 : (follow ? listxattr(host_path, list_buf, sizeof list_buf)
+                                           : llistxattr(host_path, list_buf, sizeof list_buf));
+      bool check_owner = false, check_mode = false, check_flags = false;
+      if (ln > 0) {
+        const char* p = list_buf;
+        const char* end = list_buf + ln;
+        while (p < end) {
+          const size_t len = strnlen(p, static_cast<size_t>(end - p));
+          if (len == 17 && memcmp(p, kOwnerAttr, 17) == 0) check_owner = true;
+          else if (len == 16 && memcmp(p, kModeAttr, 16) == 0) check_mode = true;
+          else if (len == 17 && memcmp(p, kFlagsAttr, 17) == 0) check_flags = true;
+          p += len + 1;
+        }
+      } else if (ln < 0 && errno == ERANGE) {
+        check_owner = check_mode = check_flags = true;
+      }
+      if (check_owner) {
+        uint32_t own[2];
+        ssize_t on = fd >= 0 ? fgetxattr(fd, kOwnerAttr, own, 8)
+                             : (follow ? getxattr(host_path, kOwnerAttr, own, 8)
+                                       : lgetxattr(host_path, kOwnerAttr, own, 8));
+        if (on == 8) {
+          ent.uid = own[0];
+          ent.gid = own[1];
+          ent.bitflags |= 1u;
+        }
+      }
+      if (check_mode && !is_link) {
+        uint16_t v;
+        ssize_t mn = fd >= 0 ? fgetxattr(fd, kModeAttr, &v, 2)
+                             : (follow ? getxattr(host_path, kModeAttr, &v, 2)
+                                       : lgetxattr(host_path, kModeAttr, &v, 2));
+        if (mn == 2) {
+          ent.mode = v;
+          ent.bitflags |= 2u;
+        }
+      }
+      if (check_flags) {
+        uint32_t fl = 0;
+        ssize_t fn = fd >= 0 ? fgetxattr(fd, kFlagsAttr, &fl, 4)
+                             : (follow ? getxattr(host_path, kFlagsAttr, &fl, 4)
+                                       : lgetxattr(host_path, kFlagsAttr, &fl, 4));
+        if (fn == 4) ent.flags = fl;
+      }
+    }
+    if (need_owner) {
+      if (ent.bitflags & 1u) {
+        st.st_uid = ent.uid;
+        st.st_gid = ent.gid;
+      } else {
+        st.st_uid = st.st_gid = default_owner(host_path, fd);
+      }
+    }
+    if (need_mode && !is_link && (ent.bitflags & 2u)) {
+      st.st_mode = (st.st_mode & S_IFMT) | (ent.mode & 07777);
+    }
+    if (flags_out) *flags_out = ent.flags;
     return;
   }
   if (need_owner) {
@@ -315,10 +430,12 @@ void apply_guest_mode(struct ::stat& st, const char* host_path, int fd, bool fol
       st.st_uid = st.st_gid = default_owner(host_path, fd);
     }
   }
-  if (!need_mode || S_ISLNK(st.st_mode)) return;
-  uint16_t v;
-  ssize_t n = fd >= 0 ? fgetxattr(fd, kModeAttr, &v, 2)
-                      : (follow ? getxattr(host_path, kModeAttr, &v, 2) : lgetxattr(host_path, kModeAttr, &v, 2));
-  if (n == 2) st.st_mode = (st.st_mode & S_IFMT) | (v & 07777);
+  if (need_mode && !S_ISLNK(st.st_mode)) {
+    uint16_t v;
+    ssize_t n = fd >= 0 ? fgetxattr(fd, kModeAttr, &v, 2)
+                        : (follow ? getxattr(host_path, kModeAttr, &v, 2) : lgetxattr(host_path, kModeAttr, &v, 2));
+    if (n == 2) st.st_mode = (st.st_mode & S_IFMT) | (v & 07777);
+  }
+  if (flags_out) *flags_out = get_guest_flags(host_path, fd, follow);
 }
 }  // namespace idroid::darwin

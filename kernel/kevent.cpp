@@ -205,13 +205,19 @@ int g_wl_tombstones;
 alignas(128) Lock g_lock;
 int g_workq_kq = -1;
 
-// Collects futex wakes under g_lock and flushes them after g_lock is released so woken
-// threads don't immediately contend on g_lock.
+// Collects futex wakes and workqueue/workloop requests under g_lock and flushes them after
+// g_lock is released so woken threads never immediately contend on g_lock (and pthread_create
+// / vm::map_anon for new workers never run while holding kevent::g_lock).
 struct KevWakeBatch {
   static constexpr int kMax = 32;
+  static constexpr int kMaxWl = 16;
   struct Item { std::atomic<uint32_t>* addr; bool all; };
+  struct WlReq { uint64_t id; uint32_t qos; };
   Item items[kMax];
   int n = 0;
+  WlReq wl_reqs[kMaxWl];
+  int n_wl = 0;
+  bool kevent_req[2] = {false, false};
   void push(std::atomic<uint32_t>* w, bool all) {
     for (int i = 0; i < n; ++i) {
       if (items[i].addr == w) {
@@ -222,10 +228,24 @@ struct KevWakeBatch {
     if (n < kMax) items[n++] = {w, all};
     else futex_call(w, FUTEX_WAKE_PRIVATE, all ? INT_MAX : 1);
   }
+  void push_wl(uint64_t id, uint32_t qos) {
+    for (int i = 0; i < n_wl; ++i) {
+      if (wl_reqs[i].id == id) return;
+    }
+    if (n_wl < kMaxWl) wl_reqs[n_wl++] = {id, qos};
+    else threads::workloop_request(id, qos);
+  }
+  void push_kevent(bool manager) { kevent_req[manager ? 1 : 0] = true; }
+  bool has_pending() const { return n > 0 || n_wl > 0 || kevent_req[0] || kevent_req[1]; }
   void flush() {
     for (int i = 0; i < n; ++i)
       futex_call(items[i].addr, FUTEX_WAKE_PRIVATE, items[i].all ? INT_MAX : 1);
     n = 0;
+    for (int i = 0; i < n_wl; ++i)
+      threads::workloop_request(wl_reqs[i].id, wl_reqs[i].qos);
+    n_wl = 0;
+    if (kevent_req[0]) { kevent_req[0] = false; threads::kevent_request(false); }
+    if (kevent_req[1]) { kevent_req[1] = false; threads::kevent_request(true); }
   }
 };
 thread_local KevWakeBatch* g_kev_wakes = nullptr;
@@ -235,10 +255,20 @@ inline void queue_wake(std::atomic<uint32_t>* w, bool all) {
   else futex_call(w, FUTEX_WAKE_PRIVATE, all ? INT_MAX : 1);
 }
 
+inline void queue_wl_request(uint64_t id, uint32_t qos) {
+  if (g_kev_wakes) g_kev_wakes->push_wl(id, qos);
+  else threads::workloop_request(id, qos);
+}
+
+inline void queue_kevent_request(bool manager) {
+  if (g_kev_wakes) g_kev_wakes->push_kevent(manager);
+  else threads::kevent_request(manager);
+}
+
 inline void temp_unlock() {
   KevWakeBatch* b = g_kev_wakes;
   g_lock.unlock();
-  if (b && b->n > 0) b->flush();
+  if (b && b->has_pending()) b->flush();
 }
 
 struct KevHold {
@@ -472,10 +502,10 @@ void activate(int i) {
     arm_wl_watchdog();
     if (!q.servicing && !q.requested && !q.owner) {
       q.requested = true;
-      threads::workloop_request(q.wl_id, q.wl_qos);
+      queue_wl_request(q.wl_id, q.wl_qos);
     }
   } else if (q.workq) {
-    threads::kevent_request(is_manager(k.kev.qos));
+    queue_kevent_request(is_manager(k.kev.qos));
   } else {
     signal_kq(k.kq);
   }
@@ -750,27 +780,30 @@ uint32_t wl_lock_owner(int kq) {
 // each such case is a kernel bug to find).
 uint8_t g_wl_stall[kMaxKqs];
 bool wl_watchdog_locked() {
-  // The first deliverable knote of each kqueue, in one pass over the knotes.
-  static int32_t ready[kMaxKqs];
-  for (int q = 0; q < g_kq_end; ++q) ready[q] = -1;
-  for (int i = 0; i < g_knote_end; ++i) {
-    Knote& n = g_knotes[i];
-    if (n.used && n.enabled && n.active && !n.busy && n.kq >= 0 && n.kq < g_kq_end && ready[n.kq] < 0) ready[n.kq] = i;
-  }
   bool any_active = false;
   for (int q = 0; q < g_kq_end; ++q) {
     Kq& k = g_kqs[q];
     if (!k.used || !k.wl_id) { g_wl_stall[q] = 0; continue; }
-    if (ready[q] >= 0 || k.requested || k.servicing || k.owner || g_wl_stall[q] > 0) any_active = true;
-    bool stalled = ready[q] >= 0 && !k.requested && !k.servicing && !k.owner && !wl_lock_owner(q);
+    int ready_idx = -1;
+    for (uint16_t cur = k.active_head; cur; ) {
+      int i = cur - 1;
+      Knote& n = g_knotes[i];
+      cur = n.active_next;
+      if (n.used && n.enabled && n.active && !n.busy) {
+        ready_idx = i;
+        break;
+      }
+    }
+    if (ready_idx >= 0 || k.requested || k.servicing || k.owner || g_wl_stall[q] > 0) any_active = true;
+    bool stalled = ready_idx >= 0 && !k.requested && !k.servicing && !k.owner && !wl_lock_owner(q);
     if (!stalled) { g_wl_stall[q] = 0; continue; }
     if (++g_wl_stall[q] < 2) continue;
     g_wl_stall[q] = 0;
-    Knote& n = g_knotes[ready[q]];
+    Knote& n = g_knotes[ready_idx];
     logf("ikernel: workloop %#llx stalled (pid %d): knote %d ident %#llx filter %d, owner %#x: thread requested",
-         (unsigned long long)k.wl_id, proc::self_pid(), ready[q], (unsigned long long)n.kev.ident, n.kev.filter, k.owner);
+         (unsigned long long)k.wl_id, proc::self_pid(), ready_idx, (unsigned long long)n.kev.ident, n.kev.filter, k.owner);
     k.requested = true;
-    threads::workloop_request(k.wl_id, k.wl_qos);
+    queue_wl_request(k.wl_id, k.wl_qos);
   }
   return any_active;
 }
@@ -837,7 +870,7 @@ void* timer_main(void*) {
         g_timer_wake_mono_ns = UINT64_MAX;
       } else {
         uint64_t wait_ns = next > now ? abs_to_ns(next - now) : 0;
-        if (has_guest_timer && wait_ns > 1000000000ull) wait_ns = 1000000000ull;
+        if (has_guest_timer && wait_ns > 60'000'000'000ull) wait_ns = 60'000'000'000ull;
         g_timer_wake_mono_ns = saturating_add(mono_now_ns(), wait_ns);
       }
     }
@@ -849,7 +882,7 @@ void* timer_main(void*) {
     if (next != UINT64_MAX) {
       uint64_t now = commpage::absolute_time();
       uint64_t ns = next > now ? abs_to_ns(next - now) : 0;
-      if (has_guest_timer && ns > 1000000000ull) ns = 1000000000ull;
+      if (has_guest_timer && ns > 60'000'000'000ull) ns = 60'000'000'000ull;
       ts = {static_cast<time_t>(ns / 1000000000), static_cast<long>(ns % 1000000000)};
       tp = &ts;
     }
@@ -1931,7 +1964,7 @@ void reset_after_fork() {
     g_free_knote_hint = 0;
     g_wl_tombstones = 0;
     g_kq_end = 0;
-  } else {
+  } else if (g_knote_end > 0 || g_kq_end > 0) {
     const size_t bytes = (sizeof(Tables) + 4095u) & ~size_t{4095};
     if (madvise(g_t, bytes, MADV_DONTNEED) == 0) {
       g_knote_end = 0;

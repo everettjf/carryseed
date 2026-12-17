@@ -1363,8 +1363,8 @@ trap::Sys fork() {
     p.image = self().image;  // the same image, and the descriptor on it is inherited
     memcpy(p.comm, self().comm, sizeof p.comm);
     self().forks++;
-    shm::wake_all(&g->events);
   }
+  shm::wake_all(&g->events);
   pid_t host = fork_guest();
   if (host < 0) {
     int e = errno;
@@ -1802,8 +1802,8 @@ trap::Sys wait4(trap::Ctx& c, const uint64_t* a) {
         }
       }
     }
-    if (reap_task >= 0) ipc::task_destroy(reap_task, out_pid);  // when the child could not (killed)
-    if (WIFEXITED(st) || WIFSIGNALED(st)) {
+    if (reap_task >= 0) {
+      ipc::task_destroy(reap_task, out_pid);  // when the child could not (killed)
       torch::release_process(static_cast<int32_t>(r));
       gpu::release_process(static_cast<int32_t>(r));
     }

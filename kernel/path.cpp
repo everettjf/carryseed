@@ -26,8 +26,8 @@ namespace {
 
 std::atomic<uint64_t>* g_fs_gen = nullptr;
 
-constexpr size_t kDirCacheSize = 32;  // power of 2 (~11 KiB per thread)
-constexpr size_t kDirCacheMaxPath = 176;
+constexpr size_t kDirCacheSize = 32;  // power of 2 (~16 KiB per thread)
+constexpr size_t kDirCacheMaxPath = 256;
 
 struct DirCacheEntry {
   uint64_t hash;
@@ -53,8 +53,8 @@ inline uint64_t fnv1a_path(const char* s, size_t n) {
   return h ? h : 1;
 }
 
-// Fast check for simple canonical-looking absolute paths (no //, no /., no trailing /).
-// Returns index of the last '/' (> 0) if eligible for parent-dir caching, else 0.
+// Fast check for simple canonical-looking absolute paths (no //, no /./ or /../, no trailing /).
+// Allows dotfiles/dotdirs (e.g. /.cache, /.tmp). Returns index of the last '/' (> 0) if eligible.
 inline size_t fast_parent_slash(const char* guest, size_t plen) {
   if (plen < 3 || plen >= kDirCacheMaxPath || guest[0] != '/' || guest[plen - 1] == '/') return 0;
   size_t last_slash = 0;
@@ -62,7 +62,14 @@ inline size_t fast_parent_slash(const char* guest, size_t plen) {
     if (guest[i] == '/') {
       last_slash = i;
       const char next = guest[i + 1];
-      if (next == '/' || next == '.') return 0;
+      if (next == '/') return 0;
+      if (next == '.') {
+        const char n2 = guest[i + 2];
+        if (n2 == '\0' || n2 == '/') return 0;  // "/." or "/./"
+        if (n2 == '.' && (guest[i + 3] == '\0' || guest[i + 3] == '/')) return 0;  // "/.." or "/../"
+        // Also reject Darwin's "/.nofollow/" prefix on the fast path.
+        if (i == 0 && plen >= 11 && memcmp(guest, "/.nofollow/", 11) == 0) return 0;
+      }
     }
   }
   return last_slash;
@@ -174,8 +181,32 @@ void fork_child() {
   t_cwd.clear();
 }
 
+bool fast_open_candidate(const char* guest, char* host_out) {
+  if (!g_fs_gen || !guest) return false;
+  const size_t plen = strlen(guest);
+  const size_t fast_slash = fast_parent_slash(guest, plen);
+  if (fast_slash == 0) return false;
+  const uint64_t cache_gen = g_fs_gen->load(std::memory_order_acquire);
+  if (t_dir_cache.gen != cache_gen) return false;
+  const uint64_t parent_hash = fnv1a_path(guest, fast_slash);
+  const DirCacheEntry& ent = t_dir_cache.entries[parent_hash & (kDirCacheSize - 1)];
+  if (ent.hash != parent_hash || ent.key_len != fast_slash || memcmp(ent.key, guest, fast_slash) != 0)
+    return false;
+  const size_t leaf_len = plen - fast_slash;
+  const size_t out_len = ent.val_len + leaf_len;
+  if (out_len >= kMax || g_root_len + out_len + 1 > kMax) return false;
+  if (ent.val_len >= 4 && memcmp(ent.val, "/dev", 4) == 0 &&
+      (ent.val_len == 4 || ent.val[4] == '/'))
+    return false;
+  memcpy(host_out, g_root, g_root_len);
+  memcpy(host_out + g_root_len, ent.val, ent.val_len);
+  memcpy(host_out + g_root_len + ent.val_len, guest + fast_slash, leaf_len + 1);
+  return true;
+}
+
 int resolve(const char* guest, bool follow_last, char* host_out, char* guest_out,
-            const char* base, bool no_link_anywhere) {
+            const char* base, bool no_link_anywhere, struct ::stat* st_out, bool* have_st) {
+  if (have_st) *have_st = false;
   size_t plen = strlen(guest);
   if (plen >= kMax) return darwin::ENAMETOOLONG_;
   if (plen == 0) return darwin::ENOENT_;
@@ -212,7 +243,12 @@ int resolve(const char* guest, bool follow_last, char* host_out, char* guest_out
           }
           if (!is_dev && to_host(fast_out, host_out)) {
             struct stat st;
-            if (lstat(host_out, &st) != 0 || !S_ISLNK(st.st_mode)) {
+            const int lr = lstat(host_out, &st);
+            if (lr != 0 || !S_ISLNK(st.st_mode)) {
+              if (lr == 0 && st_out && have_st) {
+                *st_out = st;
+                *have_st = true;
+              }
               if (guest_out) memcpy(guest_out, fast_out, out_len + 1);
               ILOG(kPath, "path %s -> %s", guest, host_out);
               return 0;

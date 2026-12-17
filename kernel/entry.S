@@ -88,7 +88,9 @@ idroid_fast_svc_entry:
     //   BSD:  getpid (20), kdebug_trace_string/64/trace (178/179/180),
     //         issetugid (327), thread_selfid (372)
     // Preserves TPIDR_EL0, SP, Q0..Q31, and all GPRs except return reg(s) and x17.
-    ldr  w16, [x17, #TH_TMP16]
+    ldr  x16, [x17, #TH_TMP16]
+    // Split BSD syscalls (>= 0) from Mach traps (< 0) without clobbering NZCV.
+    tbz  x16, #63, .Lfast_check_bsd
     add  w15, w16, #3
     cbz  w15, .Lfast_time
     add  w15, w16, #4
@@ -97,13 +99,18 @@ idroid_fast_svc_entry:
     adrp x15, g_fast_log_trap
     ldrb w15, [x15, :lo12:g_fast_log_trap]
     cbnz w15, .Lfast_svc_slow
-    // Check Mach constant traps (-28 task_self, -29 host_self) without clobbering NZCV.
-    ldr  x16, [x17, #TH_TMP16]
+    // Check Mach constant traps (-28 task_self, -29 host_self).
     add  x15, x16, #28
     cbz  x15, .Lfast_task_self
     add  x15, x16, #29
     cbz  x15, .Lfast_host_self
-    // Check BSD fast syscalls (all non-flag-setting instructions so NZCV is untouched on slow path).
+    b    .Lfast_svc_slow
+.Lfast_check_bsd:
+    // Bail to slow path if trap/enter logging is active.
+    adrp x15, g_fast_log_trap
+    ldrb w15, [x15, :lo12:g_fast_log_trap]
+    cbnz w15, .Lfast_svc_slow
+    // Check BSD fast syscalls (non-flag-setting so NZCV stays untouched on slow path).
     sub  x15, x16, #180                 // 180: kdebug_trace
     cbz  x15, .Lfast_bsd_zero
     sub  x15, x16, #179                 // 179: kdebug_trace64
@@ -170,9 +177,7 @@ idroid_fast_svc_entry:
     cbnz w16, .Lfast_svc_slow
     mov  x0, x15
     mov  x1, #0
-    mrs  x15, nzcv
-    bic  x15, x15, #(1 << 29)           // clear Carry flag (BSD success)
-    msr  nzcv, x15
+    cmn  xzr, xzr                       // adds xzr, xzr, xzr: clear Carry flag (BSD success) in 1 cycle
     ldr  x15, [x17, #TH_TMP15]
     ldr  x16, [x17, #TH_TMP16]
     ldr  x17, [x17, #TH_FAST_MC + MC_PC]

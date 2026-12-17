@@ -207,21 +207,21 @@ struct Reply {
 // shared with gpu-host. Bypasses virtio-vsock / libkrun muxer / AF_UNIX for hot GPU RPCs and
 // carries per-client completion wake counters so WaitCompletions never touches vsock.
 inline constexpr uint32_t kShmRpcMagic = 0x52504353u;  // "SRPC"
-inline constexpr uint32_t kShmRpcVersion = 2u;
+inline constexpr uint32_t kShmRpcVersion = 3u;
 inline constexpr uint32_t kShmRpcSlots = 31u;
 inline constexpr uint32_t kShmClientWakes = 64u;
 inline constexpr uint32_t kShmRpcStructMax = 4096u;
 inline constexpr uint32_t kShmRpcSlotSize = 16384u;
 inline constexpr uint32_t kShmRpcSize = (kShmRpcSlots + 1u) * kShmRpcSlotSize;  // 512 KiB
 
-struct alignas(64) ShmClientWake {
+struct alignas(128) ShmClientWake {
   std::atomic<uint64_t> wakes;     // latest host completion wake count
   std::atomic<uint32_t> closed;    // 0=open, 1=closed
   std::atomic<uint32_t> sleeping;  // count of guest threads waiting on this client
   uint64_t client_id;              // host client id owning this wake slot
-  uint8_t pad[64 - 24];
+  uint8_t pad[128 - 24];
 };
-static_assert(sizeof(ShmClientWake) == 64);
+static_assert(sizeof(ShmClientWake) == 128);
 static_assert(std::atomic<uint64_t>::is_always_lock_free);
 
 struct alignas(128) ShmRpcSlot {
@@ -253,15 +253,19 @@ struct alignas(128) ShmRpcRing {
   uint8_t pad2[128 - 4];
 
   std::atomic<uint32_t> host_sleeping;
+  uint8_t pad3[128 - 4];
+
   std::atomic<uint32_t> host_alive;
+  uint8_t pad4[128 - 4];
+
   std::atomic<uint32_t> done_mask;
-  uint8_t pad3[128 - 12];
+  uint8_t pad5[128 - 4];
 
   std::atomic<uint64_t> client_wake_mask;
-  uint8_t pad4[128 - 8];
+  uint8_t pad6[128 - 8];
 
   ShmClientWake client_wakes[kShmClientWakes];
-  uint8_t pad5[kShmRpcSlotSize - 640 - sizeof(client_wakes)];
+  uint8_t pad7[kShmRpcSlotSize - 896 - sizeof(client_wakes)];
 
   ShmRpcSlot slots[kShmRpcSlots];
 };

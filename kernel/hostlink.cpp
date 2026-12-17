@@ -61,6 +61,7 @@ pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 pthread_cond_t g_cond = PTHREAD_COND_INITIALIZER;
 uint32_t g_changes = 0;  // changed() calls (under g_lock)
 uint32_t g_host_changes = 0;  // those of pictures the GPU's host shows itself (under g_lock)
+uint32_t g_host_picture_clients = 0;  // clients with host_shown == true (under g_lock)
 std::atomic<bool (*)(Picture*)> g_scanout_lock{nullptr};
 std::atomic<void (*)()> g_scanout_unlock{nullptr};
 bool g_power = true;
@@ -166,7 +167,12 @@ void* touch_main(void* arg) {
         memcpy(&in.x, &w[1], 4);
       } else if (magic == kNoPicturesMagic) {
         pthread_mutex_lock(&g_lock);
-        client->host_shown = w[0] == 0;
+        const bool want = w[0] == 0;
+        if (want != client->host_shown) {
+          if (want) ++g_host_picture_clients;
+          else if (g_host_picture_clients > 0) --g_host_picture_clients;
+        }
+        client->host_shown = want;
         client->asked = client->host_shown;
         if (client->asked) pthread_cond_broadcast(&g_cond);
         pthread_mutex_unlock(&g_lock);
@@ -275,6 +281,7 @@ void* serve_client(void* arg) {
   int one = 1;
   setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
   pthread_mutex_lock(&g_lock);
+  ++g_host_picture_clients;
   uint32_t seen = g_changes - 1;  // the picture as it is counts as a change
   uint32_t seen_host = g_host_changes;
   pthread_mutex_unlock(&g_lock);
@@ -289,10 +296,15 @@ void* serve_client(void* arg) {
       if (sent_sensor_us[s] != g_sensor_us[s]) return s;
     return 0;
   };
+  auto has_picture = [&]() {
+    if (client.asked) return true;
+    return client.host_shown ? (g_changes != seen)
+                             : ((g_changes - seen) != (g_host_changes - seen_host));
+  };
   while (true) {
     uint32_t hdr[4] = {};
     pthread_mutex_lock(&g_lock);
-    while (!client.gone && g_changes == seen && !client.asked && sent_power == g_power && !sensor_changed())
+    while (!client.gone && !has_picture() && sent_power == g_power && !sensor_changed())
       pthread_cond_wait(&g_cond, &g_lock);
     bool gone = client.gone;
     bool power_changed = !gone && sent_power != g_power;
@@ -340,6 +352,9 @@ void* serve_client(void* arg) {
   }
   shutdown(fd, SHUT_RDWR);
   pthread_join(reader, nullptr);
+  pthread_mutex_lock(&g_lock);
+  if (client.host_shown && g_host_picture_clients > 0) --g_host_picture_clients;
+  pthread_mutex_unlock(&g_lock);
   close(fd);
   return nullptr;
 }
@@ -1241,7 +1256,7 @@ void changed(bool shown_by_host) {
   pthread_mutex_lock(&g_lock);
   ++g_changes;
   if (shown_by_host) ++g_host_changes;
-  pthread_cond_broadcast(&g_cond);
+  if (!shown_by_host || g_host_picture_clients > 0) pthread_cond_broadcast(&g_cond);
   pthread_mutex_unlock(&g_lock);
 }
 

@@ -520,7 +520,6 @@ private final class AudioLink: @unchecked Sendable {
             #else
             engine.connect(source, to: engine.mainMixerNode, format: format)
             #endif
-            try engine.start()
         } catch {
             fputs("Audio output could not start: \(error)\n", stderr)
             return
@@ -539,12 +538,36 @@ private final class AudioLink: @unchecked Sendable {
         let samples = UnsafeMutablePointer<Int16>.allocate(capacity: buffer.samplesPerChunk)
         defer { samples.deallocate() }
         let count = buffer.samplesPerChunk * MemoryLayout<Int16>.stride
+        let chunksPerSec = max(1, Int(header.first) * Int(header.second) / max(1, buffer.samplesPerChunk))
+        let idlePauseChunks = chunksPerSec * 2  // auto-pause CoreAudio after ~2s of silence
+        var silentChunks = 0
+        var engineRunning = false
         var heard = false
         while readExactly(fd, into: samples, count: count) {
-            buffer.enqueue(samples)
-            if !heard, (0..<buffer.samplesPerChunk).contains(where: { samples[$0] != 0 }) {
-                fputs("Audio 127.0.0.1:\(port) playing \(header.first) Hz, \(header.second) channels\n", stderr)
-                heard = true
+            let hasSound = (0..<buffer.samplesPerChunk).contains(where: { samples[$0] != 0 })
+            if hasSound {
+                silentChunks = 0
+                if !heard {
+                    fputs("Audio 127.0.0.1:\(port) playing \(header.first) Hz, \(header.second) channels\n", stderr)
+                    heard = true
+                }
+                if !engineRunning {
+                    do {
+                        try engine.start()
+                        engineRunning = true
+                    } catch {
+                        fputs("Audio output could not start: \(error)\n", stderr)
+                        return
+                    }
+                }
+                buffer.enqueue(samples)
+            } else if engineRunning {
+                buffer.enqueue(samples)
+                silentChunks += 1
+                if silentChunks >= idlePauseChunks {
+                    engine.pause()
+                    engineRunning = false
+                }
             }
         }
     }

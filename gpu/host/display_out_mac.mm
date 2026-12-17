@@ -49,7 +49,7 @@ constexpr uint32_t kRate = 0x49444652;     // 'IDFR'
 
 bool send_packet(int fd, uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
   const uint32_t words[4] = {a, b, c, d};
-  return fd >= 0 && send(fd, words, sizeof words, 0) == static_cast<ssize_t>(sizeof words);
+  return fd >= 0 && send(fd, words, sizeof words, MSG_DONTWAIT) == static_cast<ssize_t>(sizeof words);
 }
 
 uint64_t monotonic_raw_ns() {
@@ -73,11 +73,12 @@ struct DisplayOut::Impl {
   int app = -1;  // lock held
   std::atomic<bool> showing{false};
   std::atomic<bool> link_running{false};
+  std::atomic<bool> start_pending{false};
   std::atomic<bool> pause_pending{false};
   std::atomic<uint64_t> last_present_ns{0};
   bool live = false;  // lock held
-  uint32_t drawn = 0;  // pictures since `drawn_since` (the present lock's, gpu-host.cpp)
-  CFTimeInterval drawn_since = 0;
+  uint32_t drawn = 0;  // pictures since `drawn_since_ns` (the present lock's, gpu-host.cpp)
+  uint64_t drawn_since_ns = 0;
 
   void set_vsync_active(bool active) {
 #pragma clang diagnostic push
@@ -99,8 +100,14 @@ struct DisplayOut::Impl {
 
   void ensure_vsync_running() {
     if (!showing.load(std::memory_order_acquire) || link_running.load(std::memory_order_acquire)) return;
-    std::lock_guard<std::mutex> hold(lock);
-    if (showing.load(std::memory_order_acquire)) set_vsync_active(true);
+    if (start_pending.exchange(true, std::memory_order_acq_rel)) return;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
+      {
+        std::lock_guard<std::mutex> hold(lock);
+        if (showing.load(std::memory_order_acquire)) set_vsync_active(true);
+      }
+      start_pending.store(false, std::memory_order_release);
+    });
   }
 
   void pause_vsync_if_idle() {
@@ -127,9 +134,8 @@ struct DisplayOut::Impl {
       return info;
     }();
     if (!out_ts || !(out_ts->flags & kCVTimeStampHostTimeValid)) return kCVReturnSuccess;
-    const uint64_t now_ticks = (now_ts && (now_ts->flags & kCVTimeStampHostTimeValid))
-                                   ? now_ts->hostTime
-                                   : mach_absolute_time();
+    const uint64_t now_ticks = mach_absolute_time();
+    const uint64_t now_raw = monotonic_raw_ns();
     const int64_t dt_ticks = static_cast<int64_t>(out_ts->hostTime) - static_cast<int64_t>(now_ticks);
     const int64_t dt_ns = (dt_ticks * static_cast<int64_t>(tb.numer)) / static_cast<int64_t>(tb.denom);
     if (dt_ns <= -50'000'000 || dt_ns >= 100'000'000) return kCVReturnSuccess;
@@ -139,7 +145,6 @@ struct DisplayOut::Impl {
       period_ns = static_cast<uint64_t>(out_ts->videoRefreshPeriod) * 1000000000ull /
                   static_cast<uint64_t>(out_ts->videoTimeScale);
     }
-    const uint64_t now_raw = monotonic_raw_ns();
     const uint64_t target_ns = dt_ns >= 0
         ? now_raw + static_cast<uint64_t>(dt_ns)
         : (now_raw > static_cast<uint64_t>(-dt_ns) ? now_raw - static_cast<uint64_t>(-dt_ns) : 0);
@@ -279,18 +284,22 @@ bool DisplayOut::showing() { return impl_->showing.load(); }
 // Live is told by the copy notice (set_live); this counts the pictures, for the app's status.
 void DisplayOut::note_presented() {
   Impl& d = *impl_;
-  d.last_present_ns.store(monotonic_raw_ns(), std::memory_order_relaxed);
+  const uint64_t now_ns = monotonic_raw_ns();
+  d.last_present_ns.store(now_ns, std::memory_order_relaxed);
   d.ensure_vsync_running();
-  const CFTimeInterval now = CACurrentMediaTime();
-  if (now - d.drawn_since > 2) d.drawn = 0, d.drawn_since = now;  // after a still screen
+  if (d.drawn_since_ns == 0 || now_ns - d.drawn_since_ns > 2'000'000'000ull) {
+    d.drawn = 0;
+    d.drawn_since_ns = now_ns;  // after a still screen
+  }
   ++d.drawn;
-  if (now - d.drawn_since < 1) return;
-  const auto ms = static_cast<uint32_t>((now - d.drawn_since) * 1000);
+  if (now_ns - d.drawn_since_ns < 1'000'000'000ull) return;
+  const auto ms = static_cast<uint32_t>((now_ns - d.drawn_since_ns) / 1'000'000ull);
   {
     std::lock_guard<std::mutex> hold(d.lock);
     send_packet(d.app, kRate, d.drawn, ms, 0);
   }
-  d.drawn = 0, d.drawn_since = now;
+  d.drawn = 0;
+  d.drawn_since_ns = now_ns;
 }
 
 void DisplayOut::set_live(bool live) {

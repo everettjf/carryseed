@@ -994,9 +994,9 @@ bool lookup_inode_path(int32_t fsid, uint64_t ino, char* out, size_t cap) {
 }
 
 int32_t volume_dev(const char* host_path) {
-  size_t rl = strlen(path::root());
-  while (rl > 1 && path::root()[rl - 1] == '/') --rl;
-  if (strncmp(host_path, path::root(), rl) == 0 && (host_path[rl] == '/' || !host_path[rl]))
+  const char* r = path::root();
+  const size_t rl = path::root_len();
+  if (rl && strncmp(host_path, r, rl) == 0 && (host_path[rl] == '/' || !host_path[rl]))
     return mount_of(host_path[rl] ? host_path + rl : "/").fsid;
   if (strncmp(host_path, "/dev", 4) == 0 && (host_path[4] == '/' || !host_path[4])) return mount_of("/dev").fsid;
   return -1;

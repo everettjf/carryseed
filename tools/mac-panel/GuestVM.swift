@@ -203,7 +203,14 @@ final class GuestVM: NSObject {
         let total = Int(ProcessInfo.processInfo.physicalMemory / mib)
         return 4096...max(4096, (total - 4096) / 1024 * 1024)
     }()
-    static var defaultCPU: Int { min(max(2, ProcessInfo.processInfo.activeProcessorCount - 2), 10) }
+    static var defaultCPU: Int {
+        var perf: Int32 = 0
+        var size = MemoryLayout<Int32>.size
+        if sysctlbyname("hw.perflevel0.physicalcpu", &perf, &size, nil, 0) == 0, perf > 0 {
+            return min(max(2, Int(perf)), 8)
+        }
+        return min(max(2, ProcessInfo.processInfo.activeProcessorCount - 2), 8)
+    }
     static var defaultMemory: Int { min(8192, max(4096, Int(ProcessInfo.processInfo.physicalMemory / mib / 2))) }
     private(set) var cpu = 0
     private(set) var memory = 0

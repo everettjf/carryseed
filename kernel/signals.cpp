@@ -85,15 +85,19 @@ static int deliverable_linux_to_darwin(int lsig) {
 static constexpr uint32_t kUncatchableDarwinMask = (1u << (9 - 1)) | (1u << (17 - 1));
 
 int create_host_thread(pthread_t* t, const pthread_attr_t* attr, void* (*main)(void*), void* arg) {
-  sigset_t set, old;
-  sigemptyset(&set);
-  sigaddset(&set, kDumpSignal);
-  sigaddset(&set, kSuspendSignal);
-  for (int dsig : kDeliverableDarwinSigs) {
-    int lsig = proc::darwin_signal_to_linux(dsig);
-    if (lsig > 0) sigaddset(&set, lsig);
-  }
-  pthread_sigmask(SIG_BLOCK, &set, &old);
+  static const sigset_t kHostBlockSet = [] {
+    sigset_t set;
+    sigemptyset(&set);
+    sigaddset(&set, kDumpSignal);
+    sigaddset(&set, kSuspendSignal);
+    for (int dsig : kDeliverableDarwinSigs) {
+      int lsig = proc::darwin_signal_to_linux(dsig);
+      if (lsig > 0) sigaddset(&set, lsig);
+    }
+    return set;
+  }();
+  sigset_t old;
+  pthread_sigmask(SIG_BLOCK, &kHostBlockSet, &old);
   int r = pthread_create(t, attr, main, arg);
   pthread_sigmask(SIG_SETMASK, &old, nullptr);
   return r;
@@ -668,9 +672,12 @@ void threads_retired_reset() {
   // After fork: the list's lock may have been held by a thread that is not here. The
   // blocks listed are threads' of the parent, gone here: the next new threads take them.
   new (&g_retired_lock) Lock();
-  // The threads of the parent but this one are not here.
-  for (auto& slot : g_live)
-    if (slot.load() != g_tls_th) slot.store(nullptr);
+  // The threads of the parent but this one are not here; skip already-null slots to avoid
+  // dirtying untouched pages via COW faults on every fork.
+  for (auto& slot : g_live) {
+    ThreadHost* cur = slot.load(std::memory_order_relaxed);
+    if (cur && cur != g_tls_th) slot.store(nullptr, std::memory_order_relaxed);
+  }
 }
 
 bool thread_registered(const ThreadHost* th) { return live_has(th); }

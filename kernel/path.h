@@ -8,6 +8,8 @@
 #include <cstdint>
 #include <cstring>
 
+struct stat;
+
 namespace idroid::path {
 
 inline constexpr size_t kMax = 4096;
@@ -127,7 +129,13 @@ void fork_child();
 // no_link_anywhere, when true, applies the same restriction for explicit flags such as
 // FSOPT_NOFOLLOW_ANY.
 int resolve(const char* guest, bool follow_last, char* host_out, char* guest_out = nullptr,
-            const char* base_guest = nullptr, bool no_link_anywhere = false);
+            const char* base_guest = nullptr, bool no_link_anywhere = false,
+            struct ::stat* st_out = nullptr, bool* have_st = nullptr);
+
+// Fast parent-directory lookup without lstat on the leaf: returns true and populates host_out
+// when the parent directory is cached in t_dir_cache and the resulting path is not under /dev/.
+// Callers using this for open(2) MUST pass O_NOFOLLOW and fall back to resolve() on ELOOP/ENOENT.
+bool fast_open_candidate(const char* guest, char* host_out);
 
 // Resolved host paths. After link fails, return the Linux errno or zero for
 // a shared WebKit cache body (NetworkCache on iOS, WebKitCache on macOS).

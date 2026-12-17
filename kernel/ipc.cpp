@@ -506,8 +506,8 @@ void free_name(uint32_t name) { free_name_in(g_task, name); }
 void wake_watch(Task& t) {
   t.events.fetch_add(1, std::memory_order_release);
   if (t.waiters.load(std::memory_order_relaxed) > 0) {
-    if (g_wakes) g_wakes->push(&t.events);
-    else shm::futex_wake_all(&t.events);
+    if (g_wakes) g_wakes->push(&t.events, false);
+    else shm::futex_wake_one(&t.events);
   }
 }
 
@@ -831,8 +831,8 @@ void enqueue(uint32_t id, Msg* m) {
     logf("ikernel: port %u backlog %u (receiver pid %d task %d, hook task %d, in %u sets, last id %#x)", id, p.count, rp,
          p.recv_task, p.hook_task, p.nsets, m->id);
   }
-  wake(id);
-  for (uint32_t i = 0; i < p.nsets; ++i) wake(p.sets[i]);
+  wake(id, false);
+  for (uint32_t i = 0; i < p.nsets; ++i) wake(p.sets[i], false);
 }
 
 // The receive right is gone: queued messages are destroyed, names holding send rights
@@ -1677,7 +1677,15 @@ int new_task(int32_t pid) {
     if (tk.ever_used && tk.name_hi > 4096) {
       shm::zero(names(t), sizeof(Entry) * tk.name_hi);
     }
-    memset(static_cast<void*>(&tk), 0, sizeof tk);
+    // Only zero header and tail fields (skipping the 4 KiB ring[1024] which is dead while
+    // ring_head == ring_tail == 0).
+    memset(static_cast<void*>(&tk), 0, offsetof(Task, ring));
+    tk.ring_head = 0;
+    tk.ring_tail = 0;
+    tk.ring_overflow = false;
+    tk.fileports_pending = false;
+    tk.owned = 0;
+    tk.owned_head = 0;
     tk.used = true;
     tk.ever_used = true;
     tk.pid = pid;
@@ -2825,6 +2833,48 @@ uint64_t mach_msg(trap::Ctx& c, const MsgArgs& a) {
       mig::serve(c, kind, rq, reply, sizeof reply, &rsize, &reply_notifier);
       ILOG(kTrap, "  kobject %d id %u -> reply %u", static_cast<int>(kind), a.id, rsize);
       uint32_t local_disp = (a.bits >> 8) & 0x1F;
+      // Direct synchronous kobject reply fast path: when the caller requests SEND|RCV on its
+      // own empty reply port (MAKE_SEND_ONCE) and the reply is a simple inline message with no
+      // notifier/complex descriptors, copy the reply + trailer directly into guest buf under
+      // one lock check, avoiding 2 extra global ipc::g->lock holds and 2 shm alloc/free cycles.
+      if ((a.options & 3) == 3 && a.local != 0 && a.local == a.rcv_name && rsize >= 24 &&
+          !reply_notifier && local_disp == 21 /*MACH_MSG_TYPE_MAKE_SEND_ONCE*/) {
+        uint32_t rbits = 0, rid = 0;
+        memcpy(&rbits, reply, 4);
+        memcpy(&rid, reply + 20, 4);
+        const uint32_t tsize = trailer_size(a.options);
+        if (!(rbits & 0x80000000u) && rsize + tsize <= a.rcv_size) {
+          bool direct_ok = false;
+          uint32_t seqno = 0;
+          uint64_t ctx = 0;
+          {
+            IpcHold h;
+            Entry* le = entry(a.local);
+            if (le && !le->dead_urefs && le->recv && le->port != kDead) {
+              Port& dp = g->ports[le->port];
+              if (dp.used && dp.alive && dp.kind == Kind::kNormal && !dp.head) {
+                seqno = dp.seqno++;
+                ctx = dp.context;
+                direct_ok = true;
+              }
+            }
+          }
+          if (direct_ok) {
+            const uint32_t out_bits = (rbits & ~0x1F1Fu) | (static_cast<uint32_t>(R_SEND_ONCE) << 8);
+            uint32_t hdr[6] = {out_bits, rsize, 0, a.local, 0, rid};
+            memcpy(buf, hdr, 24);
+            if (rsize > 24) memcpy(buf + 24, reply + 24, rsize - 24);
+            uint8_t tr[68] = {};
+            memcpy(tr + 4, &tsize, 4);
+            memcpy(tr + 8, &seqno, 4);
+            int32_t audit[8] = {-1, 0, 0, 0, 0, 0, 100000, 1};
+            memcpy(tr + 20, audit, 32);
+            memcpy(tr + 52, &ctx, 8);
+            memcpy(buf + rsize, tr, tsize);
+            return MACH_MSG_SUCCESS;
+          }
+        }
+      }
       if ((a.local && rsize) || reply_notifier) {
         uint64_t r = kernel_send(rsize ? a.local : 0, local_disp, reply, rsize, reply_notifier);
         if (r && a.local && rsize) {

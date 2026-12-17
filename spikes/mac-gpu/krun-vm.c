@@ -25,6 +25,7 @@
 #include <sys/event.h>
 #include <sys/file.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -113,6 +114,20 @@ int main(int argc, char** argv) {
   }
   sockets_dir = dir;
   starter = getppid();
+
+  // macOS defaults RLIMIT_NOFILE to 256, and libkrun consumes ~125 FDs at boot across vCPUs,
+  // eventfds, and vsock listeners. Raise the soft limit (inherited by gpu-host and gvproxy) so
+  // bursts of short-lived vsock connections cannot exhaust descriptors (EMFILE) during the 5 s
+  // vsock reaper window.
+  struct rlimit rl;
+  if (getrlimit(RLIMIT_NOFILE, &rl) == 0) {
+    rlim_t want = 8192;
+    if (rl.rlim_max != RLIM_INFINITY && want > rl.rlim_max) want = rl.rlim_max;
+    if (rl.rlim_cur < want) {
+      rl.rlim_cur = want;
+      setrlimit(RLIMIT_NOFILE, &rl);
+    }
+  }
 
   // One VM a data disk: DATA is locked for as long as this process lives (gpu-host and gvproxy
   // do not inherit the lock; the watcher below lets it go).
