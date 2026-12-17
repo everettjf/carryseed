@@ -490,7 +490,7 @@ private final class NewDeviceSheet: NSObject, NSTextFieldDelegate {
         list.alignment = .leading
         list.spacing = 6
         for (family, heading) in [(DeviceModel.Family.phone, "iPhone"), (.pad, "iPad"), (.watch, "Apple Watch")] {
-            let models = DeviceModel.all.filter { $0.family == family }
+            let models = DeviceModel.offered.filter { $0.family == family }
             guard !models.isEmpty else { continue }
             let header = NSTextField(labelWithString: heading)
             header.font = .systemFont(ofSize: 11, weight: .semibold)
@@ -534,7 +534,7 @@ private final class NewDeviceSheet: NSObject, NSTextFieldDelegate {
         }
         window.initialFirstResponder = nameField
         // The first model this Mac can run; with none (no table lists such a Mac), nothing to create.
-        if let first = DeviceModel.all.first(where: { $0.unavailable == nil }) {
+        if let first = DeviceModel.offered.first(where: { $0.unavailable == nil }) {
             choose(first)
         } else {
             create.isEnabled = false

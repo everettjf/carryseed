@@ -38,15 +38,13 @@ models you can add; each says what its first start downloads:
 | Model | System | Notes |
 | --- | --- | --- |
 | iPhone 14 | iOS 27.2.1 | Any Apple silicon Mac. Camera, rotation, Sileo and tweaks. |
-| iPhone 14 Plus | iOS 27.2.1 | Any Apple silicon Mac. As the iPhone 14, on a 1284×2778 screen. |
 | iPhone 18 Pro | iOS 27.2.1 | Needs a newer Mac (see below). 1206×2622. No camera, no Sileo. |
-| iPhone 18 Pro Max | iOS 27.2.1 | Needs a newer Mac. 1320×2868. No camera, no Sileo. |
 | iPhone Duo | iOS 27.2.1 | Needs a newer Mac. Folded only (see below). |
 | iPad mini | iPadOS 27.2.1 | Any Apple silicon Mac. 6th generation, Wi-Fi. No camera. |
 | iPad Air | iPadOS 27.2.1 | Any Apple silicon Mac. 11-inch (M4), Wi-Fi, 1640×2360. No camera. |
 | Apple Watch Series 9 | watchOS 27.2 | Any Apple silicon Mac. |
 
-**Which models your Mac can run.** The iPhone 18 Pro, iPhone 18 Pro Max and
+**Which models your Mac can run.** The iPhone 18 Pro and
 iPhone Duo are built with processor instructions that older Apple silicon chips
 do not have, and Carryseed runs iOS's code directly on the Mac's processor. On
 a Mac without them these models are dimmed in New Device with "Needs a newer
@@ -98,7 +96,7 @@ Device for an iPad with iPadOS 27.2.1. The first start downloads about 10 GB
 window (1488×2266 or 1640×2360) turns with **Device > Rotate Left** and
 **Rotate Right**, and iPadOS lays out apps for landscape. The iPads have no
 camera for now: the Camera app opens with a black preview. Sileo and its
-packages are for the iPhone 14 and iPhone 14 Plus.
+packages are for the iPhone 14.
 
 ## Use it
 

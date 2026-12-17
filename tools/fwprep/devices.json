@@ -20,7 +20,9 @@
   "firstStart: gigabytes for the text of the first start (download: the members; disk: after setup).",
   "memoryMB: the VM's default; 0 is the Mac app's own (half the Mac's memory, 4 to 8 GiB).",
   "capabilities: what the Mac app and the VM offer on the model. packages is Sileo and tweaks.",
-  "homeSwipe: Home is a swipe up from the bottom edge, not the Home button's event."
+  "homeSwipe: Home is a swipe up from the bottom edge, not the Home button's event.",
+  "retired: no longer offered for a new device (since 0.8.3) nor tried before a release; a device",
+  "of the model made before keeps starting."
  ],
  "generations": {
   "arm64e": {
@@ -58,6 +60,7 @@
   },
   {
    "identifier": "iPhone14,8",
+   "retired": true,
    "name": "iPhone 14 Plus",
    "deviceName": "iPhone 14 Plus",
    "family": "phone",
@@ -105,6 +108,7 @@
   },
   {
    "identifier": "iPhone19,3",
+   "retired": true,
    "name": "iPhone 18 Pro Max",
    "deviceName": "iPhone 18 Pro Max",
    "family": "phone",

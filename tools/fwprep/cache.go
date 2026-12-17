@@ -714,6 +714,21 @@ var macCodePatches = []codePatch{
 	{addr: 0x181E8C00C, expect: []uint32{0x39556108}, words: []uint32{0x52800008}},
 }
 
+// iPhone Duo (iPhone19,4, V68AP), 24B156. The phone has two screens and a hinge; what runs
+// here is its cover screen (disp0) alone, with no hinge sensor. SpringBoard takes the pose
+// of the hinge from CoreMotion, finds none, and settles on no screen as the one in use: the
+// cover screen's Home Screen, Lock Screen and alerts then sit under its window for the
+// screen not in use (SBWindowSceneAuxiliaryContentWindow), which takes every touch. Icons
+// did not open, pages did not turn and the swipe up from the bottom edge did nothing, while
+// apps and widgets, which have their own contexts, were fine.
+// -[SBFFullyClosedDisplayContentModeResolutionPolicy shouldBeActiveForDevicePose:
+// prevailingPolicy:candidatePolicy:] returns the pose's "fully closed" flag (ldrb w0,
+// [x2, #0x40]); it becomes mov w0, #1: this phone is always closed, the pose in which the
+// cover screen is the one in use. Revisit when the hinge's sensors are emulated.
+var duoCodePatches = []codePatch{
+	{addr: 0x1BB4A42D0, expect: []uint32{0x39410040}, words: []uint32{0x52800020}},
+}
+
 // 24B156 main cache UUIDs (iDroid tools/fwprep/cache.go). A family name alone cannot
 // identify the code or the data referenced by a patch.
 const (
@@ -726,6 +741,8 @@ const (
 	// at the iPad mini's addresses, 39 with the same code; PosterBoard's loads its own
 	// strings, as on each cache, and the Control Center images their own UIColor slot.
 	airCacheUUID = "48b8dda9d04330a9bbd228cd4fef91d8"
+	// iPhone Duo (iPhone19,4), the arm64e_x1 cache of its own IPSW.
+	duoCacheUUID = "fc6d6d5139133c879f9daff2afe3e936"
 )
 
 var patchesByCache = map[string][]codePatch{
@@ -733,6 +750,7 @@ var patchesByCache = map[string][]codePatch{
 	padCacheUUID:                       padCodePatches,
 	plusCacheUUID:                      codePatches,
 	airCacheUUID:                       airCodePatches,
+	duoCacheUUID:                       duoCodePatches,
 	"5d2c3c24243038ad87c8de1e45cab89c": watchCodePatches,
 	"c208f2eb29b03d9eba5645fd90e37b16": macCodePatches,
 }

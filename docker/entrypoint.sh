@@ -42,7 +42,7 @@ copy_if_changed() {
 # and no package change was requested, reuse the cached model metadata and skip redundant
 # idempotent fwprep/python3 refreshes (~350 ms faster warm boot).
 STAMP_FILE="$DATA/.warm-boot-stamp"
-STAMP_KEY="v1|${DEVICE}|$(stat -c '%Y:%s' \
+STAMP_KEY="v2|${DEVICE}|$(stat -c '%Y:%s' \
   /usr/local/bin/fwprep \
   /opt/idroid/devices.json \
   /opt/idroid/guest/idroid-dns \
@@ -178,7 +178,7 @@ if "$WARM_FAST"; then
 else
   # Refresh existing iOS cryptexes too. Already applied code patches are skipped.
   CACHE_DIR="$ROOT_DIR/private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld"
-  if ! "$WATCH" && [ -f "$CACHE_DIR/dyld_shared_cache_arm64e" ]; then
+  if ! "$WATCH" && { [ -f "$CACHE_DIR/dyld_shared_cache_arm64e" ] || [ -f "$CACHE_DIR/dyld_shared_cache_arm64e_x1" ]; }; then
     fwprep cache -patch-only "$CACHE_DIR"
   fi
 

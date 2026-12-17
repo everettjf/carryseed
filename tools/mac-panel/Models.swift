@@ -29,10 +29,12 @@ struct DeviceModel: Decodable, Hashable {
     let download: FirstStart
     let memoryMB: Int
     let capabilities: Capabilities
+    /// No longer offered for a new device; a device of the model made before keeps starting.
+    let retired: Bool?
 
     private enum CodingKeys: String, CodingKey {
         case identifier, title = "name", name = "deviceName", detail, family, cardSymbol = "symbol", system = "os",
-             generation, panel, download = "firstStart", memoryMB, capabilities
+             generation, panel, download = "firstStart", memoryMB, capabilities, retired
     }
 
     var symbol: String { family == .pad ? "ipad" : family == .watch ? "applewatch" : "iphone" }
@@ -91,8 +93,10 @@ struct DeviceModel: Decodable, Hashable {
             return Table(generations: [:], devices: [])
         }
     }()
-    /// In the table's order: the New Device list's.
+    /// In the table's order.
     static var all: [DeviceModel] { table.devices }
+    /// The New Device list's: the models still offered.
+    static var offered: [DeviceModel] { all.filter { $0.retired != true } }
     static func named(_ identifier: String) -> DeviceModel? { all.first { $0.identifier == identifier } }
     /// The first iPhone (iPhone14,7): what a device was before devices had a model.
     static var first: DeviceModel {

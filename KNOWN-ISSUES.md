@@ -82,37 +82,42 @@ Also known:
 - An iPhone Duo (since 0.6.6) runs folded, on its outer screen only: the inner screen, the
   hinge and the fold postures are not emulated, so iOS never unfolds. It has no camera (its
   firmware's capture profile does not match the iPhone 14's lenses the camera relay offers).
+  From 0.6.6 to 0.8.1 its Home Screen's icons and pages, the Lock Screen's swipe and iOS's own
+  questions ("Allow … to use your location?") took no touch, while apps and widgets did: with
+  no hinge to read, iOS took neither screen for the one in use and kept a window of its own
+  over the outer one. Fixed in 0.8.2: iOS is told the phone is closed. A device set up
+  before gets the fix the next time it starts.
 - An iPad is an iPad mini (6th generation, since 0.6.7) or an iPad Air 11-inch (M4, since 0.6.11),
-  Wi-Fi only. Sileo and tweaks are for the iPhone 14 and (since 0.6.10) the iPhone 14 Plus.
+  Wi-Fi only. Sileo and tweaks are for the iPhone 14.
 - An agent (since 0.7, [docs/agents.md](docs/agents.md)): what it types in a language other than
   plain English is pasted, which replaces what was on iOS's pasteboard (since 0.8; before, such
   text could not be typed), and on Apple Watch only plain English text can be typed. Carryseed
   asks you before an agent's action that looks risky (since 0.8) by the words on the control and
   by what the agent says of it: a control without a label, or with an unusual one, is not
   recognized. Tried on an iPhone 14, an iPad Air and an iPhone Duo (0.8.1): a watch was not.
-- On an iPad, while Maps is in front the device takes no input: clicks, the Home and Lock
-  buttons and an agent's actions all do nothing (seen on the iPad Air, 0.8.1). The picture goes
-  on. Opening another app from outside (`carryseed open bundle=…`, or restarting the device)
-  gets out of it. Not yet understood.
-- On an iPhone Duo the Home Screen's icons, its pages and iOS's own questions ("Allow … to use
-  your location?") take no touch (seen in 0.8.1; they did in 0.6.6): inside apps touch works, and
-  so does a tap on a widget. Apps can be opened with `carryseed open bundle=…`. Not yet
-  understood.
   Text on the screen is read by macOS's text recognition: Chinese, Japanese and English read
   well, also mixed in one line (since 0.7.1); a line that mixes Korean with another script, and
   single letters such as keyboard keys, are often misread.
+- While iOS asks a question of its own ("Allow “Maps” to use your location?"), the Home button
+  and the swipe up from the bottom edge do nothing until it is answered, on an iPhone and an iPad alike
+  (not compared with a real device): tap one of its buttons. (Until 0.8.2 this was listed as an iPad taking no input while Maps is
+  in front: it was Maps's location question, which the taps had missed.)
 - The iPads have no camera (since 0.6.11): Camera opens with a black preview, and its capture
   service crashes and restarts in the background. From 0.6.7 to 0.6.10 opening Camera on the
   iPad mini sent it back to the Lock Screen: one of iPadOS's camera shaders crashes the Mac's
   Metal compiler, and that took iOS's display server down with it. Until that shader is handled
-  the camera service gets no GPU on an iPad. The iPhone 14 and 14 Plus cameras are not affected.
-- The iPhone 18 Pro, iPhone 18 Pro Max (both since 0.6.10) and iPhone Duo need a Mac whose
-  processor has the instructions their iOS is built with (the CSSC and PAuth_LR extensions); on
-  other Macs New Device shows them as unavailable. They have no camera and no Sileo: Sileo opens
-  on the iPhone 18 Pro, but loading a tweak there is not verified. On these models the search
-  service crashes repeatedly during the first start (not on later ones), and on the iPhone 18
-  Pro Max the GPS service crashes about fifteen times at each start and then stays down; neither
-  gets in the way of using the device.
+  the camera service gets no GPU on an iPad. The iPhone 14's camera is not affected.
+- The iPhone 18 Pro (since 0.6.10) and iPhone Duo need a Mac whose processor has the
+  instructions their iOS is built with (the CSSC and PAuth_LR extensions); on other Macs New
+  Device shows them as unavailable. They have no camera and no Sileo: Sileo opens on the iPhone
+  18 Pro, but loading a tweak there is not verified. On these models the search service crashes
+  repeatedly during the first start (not on later ones), which does not get in the way.
+- Since 0.8.3 the iPhone 14 Plus and iPhone 18 Pro Max (both added in 0.6.10) are no longer
+  offered in New Device, to keep the list to models that are tried before each release: iPhone
+  14, iPhone 18 Pro, iPhone Duo, iPad mini, iPad Air and Apple Watch Series 9. A device of
+  either model that you already have keeps starting, as it is: fixes are no longer tried on it
+  (on the iPhone 18 Pro Max the GPS service crashes about fifteen times at each start and then
+  stays down).
 - Before 0.6.9 a non-English keyboard froze after a few letters (Russian at the third) until iOS
   was restarted, and a system app deleted from the Home Screen (TV, for one) came back at the next
   start. Both are fixed in 0.6.9, with other fixes taken from upstream iDroid. On its first start
