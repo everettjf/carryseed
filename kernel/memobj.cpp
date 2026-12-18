@@ -1029,9 +1029,7 @@ void init() { ensure_table(); }
 
 namespace {
 
-// Persistent /proc/self/maps fd (above fileport::kPrivate) for stateless PROCMAP_QUERY ioctls,
-// and cached host PID to avoid getpid() on every host_region() probe. Reset in reset_lock_after_fork().
-std::atomic<int> g_maps_fd{-1};
+// Cached host PID to avoid getpid() on every host_region() probe. Reset in reset_lock_after_fork().
 std::atomic<pid_t> g_maps_pid{0};
 
 int procmap_query_fd() {
@@ -1040,13 +1038,11 @@ int procmap_query_fd() {
   int raw = open("/proc/self/maps", O_RDONLY | O_CLOEXEC);
   if (raw < 0) return -1;
   int hi = fcntl(raw, F_DUPFD_CLOEXEC, fileport::kPrivate);
-  if (hi >= 0) {
-    close(raw);
-    raw = hi;
-  }
-  int expected = -1;
-  if (g_maps_fd.compare_exchange_strong(expected, raw, std::memory_order_acq_rel)) return raw;
   close(raw);
+  if (hi < 0) return -1;
+  int expected = -1;
+  if (g_maps_fd.compare_exchange_strong(expected, hi, std::memory_order_acq_rel)) return hi;
+  close(hi);
   return expected;
 }
 

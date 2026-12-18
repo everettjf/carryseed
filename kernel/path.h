@@ -4,6 +4,7 @@
 // resolved here, component by component, so that absolute link targets stay inside the
 // root (the firmware has many: /var -> private/var, /System/Cryptexes/OS -> ...).
 #pragma once
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -91,8 +92,10 @@ inline bool has_nofollow_prefix(const char* guest) {
 }
 
 void set_root(const char* host_root);
-// Initializes the cross-process path resolution cache generation counter in shared memory.
-void init_cache();
+// Initializes the root-scoped shared path/xattr cache generation counters (<root>/../.ikernel-fsgen),
+// falling back to fallback_fs / fallback_xattr when the parent directory is unavailable.
+void init_cache(std::atomic<uint64_t>* fallback_fs = nullptr,
+                std::atomic<uint64_t>* fallback_xattr = nullptr);
 // Invalidates all cached parent-directory resolutions across every guest process.
 void invalidate_cache();
 // roothide (--roothide): its jbroot as iOS sees it. A directory in it, or in its second

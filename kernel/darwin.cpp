@@ -125,9 +125,10 @@ constexpr const char* kModeAttr = "user.idroid.mode";
 constexpr const char* kOwnerAttr = "user.idroid.owner";
 constexpr const char* kFlagsAttr = "user.idroid.flags";
 
-// Per-thread xattr metadata cache keyed by (st_dev, st_ino, st_ctim, is_link, t_xattr_gen).
-// Linux updates st_ctim on every setxattr/removexattr/chmod/chown across processes, so a hit
-// proves the cached (owner, mode, flags) xattrs are fresh without issuing 3 getxattr syscalls.
+// Per-thread xattr metadata cache keyed by (st_dev, st_ino, st_ctim, is_link, shared_xattr_gen).
+// Linux updates st_ctim at coarse clock-tick granularity, so successive metadata writes within
+// the same tick can leave st_ctim unchanged; the shared generation counter ensures concurrent
+// mutations from other threads, forked processes, or separate runs invalidate stale entries.
 struct XattrMetaEntry {
   uint64_t dev;
   uint64_t ino;
@@ -143,13 +144,27 @@ struct XattrMetaEntry {
 };
 constexpr size_t kXattrCacheSize = 128;
 thread_local XattrMetaEntry t_xattr_cache[kXattrCacheSize]{};
-thread_local uint64_t t_xattr_gen = 1;
+std::atomic<uint64_t> g_local_xattr_gen{1};
+std::atomic<uint64_t>* g_xattr_gen = &g_local_xattr_gen;
+
+inline uint64_t xattr_gen_load() {
+  return g_xattr_gen->load(std::memory_order_acquire);
+}
 
 inline size_t xattr_slot(uint64_t dev, uint64_t ino) {
   uint64_t h = (dev * 0x9e3779b97f4a7c15ull) ^ (ino * 0xbf58476d1ce4e5b9ull);
   h ^= h >> 30;
   return static_cast<size_t>(h) & (kXattrCacheSize - 1);
 }
+}
+
+void init_xattr_cache(std::atomic<uint64_t>* shared_gen) {
+  g_xattr_gen = shared_gen ? shared_gen : &g_local_xattr_gen;
+}
+
+void invalidate_xattr_cache() {
+  uint64_t n = g_xattr_gen->fetch_add(1, std::memory_order_acq_rel) + 1;
+  if (n == 0) g_xattr_gen->fetch_add(1, std::memory_order_acq_rel);
 }
 
 int set_guest_mode(const char* host_path, int fd, uint32_t mode, bool follow) {
@@ -170,7 +185,7 @@ int set_guest_mode(const char* host_path, int fd, uint32_t mode, bool follow) {
     if (fd >= 0) fremovexattr(fd, kModeAttr);
     else removexattr(host_path, kModeAttr);
   }
-  ++t_xattr_gen;
+  invalidate_xattr_cache();
   return 0;
 }
 
@@ -205,14 +220,14 @@ int set_guest_flags(const char* host_path, int fd, uint32_t flags, bool follow) 
     if (fd >= 0) fremovexattr(fd, kFlagsAttr);
     else if (follow) removexattr(host_path, kFlagsAttr);
     else lremovexattr(host_path, kFlagsAttr);
-    ++t_xattr_gen;
+    invalidate_xattr_cache();
     return 0;
   }
   r = fd >= 0 ? fsetxattr(fd, kFlagsAttr, &flags, 4, 0)
               : (follow ? setxattr(host_path, kFlagsAttr, &flags, 4, 0)
                         : lsetxattr(host_path, kFlagsAttr, &flags, 4, 0));
   if (r != 0 && errno != ENOTSUP && errno != EOPNOTSUPP) return err(errno);
-  ++t_xattr_gen;
+  invalidate_xattr_cache();
   return 0;
 }
 
@@ -315,7 +330,7 @@ int set_owner(const char* host_path, int fd, uint32_t uid, uint32_t gid, bool fo
   }
   // A file system without extended attributes keeps no owner, as it keeps no flags.
   if (r != 0 && errno != ENOTSUP && errno != EOPNOTSUPP) return err(errno);
-  ++t_xattr_gen;
+  invalidate_xattr_cache();
   return 0;
 }
 
@@ -340,24 +355,22 @@ void apply_guest_mode(struct ::stat& st, const char* host_path, int fd, bool fol
     return;
   }
   const uint8_t is_link = S_ISLNK(st.st_mode) ? 4u : 0u;
-  // Use the per-thread (dev, ino, ctime) cache for regular files/dirs/symlinks when not macOS sealed.
+  // Use the per-thread (dev, ino, ctime, shared_gen) cache for regular files/dirs/symlinks when not macOS sealed.
   if (!g_macos_ssv || host_path != nullptr) {
+    const uint64_t gen = xattr_gen_load();
     XattrMetaEntry& ent = t_xattr_cache[xattr_slot(st.st_dev, st.st_ino)];
-    const bool hit = ent.valid && ent.gen == t_xattr_gen && ent.dev == st.st_dev && ent.ino == st.st_ino &&
+    const bool hit = ent.valid && ent.gen == gen && ent.dev == st.st_dev && ent.ino == st.st_ino &&
                      ent.ctim_sec == st.st_ctim.tv_sec && ent.ctim_nsec == st.st_ctim.tv_nsec &&
                      (ent.bitflags & 4u) == is_link;
-    if (!hit) {
-      ent.valid = 1;
-      ent.gen = t_xattr_gen;
-      ent.dev = st.st_dev;
-      ent.ino = st.st_ino;
-      ent.ctim_sec = st.st_ctim.tv_sec;
-      ent.ctim_nsec = st.st_ctim.tv_nsec;
-      ent.uid = 0;
-      ent.gid = 0;
-      ent.flags = 0;
-      ent.mode = 0;
-      ent.bitflags = is_link;
+    XattrMetaEntry cur{};
+    if (hit) {
+      cur = ent;
+    } else {
+      cur.dev = st.st_dev;
+      cur.ino = st.st_ino;
+      cur.ctim_sec = st.st_ctim.tv_sec;
+      cur.ctim_nsec = st.st_ctim.tv_nsec;
+      cur.bitflags = is_link;
       char list_buf[256];
       const ssize_t ln = fd >= 0 ? flistxattr(fd, list_buf, sizeof list_buf)
                                  : (follow ? listxattr(host_path, list_buf, sizeof list_buf)
@@ -382,9 +395,9 @@ void apply_guest_mode(struct ::stat& st, const char* host_path, int fd, bool fol
                              : (follow ? getxattr(host_path, kOwnerAttr, own, 8)
                                        : lgetxattr(host_path, kOwnerAttr, own, 8));
         if (on == 8) {
-          ent.uid = own[0];
-          ent.gid = own[1];
-          ent.bitflags |= 1u;
+          cur.uid = own[0];
+          cur.gid = own[1];
+          cur.bitflags |= 1u;
         }
       }
       if (check_mode && !is_link) {
@@ -393,8 +406,8 @@ void apply_guest_mode(struct ::stat& st, const char* host_path, int fd, bool fol
                              : (follow ? getxattr(host_path, kModeAttr, &v, 2)
                                        : lgetxattr(host_path, kModeAttr, &v, 2));
         if (mn == 2) {
-          ent.mode = v;
-          ent.bitflags |= 2u;
+          cur.mode = v;
+          cur.bitflags |= 2u;
         }
       }
       if (check_flags) {
@@ -402,21 +415,27 @@ void apply_guest_mode(struct ::stat& st, const char* host_path, int fd, bool fol
         ssize_t fn = fd >= 0 ? fgetxattr(fd, kFlagsAttr, &fl, 4)
                              : (follow ? getxattr(host_path, kFlagsAttr, &fl, 4)
                                        : lgetxattr(host_path, kFlagsAttr, &fl, 4));
-        if (fn == 4) ent.flags = fl;
+        if (fn == 4) cur.flags = fl;
+      }
+      // Only commit to cache if no concurrent metadata write happened during probing.
+      if (xattr_gen_load() == gen) {
+        cur.valid = 1;
+        cur.gen = gen;
+        ent = cur;
       }
     }
     if (need_owner) {
-      if (ent.bitflags & 1u) {
-        st.st_uid = ent.uid;
-        st.st_gid = ent.gid;
+      if (cur.bitflags & 1u) {
+        st.st_uid = cur.uid;
+        st.st_gid = cur.gid;
       } else {
         st.st_uid = st.st_gid = default_owner(host_path, fd);
       }
     }
-    if (need_mode && !is_link && (ent.bitflags & 2u)) {
-      st.st_mode = (st.st_mode & S_IFMT) | (ent.mode & 07777);
+    if (need_mode && !is_link && (cur.bitflags & 2u)) {
+      st.st_mode = (st.st_mode & S_IFMT) | (cur.mode & 07777);
     }
-    if (flags_out) *flags_out = ent.flags;
+    if (flags_out) *flags_out = cur.flags;
     return;
   }
   if (need_owner) {

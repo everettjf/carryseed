@@ -222,7 +222,7 @@ int main(int argc, char** argv) {
     }
   }
   shm::init();
-  path::init_cache();
+  path::init_cache(shm::make<std::atomic<uint64_t>>(), shm::make<std::atomic<uint64_t>>());
   trap::init_ino_cache();  // before the first fork: shared fsgetpath/openbyid inode cache
   iokit::init_panel_power();
   battery::init();  // before the first fork: every guest process reads the same report

@@ -9,6 +9,7 @@
 #include <string>
 #include <string_view>
 #include <sys/file.h>
+#include <sys/mman.h>
 #include <sys/syscall.h>
 #include <sys/xattr.h>
 #include <cstdlib>
@@ -19,12 +20,24 @@
 
 #include "darwin.h"
 #include "log.h"
-#include "shm.h"
 
 namespace idroid::path {
 namespace {
 
+struct SharedFsGens {
+  alignas(64) std::atomic<uint64_t> fs_gen;
+  alignas(64) std::atomic<uint64_t> xattr_gen;
+};
+static_assert(sizeof(SharedFsGens) <= 4096);
+
 std::atomic<uint64_t>* g_fs_gen = nullptr;
+SharedFsGens* g_root_gens = nullptr;
+
+uint64_t bump_nonzero(std::atomic<uint64_t>& v) {
+  uint64_t n = v.fetch_add(1, std::memory_order_acq_rel) + 1;
+  if (n == 0) n = v.fetch_add(1, std::memory_order_acq_rel) + 1;
+  return n;
+}
 
 constexpr size_t kDirCacheSize = 32;  // power of 2 (~16 KiB per thread)
 constexpr size_t kDirCacheMaxPath = 256;
@@ -141,13 +154,45 @@ void set_root(const char* r_in) {
   if (!g_shm[0]) snprintf(g_shm, sizeof g_shm, "%s/../.ikernel-shm", g_root);
 }
 
-void init_cache() {
-  g_fs_gen = shm::make<std::atomic<uint64_t>>();
-  g_fs_gen->store(1, std::memory_order_release);
+void init_cache(std::atomic<uint64_t>* fallback_fs, std::atomic<uint64_t>* fallback_xattr) {
+  SharedFsGens* mapped = nullptr;
+  if (g_root_len > 1) {
+    char p[kMax + 32];
+    int n = snprintf(p, sizeof p, "%s/../.ikernel-fsgen", g_root);
+    if (n > 0 && static_cast<size_t>(n) < sizeof p) {
+      int fd = open(p, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
+      if (fd >= 0) {
+        struct stat st{};
+        bool ok = fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_uid == getuid();
+        if (ok && st.st_size < 4096) {
+          char z = 0;
+          ok = pwrite(fd, &z, 1, 4095) == 1;
+        }
+        if (ok) {
+          void* m = mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+          if (m != MAP_FAILED) mapped = static_cast<SharedFsGens*>(m);
+        }
+        close(fd);
+      }
+    }
+  }
+  if (mapped) {
+    if (g_root_gens) munmap(g_root_gens, 4096);
+    g_root_gens = mapped;
+    bump_nonzero(mapped->fs_gen);
+    bump_nonzero(mapped->xattr_gen);
+    g_fs_gen = &mapped->fs_gen;
+    darwin::init_xattr_cache(&mapped->xattr_gen);
+    return;
+  }
+  g_fs_gen = fallback_fs;
+  if (g_fs_gen) bump_nonzero(*g_fs_gen);
+  if (fallback_xattr) bump_nonzero(*fallback_xattr);
+  darwin::init_xattr_cache(fallback_xattr);
 }
 
 void invalidate_cache() {
-  if (g_fs_gen) g_fs_gen->fetch_add(1, std::memory_order_release);
+  if (g_fs_gen) bump_nonzero(*g_fs_gen);
 }
 
 const char* root() { return g_root; }

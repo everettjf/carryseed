@@ -1285,18 +1285,24 @@ extern "C" void idroid_signal_dispatch(int sig, siginfo_t* si, void* ctx) {
   trap::guest_crashed(sig);
 }
 
-void probe_add(uint64_t addr, int hits, int reg, int64_t off, int64_t off2) {
-  if (g_nprobes < 64) g_probes[g_nprobes++] = {addr, 0, 0, hits, false, false, reg, off, off2};
-}
-
 bool g_probes_on = false;
 std::atomic<uint32_t> g_probe_traps{0};
 uint32_t g_probe_after = 2000;  // --probe-after N: arm at the program's Nth trap
 extern int g_npokes;
 void probes_arm();
+static inline void sync_probes_active() {
+  log_set_probes_active(g_probes_on && (g_nprobes > 0 || g_npokes > 0));
+}
+
+void probe_add(uint64_t addr, int hits, int reg, int64_t off, int64_t off2) {
+  if (g_nprobes < 64) g_probes[g_nprobes++] = {addr, 0, 0, hits, false, false, reg, off, off2};
+  sync_probes_active();
+}
+
 void probes_enable(bool on) {
   g_probes_on = on;
   g_probe_traps = 0;  // counted from this program's start
+  sync_probes_active();
 }
 bool probes_configured() { return g_nprobes > 0 || g_npokes > 0; }
 void probe_tick_slow() {
@@ -1310,6 +1316,7 @@ Poke g_pokes[16];
 int g_npokes = 0;
 void poke_add(uint64_t addr, uint32_t insn) {
   if (g_npokes < 16) g_pokes[g_npokes++] = {addr, insn};
+  sync_probes_active();
 }
 
 void probes_arm() {

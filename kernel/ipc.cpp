@@ -222,25 +222,23 @@ int g_task = -1;       // this process's task
 // runs inside the global critical section and woken threads don't convoy onto g->lock.
 struct WakeBatch {
   static constexpr int kMax = 32;
-  struct Item { std::atomic<uint32_t>* addr; bool all; };
+  struct Item { std::atomic<uint32_t>* addr; int count; };
   Item items[kMax];
   int n = 0;
   void push(std::atomic<uint32_t>* w, bool all = true) {
     for (int i = 0; i < n; ++i) {
       if (items[i].addr == w) {
-        if (all) items[i].all = true;
+        if (all) items[i].count = INT_MAX;
+        else if (items[i].count < INT_MAX) ++items[i].count;
         return;
       }
     }
-    if (n < kMax) items[n++] = {w, all};
+    if (n < kMax) items[n++] = {w, all ? INT_MAX : 1};
     else if (all) shm::futex_wake_all(w);
     else shm::futex_wake_one(w);
   }
   void flush() {
-    for (int i = 0; i < n; ++i) {
-      if (items[i].all) shm::futex_wake_all(items[i].addr);
-      else shm::futex_wake_one(items[i].addr);
-    }
+    for (int i = 0; i < n; ++i) shm::futex_wake_n(items[i].addr, items[i].count);
     n = 0;
   }
 };
@@ -531,7 +529,7 @@ void post_hook(Port& p, uint32_t id) {
   wake_watch(t);
 }
 
-void wake(uint32_t id, bool all = true) {
+void wake_receivers(uint32_t id, bool all = true) {
   Port& p = g->ports[id];
   p.seq.fetch_add(1, std::memory_order_release);
   if (p.waiters.load(std::memory_order_relaxed) > 0) {
@@ -539,7 +537,11 @@ void wake(uint32_t id, bool all = true) {
     else if (all) shm::futex_wake_all(&p.seq);
     else shm::futex_wake_one(&p.seq);
   }
-  post_hook(p, id);
+}
+
+void wake(uint32_t id, bool all = true) {
+  wake_receivers(id, all);
+  post_hook(g->ports[id], id);
 }
 
 // Lists of port ids in the shared arena (a port's sets, a set's members).
@@ -1441,6 +1443,8 @@ uint64_t receive(uint32_t name, uint64_t options, uint8_t* buf, uint32_t cap, in
             }
             *out_size = need;
             if (out_more) *out_more = true;
+            // The message stays queued; wake any other receiver that may have a larger buffer.
+            wake_receivers(e->port, true);
             return MACH_RCV_TOO_LARGE;
           }
           p.head = m->next;
@@ -1449,11 +1453,9 @@ uint64_t receive(uint32_t name, uint64_t options, uint8_t* buf, uint32_t cap, in
             pset_bump_nonempty(p, -1);
           }
           --p.count;
-          if (out_more) {
-            bool more = p.head != nullptr;
-            if (!more && e->pset) more = g->ports[e->port].nonempty_members > 0;
-            *out_more = more;
-          }
+          const bool more = p.head != nullptr || (e->pset && waitp.nonempty_members > 0);
+          if (out_more) *out_more = more;
+          if (more) wake_receivers(e->port, false);
           destroy_msg(m);
           return MACH_RCV_TOO_LARGE;
         }
@@ -1463,11 +1465,9 @@ uint64_t receive(uint32_t name, uint64_t options, uint8_t* buf, uint32_t cap, in
           pset_bump_nonempty(p, -1);
         }
         --p.count;
-        if (out_more) {
-          bool more = p.head != nullptr;
-          if (!more && e->pset) more = g->ports[e->port].nonempty_members > 0;
-          *out_more = more;
-        }
+        const bool more = p.head != nullptr || (e->pset && waitp.nonempty_members > 0);
+        if (out_more) *out_more = more;
+        if (more) wake_receivers(e->port, false);
         meta = prepare_copyout_msg(m, id);
         *out_size = meta.size;
         got = m;
@@ -1554,7 +1554,9 @@ std::atomic<ReadyHook> g_hook{nullptr};
 std::atomic<ReadyBatchHook> g_batch_hook{nullptr};
 
 void* timer_main(void*) {
-  unsigned long cur_slack = 50000;
+  long init_slack = prctl(PR_GET_TIMERSLACK, 0, 0, 0, 0);
+  const unsigned long base_slack = init_slack > 0 ? static_cast<unsigned long>(init_slack) : 50'000ul;
+  unsigned long cur_slack = base_slack;
   while (true) {
     uint32_t seq = g_timer_seq.load(std::memory_order_acquire);
     uint64_t next = UINT64_MAX;
@@ -1588,15 +1590,19 @@ void* timer_main(void*) {
       if (next <= now) continue;
       ns = abs_to_ns(next - now);
       const unsigned long want_slack =
-          (ns >= 1'000'000'000ull) ? 10'000'000ul : (ns >= 100'000'000ull) ? 2'000'000ul : 50'000ul;
-      if (want_slack != cur_slack) {
-        prctl(PR_SET_TIMERSLACK, want_slack, 0, 0, 0);
+          (ns >= 1'000'000'000ull) ? 10'000'000ul : (ns >= 100'000'000ull) ? 2'000'000ul : base_slack;
+      if (want_slack != cur_slack && prctl(PR_SET_TIMERSLACK, want_slack, 0, 0, 0) == 0) {
         cur_slack = want_slack;
       }
       ts = {static_cast<time_t>(ns / 1000000000), static_cast<long>(ns % 1000000000)};
       tp = &ts;
     }
     futex_private_wait(&g_timer_seq, seq, tp);
+    // Restore baseline slack before dispatching notifications so any guest worker thread
+    // spawned via post_hook() does not inherit elevated timer slack.
+    if (cur_slack != base_slack && prctl(PR_SET_TIMERSLACK, base_slack, 0, 0, 0) == 0) {
+      cur_slack = base_slack;
+    }
   }
   return nullptr;
 }
