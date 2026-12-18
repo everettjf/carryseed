@@ -53,6 +53,9 @@
 #include "gen/trap_names.inc"
 
 namespace idroid { extern char g_exe_path[1024]; }
+extern "C" int idroid_guest_load32(const uint32_t* addr, uint32_t* out);
+extern "C" __attribute__((visibility("hidden"))) uint32_t g_fast_ulock_waiters = 0;
+
 namespace idroid::trap {
 
 Sys sysctl(Ctx& c, const uint64_t* a);
@@ -1108,6 +1111,7 @@ void reset_sync_after_fork() {
   for (auto& w : g_ulock_waiters) {
     if (w.addr || w.n) w = {0, 0};
   }
+  __atomic_store_n(&g_fast_ulock_waiters, 0, __ATOMIC_RELEASE);
   new (&g_ulock_waiters_lock) Lock();
   for (auto& g : g_mutex_grants) {
     if (g.addr.load(std::memory_order_relaxed) != 0) g.addr.store(0, std::memory_order_relaxed);
@@ -1148,11 +1152,15 @@ void ulock_waiter_enter(uint64_t addr) {
   for (int i = 0; i < kUlockSlots; ++i) {
     if (g_ulock_waiters[i].n > 0 && g_ulock_waiters[i].addr == addr) {
       ++g_ulock_waiters[i].n;
+      __atomic_fetch_add(&g_fast_ulock_waiters, 1, __ATOMIC_RELEASE);
       return;
     }
     if (free_slot < 0 && g_ulock_waiters[i].n == 0) free_slot = i;
   }
-  if (free_slot >= 0) g_ulock_waiters[free_slot] = {addr, 1};
+  if (free_slot >= 0) {
+    g_ulock_waiters[free_slot] = {addr, 1};
+    __atomic_fetch_add(&g_fast_ulock_waiters, 1, __ATOMIC_RELEASE);
+  }
 }
 
 // Leaves and returns the waiters that remain.
@@ -1162,12 +1170,27 @@ int ulock_waiter_leave(uint64_t addr) {
   for (auto& w : g_ulock_waiters)
     if (w.n > 0 && w.addr == addr) {
       left = --w.n;
+      __atomic_fetch_sub(&g_fast_ulock_waiters, 1, __ATOMIC_RELEASE);
       break;
     }
   return left;
 }
 
+int ulock_waiter_count(uint64_t addr) {
+  if (__atomic_load_n(&g_fast_ulock_waiters, __ATOMIC_ACQUIRE) == 0) return 0;
+  Hold h(g_ulock_waiters_lock);
+  for (const auto& w : g_ulock_waiters)
+    if (w.n > 0 && w.addr == addr) return w.n;
+  return 0;
+}
+
 Sys do_ulock_wait(uint32_t op, uint64_t addr, uint64_t value, uint64_t timeout_ns) {
+  struct UlockSpin {
+    uint32_t budget_us = 0;
+    uint32_t cooldown = 0;
+    uint64_t last_wake = 0;
+  };
+  static thread_local UlockSpin t_spin;
   uint32_t type = op & 0xFF;
   bool shared = ulock_shared(type);
   if (!vm::range_in_guest(addr, ulock_64(type) ? 8 : 4)) return ulock_result(op, d::EFAULT_);
@@ -1175,6 +1198,48 @@ Sys do_ulock_wait(uint32_t op, uint64_t addr, uint64_t value, uint64_t timeout_n
     uint64_t cur;
     memcpy(&cur, gp<uint8_t>(addr), 8);
     if (cur != value) return ulock_result(op, 0);
+  } else if ((addr & 3) == 0 && (type == 1 || type == 2 || type == 3)) {
+    static const uint64_t freq = [] {
+      uint64_t f;
+      asm volatile("mrs %0, cntfrq_el0" : "=r"(f));
+      return f;
+    }();
+    uint64_t now;
+    asm volatile("mrs %0, cntvct_el0" : "=r"(now));
+    uint32_t us = 0;
+    if (t_spin.budget_us > 0) {
+      if (now - t_spin.last_wake < freq / 1000) us = t_spin.budget_us;
+      else t_spin.budget_us = 0;
+    } else if (t_spin.cooldown > 0) {
+      --t_spin.cooldown;
+    } else if (t_spin.last_wake != 0 && now - t_spin.last_wake < freq / 2000) {
+      us = 4;
+    }
+    if (us > 0) {
+      uint64_t limit = (freq * us) / 1000000ull;
+      if (timeout_ns > 0) {
+        uint64_t cap = (timeout_ns * freq) / 1000000000ull;
+        if (cap < limit) limit = cap;
+      }
+      const uint32_t want = static_cast<uint32_t>(value);
+      const auto* ptr = reinterpret_cast<const uint32_t*>(addr);
+      uint32_t cur = want;
+      uint64_t t = now;
+      while (t - now < limit) {
+        if (idroid_guest_load32(ptr, &cur) != 0) return ulock_result(op, d::EFAULT_);
+        if (cur != want) {
+          t_spin.last_wake = t;
+          t_spin.cooldown = 0;
+          t_spin.budget_us = t_spin.budget_us < 4 ? 4 : (t_spin.budget_us * 2 < 20 ? t_spin.budget_us * 2 : 20);
+          if (type == 2) return Sys::ok(static_cast<uint64_t>(ulock_waiter_count(addr)));
+          return ulock_result(op, 0);
+        }
+        asm volatile("yield");
+        asm volatile("mrs %0, cntvct_el0" : "=r"(t));
+      }
+      t_spin.budget_us = 0;
+      t_spin.cooldown = 3;
+    }
   }
   struct timespec ts, *tp = nullptr;
   if (timeout_ns) {
@@ -1193,6 +1258,7 @@ Sys do_ulock_wait(uint32_t op, uint64_t addr, uint64_t value, uint64_t timeout_n
   if (err == ETIMEDOUT) return ulock_result(op, d::ETIMEDOUT_);
   if (err == EINTR) return ulock_result(op, d::EINTR_);
   if (err && err != EAGAIN) return ulock_result(op, d::err(err));
+  asm volatile("mrs %0, cntvct_el0" : "=r"(t_spin.last_wake));
   return unfair ? Sys::ok(left) : ulock_result(op, 0);  // EAGAIN: the value changed
 }
 

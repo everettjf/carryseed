@@ -428,11 +428,53 @@ void park_until_request(Worker* w) {
     w->next_idle = g_idle;
     g_idle = w;
   }
+  struct WorkSpin {
+    uint32_t budget_us = 0;
+    uint32_t cooldown = 0;
+    uint64_t last_wake = 0;
+  };
+  static thread_local WorkSpin t_spin;
+  if (!w->wake.load(std::memory_order_acquire)) {
+    static const uint64_t freq = [] {
+      uint64_t f;
+      asm volatile("mrs %0, cntfrq_el0" : "=r"(f));
+      return f;
+    }();
+    uint64_t now;
+    asm volatile("mrs %0, cntvct_el0" : "=r"(now));
+    uint32_t us = 0;
+    if (t_spin.budget_us > 0) {
+      if (now - t_spin.last_wake < freq / 1000) us = t_spin.budget_us;
+      else t_spin.budget_us = 0;
+    } else if (t_spin.cooldown > 0) {
+      --t_spin.cooldown;
+    } else if (t_spin.last_wake != 0 && now - t_spin.last_wake < freq / 2000) {
+      us = 4;
+    }
+    if (us > 0) {
+      const uint64_t limit = (freq * us) / 1000000ull;
+      uint64_t t = now;
+      bool hit = false;
+      while (t - now < limit) {
+        if (w->wake.load(std::memory_order_acquire)) { hit = true; break; }
+        asm volatile("yield");
+        asm volatile("mrs %0, cntvct_el0" : "=r"(t));
+      }
+      if (hit || w->wake.load(std::memory_order_acquire)) {
+        t_spin.cooldown = 0;
+        t_spin.budget_us = t_spin.budget_us < 4 ? 4 : (t_spin.budget_us * 2 < 24 ? t_spin.budget_us * 2 : 24);
+      } else {
+        t_spin.budget_us = 0;
+        t_spin.cooldown = 3;
+      }
+    }
+  }
   while (!w->wake.load(std::memory_order_acquire)) {
     w->sleeping.store(1, std::memory_order_seq_cst);
     if (!w->wake.load(std::memory_order_seq_cst)) futex(&w->wake, FUTEX_WAIT_PRIVATE, 0);
     w->sleeping.store(0, std::memory_order_relaxed);
   }
+  asm volatile("mrs %0, cntvct_el0" : "=r"(t_spin.last_wake));
   t_constrained_worker = w->constrained;
 }
 

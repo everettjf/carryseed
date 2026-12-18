@@ -12,6 +12,8 @@ add_compile_options(-Wall -Wextra -Wno-unused-parameter -fno-exceptions -fno-rtt
 # Linux VM on Apple Silicon (M1+): single-instruction LSE atomics, dotprod, rcpc, and -O3.
 if(NOT ANDROID AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
   add_compile_options(-O3 -march=armv8.4-a)
+elseif(ANDROID)
+  add_compile_options(-march=armv8-a+lse)
 endif()
 
 add_executable(ikernel

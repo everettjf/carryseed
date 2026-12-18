@@ -42,6 +42,8 @@
 #include "vm.h"
 
 extern "C" void idroid_signal_entry(int, siginfo_t*, void*);
+extern "C" void idroid_fast_ulock_load();
+extern "C" void idroid_fast_svc_slow();
 extern "C" __attribute__((visibility("hidden"))) uint32_t g_pending_guest_sigs = 0;
 extern "C" __attribute__((visibility("hidden"))) uint8_t g_need_reap_children = 0;
 // Read by the clock fast path in entry.S as one byte, like g_need_reap_children.
@@ -1143,7 +1145,7 @@ extern "C" ThreadHost* idroid_thread_host_for_enter() {
 
 extern "C" void idroid_fast_svc_dispatch(ThreadHost* th, ucontext_t* uc) {
   call_enter(th, uc);
-  trap::dispatch(uc);
+  trap::dispatch(uc, th);
   call_leave(th, uc);
 }
 
@@ -1223,6 +1225,12 @@ extern "C" void idroid_signal_dispatch(int sig, siginfo_t* si, void* ctx) {
     uc->uc_mcontext.pc = reinterpret_cast<uint64_t>(idroid_guest_word_recover);
     return;
   }
+  // A fault on the leaf fast-path ulock mismatch load falls back to the slow path cleanly.
+  if ((sig == SIGSEGV || sig == SIGBUS) &&
+      pc == reinterpret_cast<uint64_t>(idroid_fast_ulock_load)) {
+    uc->uc_mcontext.pc = reinterpret_cast<uint64_t>(idroid_fast_svc_slow);
+    return;
+  }
   if (!vm::in_guest(pc)) {
     // A fault in the kernel itself: report and die with the default action.
     logf("ikernel: host fault signal %d pc %#llx lr %#llx addr %#llx (%s)", sig, (unsigned long long)pc,
@@ -1260,7 +1268,7 @@ extern "C" void idroid_signal_dispatch(int sig, siginfo_t* si, void* ctx) {
     case SIGSYS: {
       ThreadHost* th = current_thread();
       if (th) call_enter(th, uc);
-      trap::dispatch(uc);
+      trap::dispatch(uc, th);
       if (th) {
         call_leave(th, uc);
         // Linux rt_sigreturn restores uc_sigmask on return from SIGSYS; mirror the

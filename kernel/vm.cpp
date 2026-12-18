@@ -21,6 +21,9 @@
 #include "memobj.h"
 #include "shm.h"
 
+extern "C" __attribute__((visibility("hidden"))) uint64_t g_fast_guest_hi =
+    idroid::vm::kGuestHiDefault;
+
 namespace idroid::vm {
 namespace {
 
@@ -146,6 +149,7 @@ void clear_outside_nesting(uint64_t lo, uint64_t hi) {
 
 void reserve_all() {
   if (identity::mac()) g_guest_hi = kGuestHiMac;
+  __atomic_store_n(&g_fast_guest_hi, g_guest_hi, __ATOMIC_RELEASE);
   void* r = mmap(reinterpret_cast<void*>(kGuestLo), g_guest_hi - kGuestLo, PROT_NONE,
                  MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
   if (r != reinterpret_cast<void*>(kGuestLo))
