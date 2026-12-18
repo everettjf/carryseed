@@ -14,6 +14,7 @@
 //                 'IDLV' live (1: the layer shows the guest's picture; 0: the app shows its own)
 //                 'IDFR' pictures drawn, in so many milliseconds (about once a second, while they come)
 //   from the app: 'IDSH' showing (1: its window is on screen)
+// A packet the app cannot take at once ends the link (send_packet): the app makes it again.
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/QuartzCore.h>
@@ -51,9 +52,14 @@ constexpr uint32_t kLive = 0x49444c56;     // 'IDLV'
 constexpr uint32_t kShowing = 0x49445348;  // 'IDSH'
 constexpr uint32_t kRate = 0x49444652;     // 'IDFR'
 
+// A packet whole, or the link's end: the presents that send them never wait for the app, and a
+// part of a packet would leave the app's reads out of step.
 bool send_packet(int fd, uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
   const uint32_t words[4] = {a, b, c, d};
-  return fd >= 0 && send(fd, words, sizeof words, 0) == static_cast<ssize_t>(sizeof words);
+  if (fd < 0) return false;
+  if (send(fd, words, sizeof words, MSG_DONTWAIT) == static_cast<ssize_t>(sizeof words)) return true;
+  shutdown(fd, SHUT_RDWR);
+  return false;
 }
 }  // namespace
 
