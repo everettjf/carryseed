@@ -265,16 +265,31 @@ std::atomic<int> g_nwaiting_atomic{0};
 std::atomic<uint32_t> g_timer_seq{0};
 pthread_t g_timer_thread;
 bool g_threads_started = false;
+// The workloop watchdog runs (timer_main) from a workloop's first sign of work until a pass of
+// it finds none (under g_lock).
+bool g_wl_watch_armed = false;
 
 inline void mark_tracked_fd(int fd) {
   if (fd >= 0 && fd < 1024)
     g_ever_tracked_fd[fd >> 6].fetch_or(1ull << (fd & 63), std::memory_order_seq_cst);
 }
 
-uint64_t mono_now_ns() {
+uint64_t clock_ns(clockid_t clock) {
   struct timespec ts;
-  clock_gettime(CLOCK_MONOTONIC, &ts);
+  clock_gettime(clock, &ts);
   return static_cast<uint64_t>(ts.tv_sec) * 1000000000ull + static_cast<uint64_t>(ts.tv_nsec);
+}
+
+uint64_t mono_now_ns() { return clock_ns(CLOCK_MONOTONIC); }
+
+// Whether the host was suspended since it booted (CLOCK_BOOTTIME counts the time suspended,
+// CLOCK_MONOTONIC does not): an Android phone, a laptop, but not the Mac's VM, whose Linux the Mac's
+// sleep pauses. There the counter (CNTVCT_EL0) runs on in suspend while a futex's CLOCK_MONOTONIC
+// timeout does not.
+bool host_suspends() {
+  uint64_t mono = clock_ns(CLOCK_MONOTONIC);
+  uint64_t boot = clock_ns(CLOCK_BOOTTIME);
+  return boot > mono && boot - mono > 1000000;
 }
 
 uint64_t abs_to_ns(uint64_t ticks) {
@@ -313,6 +328,13 @@ void timer_list_remove(int i) {
 uint64_t ns_to_abs(uint64_t ns) { return ns * commpage::kTimebaseDenom / commpage::kTimebaseNumer; }
 
 void signal_kq(int kq);
+void kick_timers();
+
+void arm_wl_watchdog() {
+  if (g_wl_watch_armed) return;
+  g_wl_watch_armed = true;
+  kick_timers();
+}
 
 // Called with g_lock held when a knote's condition becomes true.
 void activate(int i) {
@@ -323,6 +345,7 @@ void activate(int i) {
   if (!k.enabled) return;
   Kq& q = g_kqs[k.kq];
   if (q.wl_id) {
+    arm_wl_watchdog();
     if (!q.servicing && !q.requested && !q.owner) {
       q.requested = true;
       threads::workloop_request(q.wl_id, q.wl_qos);
@@ -583,10 +606,13 @@ uint32_t wl_lock_owner(int kq) {
 
 // Watchdog for lost workloop wakeups: a workloop with deliverable events, no thread asked
 // for and no servicer, for two passes in a row, gets a thread (and its state is logged:
-// each such case is a kernel bug to find).
+// each such case is a kernel bug to find). Whether a workloop has work, a thread or an owner,
+// or a pass to come for it; where none has, the watchdog stops until one is armed again
+// (arm_wl_watchdog: a workloop knote's activation, an owner, a thread serving one).
 uint8_t g_wl_stall[kMaxKqs];
-void wl_watchdog() {
+bool wl_watchdog() {
   KevHold h;
+  bool busy = false;
   // The first deliverable knote of each kqueue, in one pass over the knotes.
   static int32_t ready[kMaxKqs];
   for (int q = 0; q < g_kq_end; ++q) ready[q] = -1;
@@ -597,6 +623,7 @@ void wl_watchdog() {
   for (int q = 0; q < g_kq_end; ++q) {
     Kq& k = g_kqs[q];
     if (!k.used || !k.wl_id) { g_wl_stall[q] = 0; continue; }
+    busy |= ready[q] >= 0 || k.requested || k.servicing || k.owner;
     bool stalled = ready[q] >= 0 && !k.requested && !k.servicing && !k.owner && !wl_lock_owner(q);
     if (!stalled) { g_wl_stall[q] = 0; continue; }
     if (++g_wl_stall[q] < 2) continue;
@@ -607,17 +634,32 @@ void wl_watchdog() {
     k.requested = true;
     threads::workloop_request(k.wl_id, k.wl_qos);
   }
+  if (!busy) g_wl_watch_armed = false;
+  return busy;
 }
 
+// The timer thread: the guest's timers, the workloop watchdog once a second while it is armed,
+// and the NECP route watch's check every 3 s while there is a watch (bsd_net.cpp). With none of
+// them it sleeps until a timer is set or the watchdog is armed (kick_timers).
 void* timer_main(void*) {
-  uint64_t watchdog_at = 0;
+  uint64_t watchdog_at = 0;  // the watchdog's next pass; 0 while it is not armed
   uint64_t network_at = 0;
   while (true) {
     uint32_t seq = g_timer_seq.load(std::memory_order_acquire);
-    uint64_t next = UINT64_MAX;
+    const uint64_t sec = ns_to_abs(1000000000ull);
+    uint64_t now = commpage::absolute_time();
+    if (!trap::necp_has_route_watch()) {
+      network_at = 0;
+    } else if (now >= network_at) {
+      trap::necp_route_tick();
+      network_at = now + 3 * sec;
+    }
+    if (watchdog_at && now >= watchdog_at) watchdog_at = wl_watchdog() ? now + sec : 0;
+    uint64_t next = UINT64_MAX, wait_ns = UINT64_MAX;
     {
       KevHold h;
-      uint64_t now = commpage::absolute_time();
+      now = commpage::absolute_time();
+      if (g_wl_watch_armed && !watchdog_at) watchdog_at = now + sec;
       for (int t = 0; t < g_ntimer_knotes; ++t) {
         int i = g_timer_knotes[t];
         Knote& k = g_knotes[i];
@@ -640,30 +682,20 @@ void* timer_main(void*) {
         if (k.deadline && k.deadline < next) next = k.deadline;
       }
       g_timer_next_deadline = next;
-      // Record the host CLOCK_MONOTONIC wake bound inside g_lock (capped by the 1s watchdog)
-      // so timer_set() catches suspend drift where CNTVCT_EL0 outruns CLOCK_MONOTONIC.
-      uint64_t wait_ns = next > now ? abs_to_ns(next - now) : 0;
-      if (wait_ns > 1000000000ull) wait_ns = 1000000000ull;
+      const bool timers = next != UINT64_MAX;
+      if (watchdog_at && watchdog_at < next) next = watchdog_at;
+      if (network_at && network_at < next) next = network_at;
+      if (next != UINT64_MAX) wait_ns = next > now ? abs_to_ns(next - now) : 0;
+      // Where the host suspends, a guest timer's wait is a second at most, so the timer fires at
+      // most a second late after a suspend (the counter ran on; the futex's timeout did not).
+      if (timers && wait_ns > 1000000000ull && host_suspends()) wait_ns = 1000000000ull;
+      // The host CLOCK_MONOTONIC wake bound, recorded inside g_lock, so timer_set() wakes this
+      // thread for a timer due before it (or after it passed, the thread late after a suspend).
       g_timer_wake_mono_ns = saturating_add(mono_now_ns(), wait_ns);
     }
-    // The watchdog runs once a second (this loop also turns whenever a timer is set).
-    {
-      uint64_t now = commpage::absolute_time(), sec = ns_to_abs(1000000000ull);
-      if (now >= network_at) {
-        trap::necp_route_tick();
-        network_at = now + 3 * sec;
-      }
-      if (now >= watchdog_at) {
-        wl_watchdog();
-        watchdog_at = commpage::absolute_time() + sec;
-      }
-      if (next == UINT64_MAX || next > watchdog_at) next = watchdog_at;
-    }
     struct timespec ts, *tp = nullptr;
-    if (next != UINT64_MAX) {
-      uint64_t now = commpage::absolute_time();
-      uint64_t ns = next > now ? abs_to_ns(next - now) : 0;
-      ts = {static_cast<time_t>(ns / 1000000000), static_cast<long>(ns % 1000000000)};
+    if (wait_ns != UINT64_MAX) {
+      ts = {static_cast<time_t>(wait_ns / 1000000000), static_cast<long>(wait_ns % 1000000000)};
       tp = &ts;
     }
     futex_call(&g_timer_seq, FUTEX_WAIT_PRIVATE, static_cast<int>(seq), tp);
@@ -1513,6 +1545,7 @@ int apply_workloop(int kq, const Kev& c) {
       uint32_t owner = name | 3u;  // the low two bits are libdispatch's flags
       // XNU: if already tracked as servicer, don't also track as owner.
       q.owner = (q.servicing && q.servicer == owner) ? 0 : owner;
+      if (q.owner) arm_wl_watchdog();
     }
   }
   if (c.fflags & NOTE_WL_END_OWNERSHIP) {
@@ -1683,6 +1716,7 @@ int workloop_collect(uint64_t id, uint64_t changes, int nchanges, uint64_t list,
   for (int j = 0; j < nheld; ++j) g_knotes[held[j]].enabled = true;
   q.servicing = n > 0;
   q.servicer = n > 0 ? thread : 0;
+  if (q.servicing) arm_wl_watchdog();
   if (n == 0 && !q.requested && !q.owner && !wl_lock_owner(kq)) {
     // Work that arrived while it was being served gets a new thread.
     for (uint16_t cur = q.knote_head; cur; cur = g_knotes[cur - 1].kq_next) {
@@ -1899,11 +1933,13 @@ void reset_after_fork() {
   if (g_epoll >= 0) close(g_epoll);
   g_epoll = -1;
   g_threads_started = false;
+  g_wl_watch_armed = false;
 }
 
 bool watch_network(int fd) {
   KevHold h;
   start_threads();
+  kick_timers();  // the timer thread checks the route watch from now on (timer_main)
   if (fd < 0) return true;  // periodic checks only
   epoll_event ev{};
   ev.events = EPOLLIN;

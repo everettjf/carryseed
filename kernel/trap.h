@@ -57,6 +57,9 @@ void reset_sync_after_fork();
 // NECP result readiness and lifetime (bsd_net.cpp).
 bool net_ipv4_route();
 void necp_route_event();
+// Whether the process has NECP descriptors, whose route watch necp_route_tick checks (every 3 s,
+// kevent.cpp's timer thread, which watch_network wakes when a watch starts).
+bool necp_has_route_watch();
 void necp_route_tick();
 void necp_duplicated(int from, int to, bool clofork = false, bool fileport = false);
 int necp_clofork(int fd, int flags = -1);
