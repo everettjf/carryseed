@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"syscall"
 	"testing"
 )
@@ -71,6 +72,47 @@ func TestHostOptions(t *testing.T) {
 		got := hostOptions(c.goos, c.goarch, c.hwcap)
 		if got != (Options{Ldar: c.ldar, NoPauth: c.noPauth}) {
 			t.Errorf("%s: got %+v, want Ldar %v NoPauth %v", c.name, got, c.ldar, c.noPauth)
+		}
+	}
+}
+
+// The cases of tests/host/plainformtest.cpp (kPauthLR, kCpa).
+func TestPlainNewer(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		in, want uint32
+	}{
+		{"pacibsppc", 0xDAC1A7FE, insnNop},
+		{"paciasppc", 0xDAC1A3FE, insnNop},
+		{"pacnbiasppc", 0xDAC183FE, insnNop},
+		{"pacnbibsppc", 0xDAC187FE, insnNop},
+		{"autiasppcr x16", 0xDAC1921E, insnNop},
+		{"autibsppcr x16", 0xDAC1961E, insnNop},
+		{"pacia171615", 0xDAC18BFE, insnNop},
+		{"pacib171615", 0xDAC18FFE, insnNop},
+		{"autia171615", 0xDAC1BBFE, insnNop},
+		{"autib171615", 0xDAC1BFFE, insnNop},
+		{"autiasppc label", 0xF380015F, insnNop},
+		{"autibsppc label", 0xF3A0017F, insnNop},
+		{"retaasppc label", 0x5500019F, insnRet},
+		{"retabsppc label", 0x552001BF, insnRet},
+		{"retaasppcr x16", 0xD65F0BF0, insnRet},
+		{"retabsppcr x16", 0xD65F0FF0, insnRet},
+		{"pacm: a hint, left", 0xD50324FF, 0},
+		{"retab: plainPauth's", 0xD65F0FFF, 0},
+		{"b.al: left", 0x5400001F, 0},
+		{"addpt x25, x19, x8, lsl #5", 0x9A083679, 0x8B081679},
+		{"addpt sp, sp, x8", 0x9A0823FF, 0x8B2863FF},
+		{"subpt x2, x3, x4, lsl #3", 0xDA042C62, 0xCB040C62},
+		{"subpt sp, sp, x8, lsl #4", 0xDA0833FF, 0xCB2873FF},
+		{"addpt x1, sp, x8, lsl #7: no ADD takes it", 0x9A083FE1, 0},
+		{"maddpt x0, x1, x2, x3", 0x9B620C20, 0x9B020C20},
+		{"msubpt x0, x1, x2, x3", 0x9B628C20, 0x9B028C20},
+		{"adc x0, x1, x2: left", 0x9A020020, 0},
+		{"smaddl x0, w1, w2, x3: left", 0x9B220C20, 0},
+	} {
+		if got := plainNewer(c.in); got != c.want {
+			t.Errorf("%s: %#08x -> %#08x, want %#08x", c.name, c.in, got, c.want)
 		}
 	}
 }
@@ -719,6 +761,69 @@ func TestIOSPatchTargets(t *testing.T) {
 			if got := words[addr]; got != want {
 				t.Errorf("%s at %#x: got %#x, want %#x", tc.uuid, addr, got, want)
 			}
+		}
+	}
+}
+
+// A cache prepared before plainNewer gets it once, when patchCache next goes through it; an
+// iPhone 14's generation, which has no such instructions, is not looked through.
+func TestRefreshPlainNewer(t *testing.T) {
+	old := activePatches
+	defer func() { activePatches = old }()
+	const text = 0x4000 + 0x1000
+	for _, c := range []struct {
+		name string
+		want []uint32
+	}{
+		{arm64eCache + "_x1", []uint32{insnNop, insnRet, 0x8B081679, 0xDAC1A7FE}},
+		{arm64eCache, []uint32{0xDAC1A7FE, 0x552001BF, 0x9A083679, 0xDAC1A7FE}},
+	} {
+		dir := t.TempDir()
+		b, m := pauthImage("/usr/lib/libobjc.A.dylib")
+		copy(b, "dyld_v1  arm64e")
+		put := func(off uint64, v uint32) { binary.LittleEndian.PutUint32(b[off:], v) }
+		put(0x10, 0x200) // the mappings: one, executable
+		put(0x14, 1)
+		binary.LittleEndian.PutUint64(b[0x200:], m.addr)
+		binary.LittleEndian.PutUint64(b[0x208:], m.size)
+		binary.LittleEndian.PutUint64(b[0x210:], m.foff)
+		put(0x218, 5)
+		put(0x21C, 5)
+		binary.LittleEndian.PutUint64(b[m.foff+32+72+40:], 12) // __text: three instructions
+		put(text, 0xDAC1A7FE)                                  // pacibsppc
+		put(text+4, 0x552001BF)                                // retabsppc
+		put(text+8, 0x9A083679)                                // addpt x25, x19, x8, lsl #5
+		put(0x4000+0x2000, 0xDAC1A7FE)                         // data that looks like pacibsppc
+		path := filepath.Join(dir, c.name)
+		if err := os.WriteFile(path, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		read := func() []uint32 {
+			got, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return words(got, text, text+4, text+8, 0x4000+0x2000)
+		}
+		if err := patchCache(dir); err != nil {
+			t.Fatal(err)
+		}
+		if got := read(); !slices.Equal(got, c.want) {
+			t.Errorf("%s: got %#08x, want %#08x", c.name, got, c.want)
+		}
+		_, err := os.Stat(filepath.Join(dir, plainNewerFile))
+		if x1 := strings.HasSuffix(c.name, "_x1"); (err == nil) != x1 {
+			t.Errorf("%s: the file that says it is done: %v", c.name, err)
+		}
+		// Once: what is there the next time is left.
+		if err := os.WriteFile(path, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := patchCache(dir); err != nil {
+			t.Fatal(err)
+		}
+		if got := read(); !slices.Equal(got, []uint32{0xDAC1A7FE, 0x552001BF, 0x9A083679, 0xDAC1A7FE}) {
+			t.Errorf("%s: gone through twice: %#08x", c.name, got)
 		}
 	}
 }

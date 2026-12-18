@@ -32,7 +32,9 @@ app and links are structured, and where everything lives in the repository.
   CPUs with PAuth need Linux 5.13+ or a kernel with PAC key control backported, such as
   Android 5.10 GKI. The minimum without PAuth is Linux 4.19. Where a processor lacks
   Armv8.3 features (RCpc, JSCVT, PAuth), authenticated branches and loads
-  are rewritten to plain forms (and `LDAPR` to `LDAR` when RCpc is absent); remaining
+  are rewritten to plain forms (and `LDAPR` to `LDAR` when RCpc is absent), and so are the
+  Armv9.5 return-address signing and pointer arithmetic (PAuth_LR, CPA) an iPhone 18 Pro's
+  generation is built with, which only its own generation of processors has; remaining
   unsupported instructions trap and are handled in software by `ikernel` (`isa_compat.cpp`,
   experimental).
 - **Hardware is described, not emulated.** The IOKit registry is generated from the phone's

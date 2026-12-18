@@ -127,7 +127,7 @@ const Entry kEntries[] = {
     {"kern.exclaves_relaxed_requirements", {0}, [] { return i32(1); }},
     {"kern.initproc_spawned", {0}, [] { return i32(1); }},
     {"kern.minimalboot", {0}, [] { return i32(0); }},
-    {"kern.bootargs", {0}, [] { return str(""); }},
+    {"kern.bootargs", {0}, [] { return str(identity::get().boot_args); }},
     {"kern.osbuildconfig", {0}, [] { return str("user"); }},
     {"kern.dyld_flags", {0}, [] { return i64(0); }},
     {"hw.osenvironment", {0}, [] { return str(""); }},

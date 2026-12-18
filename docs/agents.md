@@ -84,6 +84,7 @@ earlier) and without it (2026-07-28).
 | `key` | Home, lock, volume, and keys such as Return and Delete |
 | `open`, `apps` | Open an app by its bundle identifier; list the apps |
 | `rotate` | Turn the device to portrait or landscape |
+| `hinge` | Fold or unfold an iPhone Duo, or hold its hinge at an angle (`carryseed fold`, `unfold`, `hinge to=half`, `hinge angle=120`) |
 | `wait` | Wait until some text is on the screen, or gone from it |
 
 Where several devices run, each tool takes the device's name or id; without one it means the

@@ -6,7 +6,7 @@
 // private class for a layer tree another process shows; its interface here is only what is used.
 //
 // The link is a Unix stream socket this process listens on, one app at a time, 16-byte packets:
-//   to the app:   'IDCX' context ID, width, height   (once, at connect)
+//   to the app:   'IDCX' context ID, width, height   (at connect, and when the size changes)
 //                 'IDLV' live (1: the layer shows the guest's picture; 0: the app shows its own)
 //                 'IDFR' pictures drawn, in so many milliseconds (about once a second, while they come)
 //   from the app: 'IDSH' showing (1: its window is on screen)
@@ -14,6 +14,7 @@
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/QuartzCore.h>
+#import <objc/message.h>
 #include <dispatch/dispatch.h>
 
 #include <errno.h>
@@ -302,10 +303,45 @@ void DisplayOut::note_presented() {
   d.drawn_since_ns = now_ns;
 }
 
+void DisplayOut::resize(uint32_t width, uint32_t height) {
+  Impl& d = *impl_;
+  if (!width || !height || (width == width_ && height == height_)) return;
+  @autoreleasepool {
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    d.layer.bounds = CGRectMake(0, 0, width, height);
+    d.layer.drawableSize = CGSizeMake(width, height);
+    [CATransaction commit];
+    [CATransaction flush];
+  }
+  width_ = width;
+  height_ = height;
+  d.say("the display: %ux%u now", width, height);
+  std::lock_guard<std::mutex> hold(d.lock);
+  send_packet(d.app, kContext, d.context.contextId, width, height);
+  send_packet(d.app, kLive, d.live, 0, 0);
+}
+
 void DisplayOut::set_live(bool live) {
   Impl& d = *impl_;
   std::lock_guard<std::mutex> hold(d.lock);
   if (d.live == live) return;
   d.live = live;
   send_packet(d.app, kLive, live, 0, 0);
+}
+
+// MTLHeapDescriptor's setPinnedGPUAddress: (v@:Q, the method reims-vgpu's Metal platform pins a
+// context's heaps with) on a small shared placement heap, as that platform makes them.
+int metal_pins_gpu_address(uint64_t address) {
+  @autoreleasepool {
+    id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+    MTLHeapDescriptor* heap = [MTLHeapDescriptor new];
+    SEL pin = NSSelectorFromString(@"setPinnedGPUAddress:");
+    if (!device || ![heap respondsToSelector:pin]) return -1;
+    heap.size = 0x20000;
+    heap.type = MTLHeapTypePlacement;
+    heap.storageMode = MTLStorageModeShared;
+    ((void (*)(id, SEL, uint64_t))objc_msgSend)(heap, pin, address);
+    return [device newHeapWithDescriptor:heap] != nil ? 1 : 0;
+  }
 }

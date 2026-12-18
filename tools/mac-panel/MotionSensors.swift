@@ -16,6 +16,8 @@ final class MotionSensors {
     private var turn = 0
     private var turned = false
     private var orientationSend: ((Data) -> Void)?
+    // An iPhone Duo's hinge, in degrees: 0 shut, 180 flat. nil on a device without one.
+    private var hinge: Float?
 
     // Held a little up from flat, top edge raised, as a phone is in the hand: flat on its back it
     // has no portrait or landscape, and the Camera app then takes its photos as landscape.
@@ -59,6 +61,16 @@ final class MotionSensors {
         }
     }
 
+    // Moves the hinge (or says where it is, on a device that has one). Like the orientation it
+    // is an event: it goes at once on a link that has asked for a sensor, and again each time
+    // one is asked for, as iOS's readers of it come up one after another.
+    func setHinge(_ degrees: Float) {
+        queue.async { [self] in
+            hinge = min(max(degrees, 0), 180)
+            orientationSend?(sample(8))
+        }
+    }
+
     // UIDeviceOrientation: 1 portrait, 3 landscape left, 4 landscape right, 5 face up. Held
     // a little up from flat, the phone says face up until it is first turned; then portrait,
     // so that turning it back turns the apps back.
@@ -74,6 +86,7 @@ final class MotionSensors {
         guard (1...7).contains(sensor) else { return }
         queue.async { [self] in
             orientationSend = send
+            if hinge != nil { send(sample(8)) }
             if sensor == 5 {
                 let enabled = intervalUs != 0
                 if enabled && !self.orientationOn { send(self.sample(sensor)) }
@@ -118,6 +131,7 @@ final class MotionSensors {
             return packet
         case 5: v = [orientation, 0, 0]
         case 6, 7: v = [heading, 5, 0]  // the coprocessor's compass: degrees from magnetic north, accuracy
+        case 8: v = [hinge ?? 0, 0, 0]  // the hinge's angle, degrees
         default: v = .zero
         }
         return inputRecord(0x4e534449, sensor, v.x.bitPattern, v.y.bitPattern, v.z.bitPattern)  // IDSN

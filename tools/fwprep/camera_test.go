@@ -281,3 +281,91 @@ func TestCameraPadProfile(t *testing.T) {
 		}
 	}
 }
+
+// A folding phone's profile: the outer screen's wide camera, whose entry names a file with the
+// rest of it, becomes the front camera.
+func TestCameraOuterFront(t *testing.T) {
+	dir := t.TempDir()
+	presets := map[string]any{"AVCaptureSessionPresets": map[string]any{"Common": map[string]any{}, "Photo": map[string]any{}}}
+	if err := writePlist(filepath.Join(dir, "Outer.plist"), map[string]any{
+		"MultiStream": presets, "hasFlash": true,
+		"cameraSensorOrientationCompensationDegreesCWByPortType": map[string]any{"PortTypeFrontSuperWide": 90}}); err != nil {
+		t.Fatal(err)
+	}
+	source, err := plist.Marshal(map[string]any{"AVCaptureDevices": []any{
+		map[string]any{"uniqueName": "Back Camera", "MultiStream": presets},
+		map[string]any{"uniqueName": "Inner Wide Camera", "deviceInfoBase": "Inner.plist"},
+		map[string]any{"uniqueName": outerFrontCamera, "deviceInfoBase": "Outer.plist"},
+	}}, plist.BinaryFormat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lenses := map[string]cameraLens{"Back Camera": {Width: 1280, Height: 720}, "Front Camera": {Width: 1280, Height: 720}}
+	if _, err := configureCameraProfile(source, lenses); err == nil {
+		t.Fatal("the outer camera matched without its file")
+	}
+	out, err := configureCameraProfileIn(source, lenses, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var profile map[string]any
+	if _, err := plist.Unmarshal(out, &profile); err != nil {
+		t.Fatal(err)
+	}
+	devices := profile["AVCaptureDevices"].([]any)
+	if len(devices) != 2 {
+		t.Fatalf("%d devices", len(devices))
+	}
+	front := devices[1].(map[string]any)
+	if front["uniqueName"] != "Front Camera" || front["iDroidPortType"] != "PortTypeFront" || front["hasFlash"] != true {
+		t.Fatalf("front = %v", front)
+	}
+	for _, key := range []string{"deviceInfoBase", "cameraSensorOrientationCompensationDegreesCWByPortType"} {
+		if _, ok := front[key]; ok {
+			t.Fatalf("%s is kept", key)
+		}
+	}
+}
+
+// The iPhone 18 Pro's profile: its front camera's entry has formats of its own and names a
+// file that names another, where the session presets are.
+func TestCameraFrontBaseChain(t *testing.T) {
+	dir := t.TempDir()
+	presets := map[string]any{"AVCaptureSessionPresets": map[string]any{"Common": map[string]any{}, "Photo": map[string]any{}}}
+	if err := writePlist(filepath.Join(dir, "v2.plist"), map[string]any{"deviceInfoBase": "v1.plist",
+		"MultiStream": map[string]any{"AVCaptureDeviceFormats": map[string]any{"b": map[string]any{}}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := writePlist(filepath.Join(dir, "v1.plist"), map[string]any{"MultiStream": presets, "hasAutoFocus": true}); err != nil {
+		t.Fatal(err)
+	}
+	source, err := plist.Marshal(map[string]any{"AVCaptureDevices": []any{
+		map[string]any{"uniqueName": "Back Camera", "MultiStream": presets},
+		map[string]any{"uniqueName": padFrontCamera, "deviceInfoBase": "v2.plist",
+			"MultiStream": map[string]any{"AVCaptureDeviceFormats": map[string]any{"a": map[string]any{}}}},
+	}}, plist.BinaryFormat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lenses := map[string]cameraLens{"Back Camera": {Width: 1280, Height: 720}, "Front Camera": {Width: 1280, Height: 720}}
+	out, err := configureCameraProfileIn(source, lenses, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var profile map[string]any
+	if _, err := plist.Unmarshal(out, &profile); err != nil {
+		t.Fatal(err)
+	}
+	devices := profile["AVCaptureDevices"].([]any)
+	if len(devices) != 2 {
+		t.Fatalf("%d devices", len(devices))
+	}
+	front := devices[1].(map[string]any)
+	multi, _ := front["MultiStream"].(map[string]any)
+	if front["uniqueName"] != "Front Camera" || front["hasAutoFocus"] != true || len(multi["AVCaptureSessionPresets"].(map[string]any)) == 0 {
+		t.Fatalf("front = %v", front)
+	}
+	if _, ok := front["deviceInfoBase"]; ok {
+		t.Fatal("deviceInfoBase is kept")
+	}
+}

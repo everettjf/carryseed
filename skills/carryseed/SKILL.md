@@ -65,6 +65,8 @@ carryseed key name=home               # home lock volume_up volume_down return e
 carryseed open bundle=com.apple.Preferences   # an app by its bundle identifier
 carryseed apps                        # the apps on the device, with bundle identifiers
 carryseed rotate to=left              # portrait, left or right; then look again: width and height change
+carryseed unfold                      # an iPhone Duo only: open it onto its inner screen (fold: shut it); look again
+carryseed hinge to=half               # its hinge: shut, half or flat, or angle=0..180; part open iOS picks the screen, so look again
 carryseed wait text="Sign In" timeout=20      # until the text is on the screen (gone=true: until it is not)
 ```
 

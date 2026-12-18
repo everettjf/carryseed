@@ -250,9 +250,18 @@ final class GuestVM: NSObject {
         changed?()
     }
 
-    nonisolated private static func prepareStorage(disk: URL, log: URL, reset: Bool) throws -> FileHandle? {
+    nonisolated private static func prepareStorage(disk: URL, log: URL, reset: Bool,
+                                                   name: String, moving: Bool, external: Bool) throws -> FileHandle? {
         let fm = FileManager.default
         let directory = disk.deletingLastPathComponent()
+        guard !moving else {
+            throw NSError(domain: "Carryseed", code: 10, userInfo: [
+                NSLocalizedDescriptionKey: "\(name) is being moved to another place. Start it when that is done."])
+        }
+        guard !external || fm.fileExists(atPath: directory.path) else {
+            throw NSError(domain: "Carryseed", code: 7, userInfo: [
+                NSLocalizedDescriptionKey: "\(name)'s storage is not connected: \(directory.path). Connect the disk it is on and start it again."])
+        }
         try fm.createDirectory(at: directory, withIntermediateDirectories: true)
         let lock = try Device.lock(directory)
         do {
@@ -309,11 +318,13 @@ final class GuestVM: NSObject {
         gpu = boot
         report("Starting")
         let diskURL = disk, logURL = log, model = device.model, pkg = packages
+        let deviceName = device.name, deviceMoving = device.moving, deviceExternal = device.external
         let cpus = cpu, mem = memory
         Task {
             do {
                 diskLock = try await Task.detached(priority: .userInitiated) {
-                    try GuestVM.prepareStorage(disk: diskURL, log: logURL, reset: reset)
+                    try GuestVM.prepareStorage(disk: diskURL, log: logURL, reset: reset,
+                                               name: deviceName, moving: deviceMoving, external: deviceExternal)
                 }.value
                 try prepareBridges()
             } catch {

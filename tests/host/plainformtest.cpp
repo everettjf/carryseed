@@ -61,6 +61,41 @@ constexpr Case kRcpc[] = {
     {"ldar x0, [x1]: left", 0xc8dffc20u, 0},
 };
 
+// FEAT_PAuth_LR's and FEAT_CPA's (the encodings as clang assembles them).
+constexpr Case kPauthLR[] = {
+    {"pacibsppc", 0xdac1a7feu, 0xd503201fu},
+    {"paciasppc", 0xdac1a3feu, 0xd503201fu},
+    {"pacnbiasppc", 0xdac183feu, 0xd503201fu},
+    {"pacnbibsppc", 0xdac187feu, 0xd503201fu},
+    {"autiasppcr x16", 0xdac1921eu, 0xd503201fu},
+    {"autibsppcr x16", 0xdac1961eu, 0xd503201fu},
+    {"pacia171615", 0xdac18bfeu, 0xd503201fu},
+    {"pacib171615", 0xdac18ffeu, 0xd503201fu},
+    {"autia171615", 0xdac1bbfeu, 0xd503201fu},
+    {"autib171615", 0xdac1bffeu, 0xd503201fu},
+    {"autiasppc label", 0xf380015fu, 0xd503201fu},
+    {"autibsppc label", 0xf3a0017fu, 0xd503201fu},
+    {"retaasppc label -> ret", 0x5500019fu, 0xd65f03c0u},
+    {"retabsppc label -> ret", 0x552001bfu, 0xd65f03c0u},
+    {"retaasppcr x16 -> ret", 0xd65f0bf0u, 0xd65f03c0u},
+    {"retabsppcr x16 -> ret", 0xd65f0ff0u, 0xd65f03c0u},
+    {"pacm: a hint, left", 0xd50324ffu, 0u},
+    {"retab: Armv8.3's, left here", 0xd65f0fffu, 0u},
+    {"b.al with x31 in its low bits: left", 0x5400001fu, 0u},
+};
+
+constexpr Case kCpa[] = {
+    {"addpt x25, x19, x8, lsl #5 -> add", 0x9a083679u, 0x8b081679u},
+    {"addpt sp, sp, x8 -> add (extended)", 0x9a0823ffu, 0x8b2863ffu},
+    {"subpt x2, x3, x4, lsl #3 -> sub", 0xda042c62u, 0xcb040c62u},
+    {"subpt sp, sp, x8, lsl #4 -> sub (extended)", 0xda0833ffu, 0xcb2873ffu},
+    {"addpt x1, sp, x8, lsl #7: no ADD takes it", 0x9a083fe1u, 0u},
+    {"maddpt x0, x1, x2, x3 -> madd", 0x9b620c20u, 0x9b020c20u},
+    {"msubpt x0, x1, x2, x3 -> msub", 0x9b628c20u, 0x9b028c20u},
+    {"adc x0, x1, x2: left", 0x9a020020u, 0u},
+    {"smaddl x0, w1, w2, x3: left", 0x9b220c20u, 0u},
+};
+
 template <size_t N>
 void test_cases(const char* what, const Case (&cases)[N], Lacks lacks) {
   bool right = true, known = true, none = true;
@@ -148,6 +183,8 @@ void test_ranges() {
 int main() {
   test_cases("without PAuth", kPauth, {.address_pac = true, .rcpc = false});
   test_cases("without RCpc", kRcpc, {.address_pac = false, .rcpc = true});
+  test_cases("without PAuth_LR", kPauthLR, {.address_pac = false, .rcpc = false, .pauth_lr = true});
+  test_cases("without CPA", kCpa, {.address_pac = false, .rcpc = false, .pauth_lr = false, .cpa = true});
   test_sections();
   test_ranges();
   printf("plainformtest: %s\n", g_fails ? "FAILED" : "all ok");

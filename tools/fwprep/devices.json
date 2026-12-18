@@ -16,7 +16,9 @@
   "generation: the architecture of the firmware's shared cache (the watch's counts with the plain",
   "one: it needs nothing more of the Mac). cpuFeatures are the hw.optional.arm.* sysctls of",
   "the Mac that must be 1: instructions the generation's cache uses throughout and",
-  "kernel/isa_compat.cpp has no fallback for (fw/isa_census.py counts them).",
+  "kernel/isa_compat.cpp has no fallback for (fw/isa_census.py counts them). The iPhone 18 Pro",
+  "generation's FEAT_PAuth_LR and FEAT_CPA are not among them: fwprep and ikernel put plain",
+  "instructions in their place (tools/fwprep/cache.go: plainNewer), so an M5 will do.",
   "firstStart: gigabytes for the text of the first start (download: the members; disk: after setup).",
   "memoryMB: the VM's default; 0 is the Mac app's own (half the Mac's memory, 4 to 8 GiB).",
   "capabilities: what the Mac app and the VM offer on the model. packages is Sileo and tweaks.",
@@ -31,7 +33,7 @@
   },
   "arm64e_x1": {
    "name": "iPhone 18 Pro generation",
-   "cpuFeatures": ["FEAT_CSSC", "FEAT_PAuth_LR"]
+   "cpuFeatures": ["FEAT_CSSC"]
   }
  },
  "devices": [
@@ -104,7 +106,7 @@
    "panel": {"width": 1206, "height": 2622, "ppi": 460, "scale": 3},
    "firstStart": {"downloadGB": 12, "diskGB": 36},
    "memoryMB": 0,
-   "capabilities": {"rotation": true, "camera": false, "appInstall": true, "packages": false, "homeSwipe": false}
+   "capabilities": {"rotation": true, "camera": true, "appInstall": true, "packages": false, "homeSwipe": false}
   },
   {
    "identifier": "iPhone19,3",
@@ -135,7 +137,7 @@
    "identifier": "iPhone19,4",
    "name": "iPhone Duo",
    "deviceName": "iPhone Duo",
-   "detail": "Folded, on its outer screen",
+   "detail": "Folds and unfolds",
    "family": "phone",
    "symbol": "rectangle.split.2x1",
    "board": "V68AP",
@@ -154,7 +156,7 @@
    "panel": {"width": 1398, "height": 2034, "ppi": 460, "scale": 3},
    "firstStart": {"downloadGB": 12, "diskGB": 36},
    "memoryMB": 0,
-   "capabilities": {"rotation": false, "camera": false, "appInstall": false, "packages": false, "homeSwipe": false}
+   "capabilities": {"rotation": false, "camera": true, "appInstall": false, "packages": false, "homeSwipe": false}
   },
   {
    "identifier": "iPad14,1",
@@ -178,7 +180,7 @@
    "panel": {"width": 1488, "height": 2266, "ppi": 326, "scale": 2},
    "firstStart": {"downloadGB": 10, "diskGB": 35},
    "memoryMB": 8192,
-   "capabilities": {"rotation": true, "camera": false, "appInstall": true, "packages": false, "homeSwipe": true}
+   "capabilities": {"rotation": true, "camera": true, "appInstall": true, "packages": false, "homeSwipe": true}
   },
   {
    "identifier": "iPad16,8",
@@ -202,7 +204,7 @@
    "panel": {"width": 1640, "height": 2360, "ppi": 264, "scale": 2},
    "firstStart": {"downloadGB": 11, "diskGB": 40},
    "memoryMB": 8192,
-   "capabilities": {"rotation": true, "camera": false, "appInstall": true, "packages": false, "homeSwipe": true}
+   "capabilities": {"rotation": true, "camera": true, "appInstall": true, "packages": false, "homeSwipe": true}
   },
   {
    "identifier": "Watch7,1",

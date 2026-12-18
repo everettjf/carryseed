@@ -322,7 +322,18 @@ int32_t send(Client& c, const std::vector<uint64_t>& in, std::vector<uint64_t>& 
 bool offered() { return gpu::present() && gpu::vt_offered(); }
 
 bool told_virtual() {
-  return identity::ios() && offered() && strcmp(g_exe_path, "/usr/libexec/cameracaptured") != 0;
+  if (!identity::ios() || !offered() || strcmp(g_exe_path, "/usr/libexec/cameracaptured") == 0) return false;
+  // A phone with a hinge (an iPhone Duo): CoreMotion opens the hinge's sensors (its angle and
+  // device state notifiers) only on a device that is no virtual machine (MobileGestalt's
+  // answer, from this), and without them SpringBoard has no pose and neither panel takes
+  // touches. The programs that read the hinge are told the truth of a phone, and so is the
+  // one that works out MobileGestalt's cached answers for all the others.
+  if (identity::get().panel2_width &&
+      (strcmp(g_exe_path, "/System/Library/CoreServices/SpringBoard.app/SpringBoard") == 0 ||
+       strcmp(g_exe_path, "/usr/libexec/backboardd") == 0 ||
+       strcmp(g_exe_path, "/usr/libexec/MobileGestaltHelper") == 0))
+    return false;
+  return true;
 }
 
 int32_t open(uint32_t conn) {

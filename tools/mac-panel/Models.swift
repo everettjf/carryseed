@@ -19,7 +19,7 @@ struct DeviceModel: Decodable, Hashable {
     let title: String
     /// What a new device of the model is called: "iPhone".
     let name: String
-    /// A word more for the New Device list ("Folded, on its outer screen"), where there is one.
+    /// A word more for the New Device list ("Folds and unfolds"), where there is one.
     let detail: String?
     let family: Family
     let cardSymbol: String
@@ -95,6 +95,9 @@ struct DeviceModel: Decodable, Hashable {
     }()
     /// In the table's order.
     static var all: [DeviceModel] { table.devices }
+    /// An iPhone Duo: a hinge, an outer screen and an inner one.
+    var hasHinge: Bool { identifier == "iPhone19,4" }
+
     /// The New Device list's: the models still offered.
     static var offered: [DeviceModel] { all.filter { $0.retired != true } }
     static func named(_ identifier: String) -> DeviceModel? { all.first { $0.identifier == identifier } }

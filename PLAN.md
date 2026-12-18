@@ -635,7 +635,7 @@ M1–M4 的成果：Mac 上以 CPU 渲染运行，原生窗口、触控、键盘
 - [x] 共享缓存的 40 处补丁位置和 iPhone 14、iPad mini 相同，39 处校验原样通过，PosterBoard 那一处和控制中心的颜色槽用 Air 自己的地址（读它原来的指令得到，逐处校验）。
 - [x] 设备树里芯片和主板标识是没有占位标记的零，改为表里有就填表里的数（M4 是 0x8132，主板 0x10）。
 - [x] iPad 上打开相机会让界面重启回锁屏（iPad mini 从 0.6.7 起就这样，这次才发现）：iPadOS 相机服务的一个着色器让 Mac 的 Metal 编译服务崩溃，连带 backboardd 中止。先让 iPad 的相机服务不走 GPU，相机能打开但预览是黑的，表里把两台 iPad 标为没有相机。
-- [ ] 让 GPU host 处理那个着色器（`#main` 管线在 `llvm::air::upgradeAIRModule` 里崩），恢复 iPad 的相机。
+- [x] 让 GPU host 处理那个着色器（`#main` 管线在 `llvm::air::upgradeAIRModule` 里崩），恢复 iPad 的相机：0.8.6 在 reims-vgpu 里拒掉这种库（补丁 0044），0.8.8 把 iPad 的相机开回。
 - [ ] 没测：声音、麦克风、Mac 窗口本身的旋转（只测了 iPadOS 的横屏布局）。控制中心在这台 Wi-Fi 机型上有一个"蜂窝数据"按钮，没查 iPad mini 是否一样。
 - Apple Watch Series 12 不做。
 
@@ -704,9 +704,54 @@ M1–M4 的成果：Mac 上以 CPU 渲染运行，原生窗口、触控、键盘
 **0.8.3（2026-12-17）**：机型精简（用户定）。只提供并在发版前测试六个型号：iPhone 14、iPhone 18 Pro、iPhone Duo、iPad mini、iPad Air、Apple Watch Series 9。iPhone 14 Plus 和 iPhone 18 Pro Max 在表里标 `retired`：新建设备的列表里不再出现，已有的这两种设备照常启动，但不再测试、不再修。另：skill 补了"按 Home 没反应先回答系统询问"，"iPad 地图不收输入"查清不是 bug。
 
 之后分批发 patch 版（用户定：修好一项发一版）：
-- [ ] iPhone Duo 内屏和开合：上游 tiann/iDroid#2456（未合并）已做了两块屏、铰链角度（HID 传感器页 0xE4，事件类型 44）和设备状态，移植到我们的内核和 Mac 窗口；做完撤掉 `duoCodePatches` 那条"恒为合上"。
-- [ ] iPhone Duo / 18 Pro 的相机：采集配置已能匹配（本地分支 `wip/duo-camera`：外屏上方的 "Outer Wide Camera" 当前置），但这一代的 cameracaptured 不加载 `ISP.mediacapture`，而是打开 `AppleCamera` 服务（type 42）直接调驱动接口，预览是黑的。要么找到它加载插件的条件，要么在内核里答这套接口。
-- [ ] iPad 相机（着色器让 Mac 的 Metal 编译器崩）；Wi-Fi 显示已连接；卫星图；权限弹窗小地图；退出后几秒内重开。
+- [x] **0.8.5（2026-12-17，跳过 0.8.4）** iPhone Duo 内屏和开合：已做。除两块屏和铰链服务外还需要三样：`kern.bootargs` 里的 `display-support=3`；SpringBoard、backboardd、MobileGestaltHelper 不被告知是虚拟机（CoreMotion 在虚拟机上不打开物理 HID 传感器；MobileGestalt 的答案缓存在 Data 卷，注册表重建时清一次）；不是虚拟机后合成器输出 10 位 XR 颜色 + 8 位透明度的双平面表面，面板链路读颜色平面。Mac 端：Device > Unfold/Fold（⌥⌘F）和只在 Duo 上出现的工具栏按钮，gpu-host 的显示层跟随当前屏的尺寸，内屏画面转 90°。未做：半开姿态、`carryseed fold`、浏览器面板里内屏是侧的。原计划：上游 tiann/iDroid#2456（未合并）已做了两块屏、铰链角度（HID 传感器页 0xE4，事件类型 44）和设备状态，移植到我们的内核和 Mac 窗口；做完撤掉 `duoCodePatches` 那条"恒为合上"。
+- [x] **0.8.6（2026-12-17）** iPhone Duo / 18 Pro 的相机：这一代的共享缓存里自带 Apple 的 `ISP.mediacapture`（dyld 不看磁盘上的文件），所以把 CMCapture 里的插件路径字符串改一个字（`ISH.mediacapture`，`x1ProviderPatch`），我们的采集插件装到那个名字下；采集配置里关掉照片风格渲染和对象对焦跟踪（要 ISP 出语义/分割遮罩）；18 Pro 的前置相机条目要沿 `deviceInfoBase` 链合并。另：相机服务的 OpenGL ES 着色器库没有 `air.version`，会让 Mac 的 Metal 编译服务崩溃并连带 backboardd abort（iPad 相机问题的同一根因），宿主在送编译前拒绝这种库（reims-vgpu 0044）。未做：Duo 展开后内屏预览是黑的（预览缓冲池要 `&8f0` 压缩格式；内核把它映射成 420f 会让前置和录像变绿，已回退），相机界面的文字在内屏上是侧着的。
+- [x] **0.8.7（2026-12-17）** Duo 铰链的任意角度：Device > Hinge（合上 / 半开 / 展平）、工具栏 Hinge 按钮下的滑杆（0°–180°，在 0/90/180 处吸附）、`carryseed fold | unfold | hinge to=…|angle=…`。窗口把内屏画成绕中缝对折的两页（`PanelView.spread`：两个裁剪层各带一个同一 context 的 CALayerHost，透视 + 中缝阴影），跟着铰链角度走（指数跟随，τ=0.09 s），窗口绕中线变宽变窄；触摸按透视反算（`unfolded(_:)`）。窗口的缩放比例和中线单独记（`FoldScale`、`foldMiddle`），否则每次开合取整会漂一点。半开（设备状态 2）时 iOS 自己选屏，和速度、时间有关（慢慢从合上打开：外屏一直留到约 150°；一次扫到 125°–149°：直接上内屏；从展平合上：内屏留到约 30°；20° 这种“开一条缝”会来回跳，所以 30° 以下一律当合上）。内核在状态 2 不再指定屏（`hinged = -1`），面板链路跟随 iOS 点亮并绘制的那块；窗口在外屏阶段把另一半机身的背面画在左边（`PanelView.swing`）。半开时没见到应用有专门布局。滑杆的实时拖动没法用后台自动化验证（点窗口会关掉弹出面板），按钮、菜单、命令和动画中间帧验证过。
+- [x] **0.8.8（2026-12-18）** iPad 相机。黑预览不是渲染问题：0.6.11 把 `devices.json` 里两台 iPad 的 `camera` 能力关掉之后，(1) `fwprep camera` 不再给 iPad Air 写采集插件读的 `D27/AVCaptureSession.plist`（`cameracaptured` 建设备失败 -12780，插件的 `open` 得 ENOENT），(2) Mac 端 `CameraLink` 不启动，流里没有帧。0.8.6 已经在 reims-vgpu 里拒掉会弄崩 Metal 编译器的着色器库，所以把能力开回即可。遗留：iPad 启动时 `cameracaptured` 会 `abort()` 一次（CoreAnimation 查不到显示，backboardd 还没起来），launchd 重新拉起后正常。
+- [x] **0.8.9（2026-12-18）** M1 系列黑屏（issue #6，PR #10，G5t4r；根因由 tyyyyyyyyyyyyyyyy 在 issue 里定位）：Metal 平台的上下文 GPU 地址段写死在 [2 TiB, 3 TiB)（M6 实测可固定），M1 的 Metal 只接受 [96 GiB, 432 GiB)。gpu-host 启动时用一个小的 placement heap 探测 2 TiB 能否固定（`metal_pins_gpu_address`），不能就用 [128 GiB, 384 GiB)、每单位 256 MiB；不按芯片名字判断。`CARRYSEED_GPU_LOW_ADDRESSES=1` 可在任何 Mac 上强制低地址段。本机（M6）两条路径都验证过；没有 M1 可测。
+- [x] **0.8.10（2026-12-18）** File > Devices（和 Window > Devices 同一个首页窗口，快捷键留在 Window 那项）；只有一台设备时，上次退出时它在运行就自动启动（`RunningDevices`），否则停在 Start 页。多台设备的行为不变。
+
+- [x] **0.8.11（2026-12-18）** Duo 半开时窗口一阵一阵变黑（用户录的视频）：半开（设备状态 2）时 iOS 会把没在用的那块屏反复打开约一秒再关掉，每次画一帧黑的（`--log missing` 的 `framebuffer: display N power` 可见；内屏在用时是外屏，外屏在用时是内屏；展平静止时外屏也在被这样开关）。原来的规则是"刚打开并画了东西的屏就接管链路"，于是链路 5 秒切 5 次。现在 `shows()` 在铰链不指定屏时，正在显示的屏只要开着就不换，它被关掉才换（`display_power()`）。试过"内屏刚打开就可以接管"的不对称规则，慢慢打开时又来回跳，撤回。实测 17 段来回拖动，每次真正的转换只切一次。
+- [x] **0.8.12（2026-12-18）** 新建设备可选存储位置（用户提的）：New Device 多一行 Location（默认 Carryseed 自己的文件夹，Choose… 选文件夹，记住上次选的）。device.plist 仍在 Application Support，多一个 `storage` 路径；`data.img`、`gpu/`、`vm.lock` 在 `<所选>/Carryseed/<UUID>/`。只收 APFS；卷不在时显示 Storage not connected、不能启动、也不在那个路径上建任何东西；Duplicate 的副本放在原设备旁边。
+- [x] **0.8.13（2026-12-18）** 已有设备搬位置：详情里的 Move…（同 New Device 的位置菜单）。同卷是 rename；跨卷按数据段（SEEK_DATA/SEEK_HOLE）复制稀疏盘，带进度条和 Cancel，先在目标旁的 `.<id>.moving` 里做完整，再一次 rename 发布、改 device.plist，最后才清旧位置。copyfile(3) 的 COPYFILE_DATA_SPARSE 在这种文件上只有约 8 MB/s（每块都 lseek），自己写的约 800 MB/s。空间不够先提示（磁盘镜像卷的 "important usage" 可用空间读数是 0，取两个读数里大的）。
+- [x] **0.8.14（2026-12-18）** M5 的 Mac 能建 iPhone 18 Pro 和 iPhone Duo（用户在推特上收到 M5 Max 的反馈）。原因不是误判：这一代系统用了 PAuth_LR（约 2100 万处 PACIBSPPC/AUTIBSPPC/RETABSPPC）和 CPA（约 470 万处 ADDPT），Apple 的芯片里只有 M6 有；M5 有 CSSC（LLVM 的 apple-m5 定义为证）。密钥关着、CPA 检查关着时它们等价于普通指令，所以 fwprep 在所有主机上把共享缓存里的换成 NOP/RET/ADD/SUB/MADD/MSUB（`plainNewer`），缓存外的程序由 ikernel 在首次陷入时整页改写，corecrypto（自检代码，不能改）逐条软件执行；ikernel 启动时各执行一条来探测有没有这两项。已有设备下次启动时补做一次（`.plain-newer` 标记）。机型表的要求降为只要 `FEAT_CSSC`。在 M6 上验证了改写后的 Duo 正常启动和使用；**没有在 M5 真机上跑过**，M5 还缺 LUT、FAMINMAX、FP8（缓存里没数到无条件使用），要等用户反馈。M1 到 M4 缺 CSSC（约 68 万处，没有一对一的普通形式），仍不支持。
+- [ ] 存储位置还没实测的：实体外置盘、真实 iOS 盘跨卷搬完启动（测试机空间不够）、外置卷上的 Move to Trash、非 APFS 的提示框。
+- [ ] iOS 为什么反复开关没在用的那块屏（展平静止时也有）：可能是我们少回了它等的某个通知，也可能和反复重发的设备状态有关。
+- [ ] 展开时外屏淡出到内屏出现之间约 0.3 秒是黑的（iOS 自己的过渡；链路要等到 150° 或外屏关掉才换）。合上时偶尔有几帧外屏画面是侧着的（画面先到、窗口的朝向后到）。
+
+**接下来的两个大版本（2026-12-18 用户定）**
+
+- [ ] **0.9：Skydive**。0.7 方案里还没做的那一半：Carryseed 自己的内置助手，说一句话或给一个任务，AI 看着 iOS 的屏幕把它做完（0.7/0.8 做的是给外部 agent 用的 `carryseed` 命令和 MCP，以及看得见、能停、会问的那一层）。沿用上面已定的取舍：不接 Skydive 的非公开接口，普通视觉模型加 macOS 自带语音识别，入口建在现有的设备控制服务上。动手前要先定：用哪家模型、密钥放哪、按住说话的交互。
+- [ ] **0.10：iOS tweak 开发平台**。出发点是在 Carryseed 里验证 tweak 很容易：不用真机、不用越狱，装上就能看效果，崩了有安全模式，设备可以 Duplicate 出一份随便折腾。现有的基础是 0.4/0.5 的 Sileo、ElleKit 注入、安全模式和 `--log trap` 的日志。要做的方向（未细化）：从 Mac 一条命令把编好的 tweak（.deb 或 dylib）装进设备并重载 SpringBoard 或目标 App；把 tweak 的日志和崩溃直接送回 Mac；和 Theos 之类现成工具链接上；让 agent 也能走这条路（改、装、看屏幕验证）。不做：绕过 App 的越狱检测、FairPlay、任何保护的绕过。
+
+**当前待办（2026-12-18 整理，0.8.9 之后）**
+
+等别人回应：
+
+- [ ] issue #6（M1 黑屏）：已回复，等 M1 用户确认 0.8.9 后关闭；仍黑屏就按日志里 `contexts' GPU addresses from …` 一行继续查。
+- [ ] PR #9（Ryan Nair，性能，75 个文件）：未回复。结论是请作者拆分：与主线冲突（`docker/entrypoint.sh`、`kernel/gpu.h`、`kernel/iokit.cpp`），补丁编号与 0044 相撞，CI 没跑；共享内存通道里 gpu-host 的 `claim_one` 用来宾可写的 32 位掩码取槽位而只有 31 个槽（第 31 位越界），`execute_shm_slot` 校验后仍按引用读共享内存；对所有机型去掉五个 CA/RenderBox 规避开关而证据只有一台 M4 Pro；多禁用 23 个守护进程；基准工具不在 PR 里。约一半没读（reims、libkrun 补丁正文和几个内核大文件），没构建。
+- [ ] PR #8（PoomSmart，Mac 到 iOS 剪贴板）：未回复。结论是暂不合：与主线冲突，要把助手应用切到前台、用户自己切回去粘贴；主线已有经 `idroid-installd` 的后台粘贴（`/api/paste`），给它加一个粘贴按钮更简单；这个 PR 真正新增的是图片。
+
+已知问题，修一项发一版（建议顺序）：
+
+- [ ] Wi-Fi 显示已连接（上游 `kernel/wifi.cpp` 可参考）。
+- [ ] Duo 内屏相机预览（`&8f0`；映射到 420f 的做法会让前置和录像变绿，已撤回），相机界面文字在内屏上是侧着的。
+- [ ] 退出后几秒内重开，设备不会自动启动（上一个虚拟机还没退完）。
+- [ ] 地图的卫星图；定位权限弹窗里的小地图。
+- [ ] Duo 启动时 backboardd 的 ikernel 偶发 host fault（约 14 次启动见到 2 次，`pc` 在 malloc 的 tcache 里，调用链是 `iokit::load` → `add_haptics` 的 `push_back`：堆在此之前已损坏；launchd 会重新拉起 backboardd，用户看不出来）。
+- [ ] iPad 启动时 `cameracaptured` `abort()` 一次（CoreAnimation 查不到显示，backboardd 还没起来），launchd 重新拉起后正常。
+- [ ] iPad mini 首次启动后的那一轮里，切到前置后预览黑过一次，没复现；再遇到时带 `REIMS_VGPU_LOG=warn` 抓日志。
+- [ ] 浏览器面板里 Duo 的内屏是侧着的。
+
+没测到的：
+
+- [x] Duo 铰链滑杆的手动拖动：用户 2026-12-18 的录像里拖动正常。
+- [ ] M2 到 M5 的 GPU 地址范围没人测过，靠启动时探测兜底；0.8.9 没在 M1 上跑过。
+- [ ] 半开姿态下没见到应用有专门布局，找到支持的应用再补测。
+
+可以考虑提前：
+
+- [ ] 自动安装更新（原排在 1.0）：现在只有提示（启动时每天查一次 GitHub 最新发布，Carryseed > Check for Updates…），安装还得 `brew upgrade` 或手动替换；一天发几个补丁版时比较麻烦。
 
 0.9 内置助手（说话就能用）：
 
@@ -887,7 +932,7 @@ Mac 版这一侧：
 | 情况 | 打开什么 |
 | --- | --- |
 | 还没有设备 | 10.2 的空白页 |
-| 只有一台设备 | 直接打开它的窗口 |
+| 只有一台设备 | 直接打开它的窗口；上次退出时在运行就自动启动（0.8.10） |
 | 多台设备，上次退出时有在运行的 | 把那几台的窗口重新打开，首页留在后面 |
 | 多台设备，上次都没运行 | 首页，选中上次用的那台 |
 

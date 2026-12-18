@@ -88,8 +88,9 @@ extern int g_refresh_hz;  // --refresh: the panel's refresh rate
 
 // The motion sensors, by their number in 'IDSR' and 'IDSN'.
 enum Sensor : int { kAccelerometer = 1, kGyro = 2, kMagnetometer = 3, kDeviceMotion = 4, kOrientation = 5,
-                    kHeading = 6, kNorthMotion = 7 };
-inline constexpr int kSensors = 7;
+                    kHeading = 6, kNorthMotion = 7,
+                    kHinge = 8 };  // an iPhone Duo's hinge: x its angle in degrees (0 shut, 180 flat)
+inline constexpr int kSensors = 8;
 
 struct Input {
   enum Kind : uint32_t { kTouch, kKey, kDisconnected, kWheel, kSensor, kDeviceMotion, kPointer } kind;
@@ -156,6 +157,7 @@ struct Picture {
   uint32_t width, height;
   uint64_t bytes_per_row;
   bool rgba16f;
+  bool bgr10xr = false;  // 10-bit extended-range BGR in 32 bits (MTLPixelFormatBGR10_XR)
 };
 inline constexpr int kMaxFps = 30;
 void set_scanout(bool (*lock)(Picture*), void (*unlock)());

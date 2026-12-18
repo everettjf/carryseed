@@ -1,0 +1,113 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Everett <everettjf@live.com>
+Date: Thu, 17 Dec 2026 18:14:27 -0800
+Subject: [PATCH] metal: refuse a library whose bitcode names no air.version
+
+macOS 27.2's Metal compiler service ends with SIGSEGV making a pipeline of such a
+function (llvm::air::upgradeAIRModule reads the named list's first entry without
+looking for the list), and every compile the host has in flight fails with it: iOS's
+Core Animation then aborts backboardd at a pipeline it is refused. iOS 27.2.1's
+capture service sends such libraries (its OpenGL ES shaders) on the iPads, the
+iPhone 18 Pro and the iPhone Duo.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Signed-off-by: Everett <everettjf@live.com>
+---
+ crates/reims-vgpu-metal/src/gpu/device.rs | 70 +++++++++++++++++++++++
+ 1 file changed, 70 insertions(+)
+
+diff --git a/crates/reims-vgpu-metal/src/gpu/device.rs b/crates/reims-vgpu-metal/src/gpu/device.rs
+index 390cdb9d9567e886274cf04622f76177b619d799..8b2bbad6672c6b34ff193cc4f4b71131ddf9391e 100644
+--- a/crates/reims-vgpu-metal/src/gpu/device.rs
++++ b/crates/reims-vgpu-metal/src/gpu/device.rs
+@@ -196,6 +196,50 @@ pub(super) fn create_or_die<T: Message>(
+     unsafe { made_or_error(made, error) }
+ }
+ 
++/// The refusal of a library whose bitcode names no `air.version`, made before Metal sees it:
++/// the compiler service of macOS 27.2 reads that named list's first entry without looking for
++/// the list as it makes a pipeline of such a function (`llvm::air::upgradeAIRModule`, a null
++/// `NamedMDNode`), and ends with SIGSEGV. Every compile the process has in flight then fails
++/// ("Compilation failed due to an interrupted connection"), other guests' too, and iOS's Core
++/// Animation aborts at a pipeline it is refused. Measured with iOS 27.2.1's capture service,
++/// whose OpenGL ES shaders reach the device as such libraries (their fragment function
++/// `#main`). A guest's input never ends the host's compiler, so the library is refused.
++///
++/// LLVM writes a named list's name as a `METADATA_NAME` record, an array of 8-bit characters
++/// at whatever bit the record starts on: the name is looked for at each of the eight shifts.
++/// Data with no bitcode in it is Metal's to answer.
++fn unversioned_air(data: &[u8]) -> Option<NsErrorText> {
++    const MAGIC: &[u8] = &[b'B', b'C', 0xC0, 0xDE];
++    const NAME: &[u8] = b"air.version";
++    if !data.windows(MAGIC.len()).any(|w| w == MAGIC) {
++        return None;
++    }
++    let found = (0..8u32).any(|shift| {
++        // The name's bytes as they lie from bit `shift` of a byte on (LLVM's stream is
++        // little-endian: a field's low bits come first).
++        let mut wanted = vec![0u8; NAME.len() + 1];
++        for (i, &c) in NAME.iter().enumerate() {
++            let wide = u16::from(c) << shift;
++            wanted[i] |= wide.to_le_bytes()[0];
++            wanted[i + 1] |= wide.to_le_bytes()[1];
++        }
++        let (first, last) = (0xFFu8 << shift, !(0xFFu8 << shift));
++        data.windows(wanted.len()).any(|w| {
++            w[0] & first == wanted[0]
++                && w[1..NAME.len()] == wanted[1..NAME.len()]
++                && w[NAME.len()] & last == wanted[NAME.len()]
++        })
++    });
++    if found {
++        return None;
++    }
++    Some(NsErrorText {
++        domain: "CompilerError".to_owned(),
++        code: 1,
++        description: "the library's bitcode names no air.version".to_owned(),
++    })
++}
++
+ /// The refusal of a mesh render pipeline whose stage function is of another stage's type, made
+ /// before Metal sees the descriptor: Metal on the M3 Max ends the process with SIGSEGV inside
+ /// `newRenderPipelineStateWithMeshDescriptor:options:reflection:error:` at a vertex function as the
+@@ -501,6 +545,9 @@ impl GpuDevice<MetalPlatform> for MetalDevice {
+     /// ([`ir_ns_data`], [`ir_dispatch_data`]). The data's own reference is autoreleased into the
+     /// caller's pool.
+     fn new_library(&self, data: &[u8]) -> RaiseResult<Result<Option<MetalLibrary>, NsErrorText>> {
++        if let Some(refusal) = unversioned_air(data) {
++            return Ok(Err(refusal));
++        }
+         let ir = DispatchRetained::into_raw(ir_dispatch_data(ir_ns_data(data)));
+         // SAFETY: a dispatch object is an Objective-C object; its +1 goes to the current pool.
+         unsafe { objc2::ffi::objc_autorelease(ir.as_ptr().cast::<AnyObject>()) };
+@@ -1218,6 +1265,29 @@ fn read_identity_caps(device: &MetalDevice) -> IdentityCaps {
+ 
+ #[cfg(test)]
+ pub(crate) mod tests {
++    /// A library whose bitcode names no `air.version` is refused, at whatever bit the name
++    /// starts; data that is not bitcode is left to Metal.
++    #[test]
++    fn unversioned_air_is_refused() {
++        let shifted = |name: &[u8], shift: u32| {
++            let mut out = vec![b'B', b'C', 0xC0, 0xDE, 0xAA, 0x01];
++            let start = out.len() - 1;
++            out.resize(start + name.len() + 1, 0);
++            for (i, &c) in name.iter().enumerate() {
++                let wide = u16::from(c) << shift;
++                out[start + i] |= wide.to_le_bytes()[0];
++                out[start + i + 1] |= wide.to_le_bytes()[1];
++            }
++            out.extend_from_slice(&[0x55, 0x55]);
++            out
++        };
++        for shift in 0..8 {
++            assert!(super::unversioned_air(&shifted(b"air.version", shift)).is_none(), "{shift}");
++            assert!(super::unversioned_air(&shifted(b"air.versioN", shift)).is_some(), "{shift}");
++        }
++        assert!(super::unversioned_air(b"not bitcode at all").is_none());
++    }
++
+ 
+     use std::sync::Arc;
+     use std::sync::atomic::{AtomicU32, Ordering};

@@ -409,6 +409,14 @@ func rewriteTpidrro(b []byte, m mapping) int {
 // LDAPR (RCpc, Armv8.3) becomes LDAR, whose ordering is stronger, only for a host without
 // RCpc (Options.Ldar): on one that has it LDAR would be the slower. The cache has some
 // 166,000 of them.
+// An iPhone 18 Pro's generation is built with two Armv9.5 features besides, which of Apple's
+// processors only its own generation's have (a Mac's M6; an M5 has everything else that
+// generation uses): FEAT_PAuth_LR, which signs a return address with the address of the
+// signing instruction too (some 21 million PACIBSPPC, AUTIBSPPC and RETABSPPC), and FEAT_CPA's
+// checked pointer arithmetic (some 4.7 million ADDPT). With the keys off and CPA's checks off
+// they do what plain instructions do, so they become those, on every host (plainNewer); the
+// rest (corecrypto, an ADDPT on SP with a shift no ADD takes, code outside the cache) is
+// ikernel's, as above.
 // Only instruction sections are looked at: the cache's executable mappings also hold
 // strings and constants, which a pattern of 19 fixed bits would match now and then.
 const (
@@ -482,6 +490,33 @@ func plainPauth(w uint32) uint32 {
 	return 0
 }
 
+// plainNewer is the plain form of a FEAT_PAuth_LR or FEAT_CPA instruction, or 0 where w is
+// none or has none: as pauth_lr_kind and cpa_plain in kernel/plain_forms.h. The encodings
+// are the Arm A-profile reference's.
+func plainNewer(w uint32) uint32 {
+	switch {
+	case w == 0xDAC1A3FE, w == 0xDAC1A7FE, w == 0xDAC183FE, w == 0xDAC187FE, // PAC{NB}I{A,B}SPPC
+		w == 0xDAC18BFE, w == 0xDAC18FFE, w == 0xDAC1BBFE, w == 0xDAC1BFFE, // {PAC,AUT}I{A,B}171615
+		w&0xFFFFFC1F == 0xDAC1901E, w&0xFFFFFC1F == 0xDAC1941E, // AUTI{A,B}SPPCR Xn
+		w&0xFFC0001F == 0xF380001F: // AUTI{A,B}SPPC label
+		return insnNop
+	case w&0xFFC0001F == 0x5500001F, // RETA{A,B}SPPC label
+		w&0xFFFFFBE0 == 0xD65F0BE0 && w&0x1F != 0x1F: // RETA{A,B}SPPCR Xm
+		return insnRet
+	case w&0xBFE0E000 == 0x9A002000: // ADDPT, SUBPT Xd|SP, Xn|SP, Xm, LSL #imm3
+		sub, rm, imm, regs := w&0x40000000, w&(0x1F<<16), (w>>10)&7, w&0x3FF
+		if regs&0x1F != 0x1F && regs>>5 != 0x1F {
+			return 0x8B000000 | sub | rm | imm<<10 | regs // ADD, SUB (shifted register)
+		}
+		if imm <= 4 {
+			return 0x8B206000 | sub | rm | imm<<10 | regs // (extended register, UXTX: takes SP)
+		}
+	case w&0xFFE00000 == 0x9B600000: // MADDPT, MSUBPT
+		return w &^ 0x00600000 // MADD, MSUB
+	}
+	return 0
+}
+
 // Images whose code checks itself: corecrypto's FIPS self-test at start-up hashes its own
 // __TEXT and fails on any change to it (launchd then stops the boot).
 var codeKeep = map[string]bool{"/usr/lib/system/libcorecrypto.dylib": true}
@@ -506,7 +541,28 @@ func rewriteStubs(b []byte, m mapping) int {
 // the executable mapping m (an image's __TEXT, header first, is in one mapping), and for
 // a host without PAuth the stubs of a mapping without any.
 func rewriteCode(b []byte, m mapping, o Options) int {
-	n, images := 0, 0
+	n, images := rewriteSections(b, m, func(w uint32) uint32 {
+		p := plainPauth(w)
+		if p == 0 && o.NoPauth && w&xpacdMask == xpaci {
+			p = insnNop
+		}
+		if p == 0 && o.Ldar {
+			p = plainLdapr(w)
+		}
+		if p == 0 {
+			p = plainNewer(w)
+		}
+		return p
+	})
+	if images == 0 && o.NoPauth {
+		n += rewriteStubs(b, m)
+	}
+	return n
+}
+
+// rewriteSections puts plain(w) in place of each word w of those sections for which it is
+// not 0, and says how many it replaced and how many images the mapping has.
+func rewriteSections(b []byte, m mapping, plain func(w uint32) uint32) (n, images int) {
 	end := m.foff + m.size
 	for h := m.foff; h+32 <= end; h += 0x1000 {
 		if le.Uint32(b[h:]) != machMagic64 || le.Uint32(b[h+4:]) != cpuTypeArm64 {
@@ -543,15 +599,7 @@ func rewriteCode(b []byte, m mapping, o Options) int {
 				}
 				from := m.foff + addr - m.addr
 				for off := from; off+4 <= from+ssize; off += 4 {
-					w := le.Uint32(b[off:])
-					p := plainPauth(w)
-					if p == 0 && o.NoPauth && w&xpacdMask == xpaci {
-						p = insnNop
-					}
-					if p == 0 && o.Ldar {
-						p = plainLdapr(w)
-					}
-					if p != 0 {
+					if p := plain(le.Uint32(b[off:])); p != 0 {
 						le.PutUint32(b[off:], p)
 						n++
 					}
@@ -559,10 +607,7 @@ func rewriteCode(b []byte, m mapping, o Options) int {
 			}
 		}
 	}
-	if images == 0 && o.NoPauth {
-		n += rewriteStubs(b, m)
-	}
-	return n
+	return n, images
 }
 
 // installName is the image's LC_ID_DYLIB name, or "".
@@ -714,20 +759,28 @@ var macCodePatches = []codePatch{
 	{addr: 0x181E8C00C, expect: []uint32{0x39556108}, words: []uint32{0x52800008}},
 }
 
-// iPhone Duo (iPhone19,4, V68AP), 24B156. The phone has two screens and a hinge; what runs
-// here is its cover screen (disp0) alone, with no hinge sensor. SpringBoard takes the pose
-// of the hinge from CoreMotion, finds none, and settles on no screen as the one in use: the
-// cover screen's Home Screen, Lock Screen and alerts then sit under its window for the
-// screen not in use (SBWindowSceneAuxiliaryContentWindow), which takes every touch. Icons
-// did not open, pages did not turn and the swipe up from the bottom edge did nothing, while
-// apps and widgets, which have their own contexts, were fine.
-// -[SBFFullyClosedDisplayContentModeResolutionPolicy shouldBeActiveForDevicePose:
-// prevailingPolicy:candidatePolicy:] returns the pose's "fully closed" flag (ldrb w0,
-// [x2, #0x40]); it becomes mov w0, #1: this phone is always closed, the pose in which the
-// cover screen is the one in use. Revisit when the hinge's sensors are emulated.
+// iPhone Duo (iPhone19,4, V68AP). Until its hinge had sensors here (the angle and device
+// state services of registry.go, the second panel), SpringBoard found no pose and one word
+// of -[SBFFullyClosedDisplayContentModeResolutionPolicy shouldBeActiveForDevicePose:
+// prevailingPolicy:candidatePolicy:] was replaced to call the phone always closed (ldrb w0,
+// [x2, #0x40] became mov w0, #1). The pose is the hinge's now, and the patch is taken out
+// of a cache that carries it: the firmware's word goes back where the replaced one is found
+// (sum is of that one), and a cache never patched is left as it is.
 var duoCodePatches = []codePatch{
-	{addr: 0x1BB4A42D0, expect: []uint32{0x39410040}, words: []uint32{0x52800020}},
+	{addr: 0x1BB4A42D0, words: []uint32{0x39410040},
+		sum: "6f048efdbe0ccddd5bae54c2cc2a016eefe51de703c28bfa80993f8e1f90c5aa"},
+	x1ProviderPatch,
 }
+
+// CMCapture's plug-in for an AppleCamera service, "/System/Library/MediaCapture/
+// ISP.mediacapture" (a C string at 0x1B0C7E8A5, in the iPhone Duo's cache and the iPhone 18
+// Pro's alike): these caches have Apple's plug-in of that path inside them, which dyld loads
+// whatever file is there. The word "P.me" becomes "H.me": CMCapture asks for
+// ISH.mediacapture, the guest provider's file (camera.go).
+var x1ProviderPatch = codePatch{addr: 0x1B0C7E8C4, expect: []uint32{0x656D2E50}, words: []uint32{0x656D2E48}}
+
+// The iPhone 18 Pro's cache (iPhone19,2 and its kin, 24B156).
+var pro18CodePatches = []codePatch{x1ProviderPatch}
 
 // 24B156 main cache UUIDs (iDroid tools/fwprep/cache.go). A family name alone cannot
 // identify the code or the data referenced by a patch.
@@ -751,6 +804,7 @@ var patchesByCache = map[string][]codePatch{
 	plusCacheUUID:                      codePatches,
 	airCacheUUID:                       airCodePatches,
 	duoCacheUUID:                       duoCodePatches,
+	"5d69d3ebd9643dc990f55c3e0a5d6a7b": pro18CodePatches,
 	"5d2c3c24243038ad87c8de1e45cab89c": watchCodePatches,
 	"c208f2eb29b03d9eba5645fd90e37b16": macCodePatches,
 }
@@ -1101,7 +1155,70 @@ func prepareCache(dir string, o Options, progress func(done, total int)) error {
 	if failure != nil {
 		return failure
 	}
+	if strings.HasSuffix(filepath.Base(all[0]), "_x1") {
+		if err := os.WriteFile(filepath.Join(dir, plainNewerFile), []byte("1\n"), 0o644); err != nil {
+			return err
+		}
+	}
 	return saveRestoreFiles(dir)
+}
+
+// A cache prepared before plainNewer was (Carryseed 0.8.13 and earlier) gets it when its
+// device next starts (patchCache): one made on a Mac that has FEAT_PAuth_LR and FEAT_CPA
+// then starts on one that has not, where its disk may be taken. plainNewer finds nothing in
+// what it has been through, so the file that says it has been only saves the looking. Only
+// an iPhone 18 Pro's generation (arm64e_x1) has such instructions to speak of.
+const plainNewerFile = ".plain-newer"
+
+func needsPlainNewer(dir, main string) bool {
+	if !strings.HasSuffix(filepath.Base(main), "_x1") {
+		return false
+	}
+	_, err := os.Stat(filepath.Join(dir, plainNewerFile))
+	return err != nil
+}
+
+func refreshPlainNewer(dir string, files []string) error {
+	var failure error
+	var mu sync.Mutex
+	next := make(chan string)
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for p := range next {
+				err := mapFile(p, func(b []byte) error {
+					if !strings.HasPrefix(string(b[:7]), "dyld_v1") {
+						return nil
+					}
+					plain, err := plainMappings(b)
+					for _, m := range plain {
+						if m.initp&4 != 0 {
+							rewriteSections(b, m, plainNewer)
+						}
+					}
+					return err
+				})
+				mu.Lock()
+				if err != nil && failure == nil {
+					failure = fmt.Errorf("%s: %w", filepath.Base(p), err)
+				}
+				mu.Unlock()
+			}
+		}()
+	}
+	for _, p := range files {
+		if cacheFileName.MatchString(filepath.Base(p)) {
+			next <- p
+		}
+	}
+	close(next)
+	wg.Wait()
+	if failure != nil {
+		return failure
+	}
+	return os.WriteFile(filepath.Join(dir, plainNewerFile), []byte("1\n"), 0o644)
 }
 
 // The standalone cache command knows the UUID before any worker starts. During
@@ -1181,6 +1298,11 @@ func patchCache(dir string) error {
 	all, err := cacheFiles(dir)
 	if err != nil {
 		return err
+	}
+	if needsPlainNewer(dir, all[0]) {
+		if err := refreshPlainNewer(dir, all); err != nil {
+			return err
+		}
 	}
 	selectCodePatches(all[0])
 	if len(activePatches) == 0 {

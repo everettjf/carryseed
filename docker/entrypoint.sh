@@ -370,14 +370,6 @@ if "$MODEL_PACKAGES"; then
 fi
 
 KERNEL_ARGS=(--root "$ROOT_DIR" --panel-port "$PANEL_PORT" --refresh "$REFRESH")
-# iPadOS's cameracaptured builds a render pipeline ("#main") that crashes the Mac's Metal
-# compiler service; backboardd's own pipeline in flight then fails and backboardd aborts, so
-# opening Camera on an iPad restarted the Home Screen (iPad mini and iPad Air; not the
-# iPhones). Until the GPU host handles that shader, cameracaptured gets no GPU on an iPad:
-# Camera opens with a black preview.
-if [ "$MODEL_FAMILY" = pad ]; then
-  KERNEL_ARGS+=(--gpu-not cameracaptured)
-fi
 BOOT_ARGS=("${GPU_ARGS[@]}")
 if [ "$WEB_PORT" != "0" ]; then
   KERNEL_ARGS+=(--battery-socket "$DATA/battery.sock")

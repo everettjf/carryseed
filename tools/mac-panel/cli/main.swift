@@ -15,7 +15,7 @@
 
 import Foundation
 
-let serverVersion = "0.8.3"
+let serverVersion = "0.8.14"
 
 var socketPath: String {
     if let path = ProcessInfo.processInfo.environment["CARRYSEED_CONTROL_SOCKET"], !path.isEmpty { return path }
@@ -139,6 +139,9 @@ let tools: [[String: Any]] = [
          ["bundle": ["type": "string", "description": "The app's bundle identifier."] as [String: Any]], required: ["bundle"]),
     tool("rotate", "Turn the device", "Turn the device to portrait, or a quarter turn to the left or right (landscape), as a person turns a phone: for an app that shows sideways. The screen's width and height change, and so do coordinates: look again with `screen`. Apple Watch does not turn.",
          ["to": ["type": "string", "enum": ["portrait", "left", "right"]] as [String: Any]], required: ["to"]),
+    tool("hinge", "Fold or unfold an iPhone Duo", "Move an iPhone Duo's hinge: shut (folded, on its outer screen), flat (unfolded, on its inner screen) or half open, or to an angle in degrees (0 shut, 180 flat; under 30 is shut). Part open, iOS stays on the screen it was on: opened from shut it keeps the outer screen until 150 degrees, and shut from flat the inner one down to 30. The screen's width and height change with the screen in use, and so do coordinates: look again with `screen`. Other models have no hinge.",
+         ["to": ["type": "string", "enum": ["shut", "half", "flat"]] as [String: Any],
+          "angle": ["type": "number", "description": "Degrees, 0 to 180, in place of `to`."] as [String: Any]]),
     tool("start", "Start a device", "Start a device that is stopped (`devices` lists them) and wait until iOS shows its Lock or Home Screen, which takes about a minute. Then look with `screen`.",
          ["timeout": ["type": "number", "description": "Seconds to wait, up to 900 (default 300)."] as [String: Any]]),
     tool("stop", "Shut a device down", "Shut a running device down. What is on it is kept; `start` starts it again."),
@@ -344,6 +347,7 @@ func usage() -> Never {
       type text=TEXT [paste=true]               any text; what a US keyboard lacks is pasted in
       key name=home|lock|volume_up|volume_down|return|escape|delete|tab|space|left|right|up|down|next_keyboard
       rotate to=portrait|left|right
+      fold | unfold | hinge to=shut|half|flat | hinge angle=DEGREES     an iPhone Duo's hinge
       open bundle=BUNDLE
       start [device=NAME] [timeout=SECONDS]     start a stopped device, wait for its Home Screen
       stop [device=NAME]                        shut a device down
@@ -369,6 +373,10 @@ if command == "--version" || command == "version" {
 }
 if command == "skill" { skill(Array(arguments.dropFirst())) }
 var request: [String: Any] = ["op": command]
+// `fold` and `unfold`: the hinge shut and flat.
+if command == "fold" || command == "unfold" {
+    request = ["op": "hinge", "to": command == "fold" ? "shut" : "flat"]
+}
 var out: String?
 // Values that are text whatever they look like.
 let textual: Set<String> = ["text", "device", "bundle", "name", "to", "file", "risk"]

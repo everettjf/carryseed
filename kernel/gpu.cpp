@@ -1607,9 +1607,9 @@ bool event_wait(uint64_t name, uint64_t value, uint32_t timeout_ms) {
 
 void event_signal(uint64_t name, uint64_t value) { display_call(gpulink::kEventSignal, {name, value}); }
 
-bool present_surface(uint32_t surface, bool* copied, uint64_t since_ns, uint64_t period_ns) {
+bool present_surface(uint32_t surface, bool* copied, uint64_t since_ns, uint64_t period_ns, uint64_t panel) {
   uint64_t out = 0;
-  const bool shown = display_call(gpulink::kPresent, {surface, since_ns, period_ns}, &out) == 0;
+  const bool shown = display_call(gpulink::kPresent, {surface, since_ns, period_ns, panel}, &out) == 0;
   if (copied) *copied = shown && out == 1;
   return shown;
 }
@@ -1618,7 +1618,7 @@ bool swap_present(uint32_t surface, uint64_t since_ns, uint64_t period_ns, uint3
                   const gpulink::SwapEvent* waits, size_t n_waits,
                   const gpulink::SwapEvent* prev_signals, size_t n_prev_signals,
                   const gpulink::SwapEvent* curr_signals, size_t n_curr_signals,
-                  bool* on_host, bool* copied, uint64_t* wait_timeout_mask) {
+                  bool* on_host, bool* copied, uint64_t* wait_timeout_mask, uint64_t panel) {
   if (g_host.empty()) return false;
   const size_t total_evs = n_waits + n_prev_signals + n_curr_signals;
   const size_t payload_bytes = sizeof(gpulink::SwapReq) + total_evs * sizeof(gpulink::SwapEvent);
@@ -1639,6 +1639,7 @@ bool swap_present(uint32_t surface, uint64_t since_ns, uint64_t period_ns, uint3
   req.n_curr_signals = static_cast<uint16_t>(n_curr_signals);
   req.since_ns = since_ns;
   req.period_ns = period_ns;
+  req.panel = panel;
   memcpy(dst, &req, sizeof req);
   size_t off = sizeof req;
   if (n_waits) {

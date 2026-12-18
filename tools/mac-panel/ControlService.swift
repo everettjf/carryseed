@@ -41,6 +41,7 @@ protocol ControlHost: AnyObject {
     func controlDevices() -> [ControlDevice]
     /// Turns a device: 0 portrait, 1 a quarter left, -1 a quarter right. false: it does not turn.
     func controlTurn(_ id: String, to turn: Int) -> Bool
+    func controlHinge(_ id: String, to degrees: Float) -> Bool
     /// Opens a device's window and starts it. nil: it is starting; else why it cannot.
     func controlStart(_ id: String) -> String?
     /// Shuts a device down; its window stays. false: it was not running.
@@ -670,7 +671,7 @@ final class ControlService: @unchecked Sendable {
         case "screen": return try screen(request)
         case "apps": return try apps(request)
         case "wait": return try wait(request)
-        case "tap", "press", "swipe", "drag", "type", "key", "open", "rotate", "start", "stop", "install":
+        case "tap", "press", "swipe", "drag", "type", "key", "open", "rotate", "hinge", "start", "stop", "install":
             guard Self.actions else {
                 throw ControlError(message: "Agents may look but not act: turn on \"Let agents control devices\" in Carryseed's Settings > Agents.")
             }
@@ -1280,6 +1281,21 @@ final class ControlService: @unchecked Sendable {
             watching = link.watch()
             let turned = DispatchQueue.main.sync { MainActor.assumeIsolated { host?.controlTurn(device.id, to: turn) ?? false } }
             guard turned else { throw ControlError(message: "\(device.name) does not turn.") }
+        case "hinge":
+            // An iPhone Duo's hinge: shut on its outer screen, flat on its inner one, or
+            // anywhere between ("angle", degrees: under 30 is shut). Half open, iOS stays
+            // on the screen it was on.
+            let named: [String: Double] = ["shut": 0, "half": 90, "flat": 180]
+            let asked = (request["to"] as? String).flatMap { named[$0] }
+                ?? number(request, "angle")
+            guard let degrees = asked, (0...180).contains(degrees) else {
+                throw ControlError(message: "`hinge` needs \"to\": shut, half or flat, or \"angle\": 0 to 180 degrees.")
+            }
+            try permit(device, "move the hinge", request, label: nil)
+            show(device, ControlMark(text: degrees < 30 ? "Fold" : degrees >= 150 ? "Unfold" : "Hinge \(Int(degrees))°", from: nil, to: nil))
+            watching = link.watch()
+            let moved = DispatchQueue.main.sync { MainActor.assumeIsolated { host?.controlHinge(device.id, to: Float(degrees)) ?? false } }
+            guard moved else { throw ControlError(message: "\(device.name) has no hinge: only an iPhone Duo folds.") }
         case "open":
             guard let bundle = request["bundle"] as? String, !bundle.isEmpty else { throw ControlError(message: "`open` needs \"bundle\" (`apps` lists them).") }
             guard !Self.blocked.contains(bundle) else {
@@ -1293,7 +1309,7 @@ final class ControlService: @unchecked Sendable {
             throw ControlError(message: "Unknown op \"\(op)\".")
         }
 
-        var (after, still) = link.settle(since: watching, first: op == "open" ? 3 : 1.2)
+        var (after, still) = link.settle(since: watching, first: op == "open" || op == "hinge" ? 3 : 1.2)
         // On the Home Screen the name under an icon does not take a tap; the icon above it does.
         if op == "tap", let aimed, !(after.map { differ(before, $0) } ?? false), front == "" {
             let above = (aimed.box.midY - 3.2 * aimed.box.height) * Double(size.height)
@@ -1307,7 +1323,7 @@ final class ControlService: @unchecked Sendable {
                 answer["note"] = "The text did not take the tap, so the icon above it was tapped."
             }
         }
-        if op == "rotate", let after {
+        if op == "rotate" || op == "hinge", let after {
             // The picture has another shape now, and so have its coordinates.
             let turn = devices().first { $0.id == device.id }?.turn ?? device.turn
             let size = Self.shown(after, turn: turn)

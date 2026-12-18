@@ -109,31 +109,54 @@
 #include "RgfxSubmitGate.hpp"
 #include "RgfxUserClientABI.hpp"
 
-// Where the contexts' GPU addresses lie, and the unit they are handed out in. On the Vulkan
-// platform, the guest's band [RGFX_CONTEXT_VA_BASE, RGFX_CONTEXT_VA_END) in units of
-// RGFX_CONTEXT_VA_UNIT (RgfxContextSlots.hpp). On the Metal platform (built with
-// CARRYSEED_GPU_HOST_METAL), Metal pins its buffers and heaps where the guest picks, and on an
-// Apple M6 under macOS 27.2 it pins nothing at 2^43 or above (measured 2026-12-15: only
-// [64 GiB, 432 GiB) and [1040 GiB, 3 TiB)), so the contexts take [2 TiB, 3 TiB) there, the same
-// 1024 units of 1 GiB each. The bundle takes its base and span from OpenContext's answer.
+// Where the contexts' GPU addresses lie, and the unit they are handed out in: 1024 units, of
+// which OpenContext answers a context's base and span, and the bundle takes them from there.
+// On the Vulkan platform, the guest's band [RGFX_CONTEXT_VA_BASE, RGFX_CONTEXT_VA_END) in units
+// of RGFX_CONTEXT_VA_UNIT (RgfxContextSlots.hpp). On the Metal platform (built with
+// CARRYSEED_GPU_HOST_METAL), Metal pins its buffers and heaps where the guest picks, and which
+// addresses it pins depends on the Mac's GPU:
+//   Apple M6, macOS 27.2 (measured 2026-12-15): [64 GiB, 432 GiB) and [1040 GiB, 3 TiB), nothing
+//   at 2^43 or above.
+//   Apple M1, macOS 27.2.1 (measured 2026-12-17 on a MacBookAir10,1, issue #6): [96 GiB, 432 GiB)
+//   only; the M1 Pro and M1 Max refuse 2 TiB alike. Asking at 76 GiB panicked that Mac's AGX
+//   driver, so nothing here asks near a band's lower edge.
+// The contexts take [2 TiB, 3 TiB) in units of 1 GiB where Metal pins a heap at 2 TiB (asked
+// once, as this starts), and else [128 GiB, 384 GiB) in units of 256 MiB, which lies inside the
+// low band of both. Where every heap in a context was refused, iOS started and its window
+// stayed black.
+struct ContextAddressRange {
+  uint64_t base;
+  uint64_t unit;
+};
+
 #if defined(CARRYSEED_GPU_HOST_METAL) && CARRYSEED_GPU_HOST_METAL
-constexpr uint64_t kContextVaBase = 0x200'0000'0000ull;
-constexpr uint64_t kContextVaUnit = 0x4000'0000ull;
+#ifdef __APPLE__
+int metal_pins_gpu_address(uint64_t address);  // display_out.hpp, display_out_mac.mm
+#endif
+static ContextAddressRange metal_context_range() {
+  const ContextAddressRange high = {2ull << 40, 1ull << 30}, low = {128ull << 30, 256ull << 20};
+#ifdef __APPLE__
+  // CARRYSEED_GPU_LOW_ADDRESSES=1 takes the low band on any Mac (to test it where 2 TiB pins).
+  const char* force = getenv("CARRYSEED_GPU_LOW_ADDRESSES");
+  if ((force && *force == '1') || metal_pins_gpu_address(high.base) == 0) return low;
+#endif
+  return high;
+}
+static const ContextAddressRange kContextRange = metal_context_range();
 #else
-constexpr uint64_t kContextVaBase = RGFX_CONTEXT_VA_BASE;
-constexpr uint64_t kContextVaUnit = RGFX_CONTEXT_VA_UNIT;
+static constexpr ContextAddressRange kContextRange = {RGFX_CONTEXT_VA_BASE, RGFX_CONTEXT_VA_UNIT};
 #endif
 
 // The GPU address unit `first` starts at.
 static uint64_t context_base(uint32_t first) {
-  return kContextVaBase + static_cast<uint64_t>(first) * kContextVaUnit;
+  return kContextRange.base + static_cast<uint64_t>(first) * kContextRange.unit;
 }
 
 // The units a context holds: the least power of two, at most kRgfxContextOldSpanUnits, whose
 // span holds twice the device's maxBufferLength (0 where it names none).
 static uint32_t context_units_for(uint64_t max_buffer_length) {
   uint32_t units = 1;
-  while (units < kRgfxContextOldSpanUnits && units * kContextVaUnit / 2 < max_buffer_length)
+  while (units < kRgfxContextOldSpanUnits && units * kContextRange.unit / 2 < max_buffer_length)
     units *= 2;
   return units;
 }
@@ -738,6 +761,9 @@ class Host {
     // A context's units hold twice the device's largest buffer.
     context_units_ = context_units_for(
         info.version == RGFX_DEVICE_INFO_VERSION ? info.sizes[RGFX_DEVICE_INFO_MAX_BUFFER_LENGTH] : 0);
+    say("contexts' GPU addresses from %#llx in units of %llu MiB, %u units a context",
+        static_cast<unsigned long long>(kContextRange.base),
+        static_cast<unsigned long long>(kContextRange.unit >> 20), context_units_);
     say("wire %u, region %llu MiB, features 0x%llx ext 0x%x, taken 0x%llx, device info "
         "version %u",
         RGFX_VERSION, (unsigned long long)(size_ >> 20), (unsigned long long)features_,
@@ -860,7 +886,7 @@ class Host {
         case gpulink::kPresent:
           rp.scalars_out = 1;
           rp.result = present(static_cast<uint32_t>(rq.in[0]), &rp.out[0], rq.scalars_in > 1 ? rq.in[1] : 0,
-                              rq.scalars_in > 2 ? rq.in[2] : 0);
+                              rq.scalars_in > 2 ? rq.in[2] : 0, rq.scalars_in > 3 ? rq.in[3] : 0);
           break;
         case gpulink::kSwap:
           rp.scalars_out = 3;
@@ -1817,7 +1843,7 @@ class Host {
         case gpulink::kPresent:
           rp.scalars_out = 1;
           rp.result = present(static_cast<uint32_t>(rq.in[0]), &rp.out[0], rq.scalars_in > 1 ? rq.in[1] : 0,
-                              rq.scalars_in > 2 ? rq.in[2] : 0);
+                              rq.scalars_in > 2 ? rq.in[2] : 0, rq.scalars_in > 3 ? rq.in[3] : 0);
           break;
         case gpulink::kSwap:
           rp.scalars_out = 3;
@@ -2247,7 +2273,7 @@ class Host {
           VERBOSE("client %llu: context %u at unit %u (%u units)", (unsigned long long)c.id, c.context,
                   first, want);
         }
-        const uint64_t span = static_cast<uint64_t>(c.units) * kContextVaUnit;
+        const uint64_t span = static_cast<uint64_t>(c.units) * kContextRange.unit;
         if (!span_asked && span < RGFX_CONTEXT_VA_SPAN) return kIOReturnBadArgument;
         out[0] = c.context;
         out[1] = static_cast<uint64_t>(c.context) << RGFX_CONTEXT_OBJ_ID_SHIFT;
@@ -3838,9 +3864,14 @@ class Host {
   // `since_ns`, where nonzero, is when the compositor gave the swap (CLOCK_MONOTONIC) and
   // `period_ns` the panel's refresh period: a present the window drew reports how long its frame
   // took from there to the window's picture to the frame hint (frame_hint.hpp).
-  int32_t present(uint32_t surface, uint64_t* copied, uint64_t since_ns, uint64_t period_ns) {
+  int32_t present(uint32_t surface, uint64_t* copied, uint64_t since_ns, uint64_t period_ns, uint64_t panel) {
     *copied = 0;
     if (!display_out_) return kIOReturnUnsupported;
+#ifdef __APPLE__
+    // The panel the surface is for, where it is another than the display's so far.
+    if (surface && panel)
+      display_out_->resize(static_cast<uint32_t>(panel >> 32), static_cast<uint32_t>(panel));
+#endif
     if (surface == 0 || !display_out_->showing()) {
 #ifdef __APPLE__
       if (surface == 0) display_out_->set_live(false);
@@ -3910,7 +3941,7 @@ class Host {
     uint64_t copied = 0;
     bool on_host = false;
     if (req.surface != 0) {
-      on_host = present(req.surface, &copied, req.since_ns, req.period_ns) == kIOReturnSuccess;
+      on_host = present(req.surface, &copied, req.since_ns, req.period_ns, req.panel) == kIOReturnSuccess;
     }
     *on_host_out = on_host ? 1 : 0;
     *copied_out = (on_host && copied) ? 1 : 0;

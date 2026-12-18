@@ -24,6 +24,10 @@
 #include <memory>
 #include <string>
 
+// Whether this Mac's Metal makes a heap pinned at the GPU address: 1 it does, 0 it refuses,
+// -1 it could not be asked (no device, or no such descriptor method).
+int metal_pins_gpu_address(uint64_t address);
+
 class DisplayOut {
  public:
   explicit DisplayOut(void (*say)(const char* fmt, ...));
@@ -37,6 +41,9 @@ class DisplayOut {
   void note_presented();
   // Whether the layer has the guest's picture (presents drawn), else the app shows its own.
   void set_live(bool live);
+  // The panel shown is another size (an iPhone Duo's other screen): the layer takes it, and the
+  // app is told the context again with it.
+  void resize(uint32_t width, uint32_t height);
 
  private:
   struct Impl;

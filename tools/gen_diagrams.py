@@ -391,4 +391,128 @@ open(f'{OUT}/tweaks.svg', 'w').write(svg(1200, 420, 'Loading tweaks, and safe mo
     'on, ikernel adds ElleKit to DYLD_INSERT_LIBRARIES. If SpringBoard crashes twice with tweaks, ikernel starts it '
     'without them until iOS restarts and the Mac app names the suspected tweak.', ''.join(b)))
 
+# 9. An AI agent operates iOS (0.7, 0.8) ---------------------------------------------------
+b = [t(48, 66, 'An AI agent operates iOS', 30, weight=700),
+     t(48, 96, 'From your request to a tap on the device, and where you stay in charge (0.7 and 0.8).', 16, C['dim'])]
+b.append(box(32, 124, 1136, 82, C['violet'], r=18, alpha='10'))
+c, right = chain(52, 147, [('Your agent (Claude Code, …)', 'violet'), ('carryseed command or MCP', 'orange'),
+                           ('Carryseed.app', 'pink'), ('the device’s window', 'blue'), ('iOS', 'green')], 15, 38, 34)
+b.append(c)
+check_fit('agent-control', right)
+rows = [('It looks', 'teal', [('screen: a picture', 'teal'), ('the text on it, and where', 'teal'), ('which app is in front', 'teal'),
+                              ('a frame number', 'teal')], 'text is read on the Mac'),
+        ('It acts', 'orange', [('tap', 'orange'), ('swipe', 'orange'), ('drag', 'orange'), ('type', 'orange'), ('key', 'orange'),
+                               ('open', 'orange'), ('rotate', 'orange'), ('hinge', 'orange'), ('wait', 'orange'),
+                               ('start · stop · install', 'orange')], '')]
+for i, (name, col, items, note) in enumerate(rows):
+    y = 222 + i * 74
+    b.append(box(32, y, 1136, 60, C[col], r=16, alpha='10'))
+    b.append(t(52, y + 37, name, 16, weight=700))
+    x = 160
+    for label, pc in items:
+        p_, w = pill(x, y + 13, label, C[pc], 13, 34)
+        b.append(p_); x += w + 8
+    check_fit('agent-control', x)
+    if note:
+        b.append(t(1150, y + 36, note, 12, C['dim'], anchor='end'))
+cards = [('You see it', 'blue', ['a ring where it taps, a bar', 'that names each action']),
+         ('You can stop it', 'pink', ['Stop on the bar, or', 'Command-period']),
+         ('You are asked', 'yellow', ['before it pays, sends,', 'posts, deletes or resets']),
+         ('Apps kept from it', 'violet', ['Passwords and Wallet', 'to begin with']),
+         ('Your touch first', 'green', ['its action waits while', 'you click or type'])]
+for i, (title, col, lines) in enumerate(cards):
+    x = 32 + i * 229
+    b.append(box(x, 380, 220, 100, C[col], r=16, alpha='16'))
+    b.append(t(x + 18, 412, title, 16, weight=700))
+    for j, line in enumerate(lines):
+        b.append(t(x + 18, 438 + j * 20, line, 13, '#dbe7e3'))
+open(f'{OUT}/agent-control.svg', 'w').write(svg(1200, 510, 'An AI agent operates iOS',
+    'An agent such as Claude Code uses the carryseed command or its MCP server to reach Carryseed.app, which acts in '
+    'the device’s window on iOS. It looks: a picture of the screen, the text on it and where, the app in front, a '
+    'frame number. It acts: tap, swipe, drag, type, key, open, rotate, hinge, wait, start, stop, install. You see each '
+    'action, can stop it, are asked before it pays, sends, posts, deletes or resets, can keep apps from it, and your '
+    'own touch comes first.', ''.join(b)))
+
+# 10. The iPhone Duo's hinge (0.8.5 to 0.8.11) ----------------------------------------------
+def leaf(x, y, w, h, lit, r=10):
+    fill = 'url(#ios)' if lit else '#0b1220'
+    stroke = 'url(#iosS)' if lit else '#475569'
+    return f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="{r}" fill="{fill}" stroke="{stroke}" stroke-width="2"/>'
+
+b = [t(48, 66, 'The iPhone Duo’s hinge', 30, weight=700),
+     t(48, 96, 'The window opens as far as the hinge; iOS itself chooses which screen it draws on.', 16, C['dim'])]
+states = [('Shut', 'under 30°', 'orange', ['iOS is on the outer screen,', '1398 × 2034.']),
+          ('Part open', '30° to 149°', 'yellow', ['iOS stays on the screen it is', 'using. The other half shows', 'beside it, turned on the hinge.']),
+          ('Flat', '150° and up', 'green', ['iOS is on the inner screen,', '2853 × 2007, with its wide', 'layouts.'])]
+for i, (name, angle, col, lines) in enumerate(states):
+    x = 32 + i * 384
+    b.append(box(x, 124, 368, 196, C[col], r=18, alpha='10'))
+    b.append(t(x + 22, 158, name, 20, weight=800))
+    b.append(t(x + 346, 158, angle, 14, C[col], 600, 'end', True))
+    cx = x + 92
+    if i == 0:
+        b.append(leaf(cx - 36, 184, 72, 110, True))
+    elif i == 1:
+        b.append(leaf(cx - 58, 184, 72, 110, True))
+        b.append(f'<path d="M{cx+16} 186 L{cx+56} 200 L{cx+56} 278 L{cx+16} 292 Z" fill="#0b1220" stroke="#475569" '
+                 f'stroke-width="2" stroke-linejoin="round"/>')
+    else:
+        b.append(leaf(cx - 76, 184, 152, 110, True))
+        b.append(f'<line x1="{cx}" y1="188" x2="{cx}" y2="290" stroke="#f3f7f5" stroke-opacity=".35" stroke-width="1.5" stroke-dasharray="4 5"/>')
+    for j, line in enumerate(lines):
+        b.append(t(x + 186, 212 + j * 22, line, 13, '#dbe7e3'))
+notes = [('Opened slowly from shut', 'orange', 'the outer screen stays to about 150°'),
+         ('Shut from flat', 'green', 'the inner screen stays down to about 30°'),
+         ('0.8.11', 'pink', 'the screen not in use blinks on and off; the window no longer follows it')]
+for i, (title, col, sub) in enumerate(notes):
+    y = 340 + i * 44
+    p_, w = pill(48, y, title, C[col], 13, 32)
+    b.append(p_)
+    b.append(t(48 + w + 14, y + 21, sub, 14, '#dbe7e3'))
+open(f'{OUT}/duo-hinge.svg', 'w').write(svg(1200, 484, 'The iPhone Duo’s hinge',
+    'Under 30 degrees the phone is shut and iOS is on the outer screen. From 150 degrees it is flat and iOS is on the '
+    'inner screen. Between, iOS stays on the screen it is using and the window shows the other half turned on the '
+    'hinge: opened slowly from shut the outer screen stays to about 150 degrees, shut from flat the inner one stays '
+    'down to about 30. Since 0.8.11 the window does not follow the unused screen as iOS switches it on and off.',
+    ''.join(b)))
+
+# 11. Where a device's disk is (0.8.12, 0.8.13) ---------------------------------------------
+b = [t(48, 66, 'Where a device’s disk is', 30, weight=700),
+     t(48, 96, 'Its settings stay on this Mac; its disk can be in a folder you choose (0.8.12 and 0.8.13).', 16, C['dim'])]
+b.append(box(32, 124, 520, 216, C['blue'], r=18, alpha='10'))
+b.append(t(54, 158, 'This Mac', 20, weight=800))
+b.append(t(54, 184, '~/Library/Application Support/Carryseed/Devices/<id>/', 12, C['blue'], 600, mono=True))
+for j, (name, what) in enumerate([('device.plist', 'name, memory, CPUs, packages: always here'),
+                                  ('data.img', 'the disk, unless you chose another place'),
+                                  ('gpu/', 'the GPU’s caches, beside the disk')]):
+    p_, w = pill(54, 204 + j * 42, name, C['blue'], 13, 32, mono=True, cw=128)
+    b.append(p_)
+    b.append(t(196, 225 + j * 42, what, 14, '#dbe7e3'))
+b.append(box(648, 124, 520, 216, C['green'], r=18, alpha='10'))
+b.append(t(670, 158, 'A folder you choose', 20, weight=800))
+b.append(t(670, 184, '<folder>/Carryseed/<id>/', 12, C['green'], 600, mono=True))
+for j, (name, what) in enumerate([('data.img', 'iOS and all the device’s apps and files'),
+                                  ('gpu/', 'the GPU’s caches'),
+                                  ('APFS', 'an external disk, for example')]):
+    p_, w = pill(670, 204 + j * 42, name, C['green'], 13, 32, mono=True, cw=128)
+    b.append(p_)
+    b.append(t(812, 225 + j * 42, what, 14, '#dbe7e3'))
+b.append(arrow(560, 214, 640, 214, C['yellow'], 3))
+b.append(arrow(640, 258, 560, 258, C['yellow'], 3))
+b.append(t(600, 198, 'Move…', 14, C['yellow'], 700, 'middle'))
+facts = [('New Device > Location', 'violet', 'choose the place when you make a device'),
+         ('Move…', 'yellow', 'a rename on one volume; to another, a copy with a bar and Cancel'),
+         ('Storage not connected', 'orange', 'the disk is away: the device stays listed and waits')]
+for i, (title, col, sub) in enumerate(facts):
+    y = 360 + i * 44
+    p_, w = pill(48, y, title, C[col], 13, 32)
+    b.append(p_)
+    b.append(t(48 + w + 14, y + 21, sub, 14, '#dbe7e3'))
+open(f'{OUT}/device-storage.svg', 'w').write(svg(1200, 500, 'Where a device’s disk is',
+    'A device’s settings (device.plist) are always in Carryseed’s folder on this Mac. Its disk, data.img, and the '
+    'GPU’s caches are there too unless you choose a folder, on an APFS volume such as an external disk, where they '
+    'go in Carryseed/<id>. New Device has a Location, Move takes a device to another place (a rename on one volume, '
+    'a copy with a progress bar and Cancel to another), and while that disk is away the device says Storage not '
+    'connected.', ''.join(b)))
+
 print('ok')

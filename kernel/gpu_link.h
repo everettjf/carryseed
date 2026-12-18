@@ -94,7 +94,9 @@ enum Op : uint32_t {
   // drawn into again at once, while this picture is still on the screen. in[1], where nonzero,
   // is when the compositor gave the swap (its SwapEnd, CLOCK_MONOTONIC nanoseconds) and in[2]
   // the panel's refresh period in nanoseconds: the host times its part of the frame, the swap
-  // to the window's picture of it, against the refresh (gpu/host/frame_hint.hpp).
+  // to the window's picture of it, against the refresh (gpu/host/frame_hint.hpp). in[3], where
+  // nonzero, is the size of the panel the surface is for (width << 32 | height): a device with
+  // two panels (an iPhone Duo) shows one or the other, and the host's display takes its size.
   kPresent = 11,
 
   // Surfaces in place: the GPU works on an IOSurface's own pages (reims-vgpu's surface blocks,
@@ -146,7 +148,7 @@ struct SwapEvent {
 struct SwapReq {
   uint32_t surface, wait_ms;
   uint16_t n_waits, n_prev_signals, n_curr_signals, reserved;
-  uint64_t since_ns, period_ns;
+  uint64_t since_ns, period_ns, panel;
 };
 
 // A surface a VtSend lends: in place in the surface RAM, `length` bytes from `at`.

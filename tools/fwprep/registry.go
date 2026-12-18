@@ -517,10 +517,20 @@ func buildRegistry(dt *dtNode, camera bool) *regNode {
 	// and volume buttons, keys of the consumer page.
 	touch := hidService(id, "touchscreen", "Touchscreen", 0x0D, 0x04, vDict{{"DisplayIntegrated", vBool(true)}})
 	services = append(services, touch)
+	// An iPhone Duo's second panel has its own touch sensor (the device tree's multi-touch2),
+	// which backboardd ties to that panel's display by the display's identity (displayUUID,
+	// its framebuffer's IOMFBUUID): its touches land on the inner panel's scenes.
+	if cstr(m) == duoDevice {
+		services = append(services, hidService(id, "touchscreen2", "Touchscreen", 0x0D, 0x04, vDict{
+			{"DisplayIntegrated", vBool(true)}, {"displayUUID", vStr(displayUUID(dt, 1))}}))
+	}
 	services = append(services, hidService(id, "buttons", "Buttons", 0x0C, 0x01, nil))
 	// The motion sensors: the phone's (a watch's are not fed by anything yet).
 	if !watch {
 		services = append(services, motionServices(id)...)
+		if cstr(m) == duoDevice {
+			services = append(services, hingeServices(id)...)
+		}
 		if !pad {
 			services = append(services, ringerService(id))
 		}
@@ -567,6 +577,25 @@ func buildRegistry(dt *dtNode, camera bool) *regNode {
 	// job and the telephony stack answers as on a Wi-Fi-only device, instead of waiting
 	// for a baseband that never boots.
 	drop(tree, "baseband")
+	// No DisplayPort pipe on an iPhone Duo (dispext0): nothing is plugged in, and no
+	// framebuffer is there for it. IOMobileFramebuffer.framework counts arm-io's display
+	// pipes and waits, in each process that asks for the main display, until as many
+	// framebuffers are published or a timeout passes.
+	if cstr(m) == duoDevice {
+		drop(tree, "dispext0")
+	}
+	// An iPhone Duo's second panel (dispsec), which the kernel tells apart by name. The
+	// framework names a built-in display by its service's "primary": none or 0, "primary";
+	// N, "primary-N". A display not the main one needs an identity of its own: FrontBoard
+	// stops SpringBoard on one without, and Core Animation takes it from the framebuffer's
+	// IOMFBUUID (displayUUID).
+	if sec := find(tree, "dispsec"); sec != nil && cstr(m) == duoDevice {
+		sec.children = append(sec.children, &regNode{name: "dispsec", class: "IOMobileFramebufferShim",
+			chain: append([]string{"IOMobileFramebufferShim", "IOMobileFramebuffer"}, base...), planes: 1, id: id.take(),
+			props: vDict{{"IOClass", vStr("IOMobileFramebufferShim")}, {"IOProviderClass", vStr("AppleARMIODevice")},
+				{"IOUserClientClass", vStr("IOMobileFramebufferUserClient")}, {"IOMFBDisplayExternal", vBool(false)},
+				{"primary", vU32(1)}, {"IOMFBUUID", vStr(displayUUID(dt, 1))}}})
+	}
 	// Display: the framebuffer service sits on the DeviceTree's display pipe (disp0), where
 	// IOMobileFramebuffer.framework looks for device_type and the panel properties.
 	if disp0 := find(tree, "disp0"); disp0 != nil {
@@ -679,6 +708,32 @@ func batteryService(id *ids) *regNode {
 			{"Serial", vStr("IDROIDBATTERY001")}}, id)
 }
 
+// displayUUID is the identity of built-in display i past the main one (its framebuffer's
+// IOMFBUUID): the device tree's displayN framebuffer-identifier, as on the device, where the
+// system finds the panel's own properties by it (MobileGestalt's display list). Our own UUID
+// where the tree has none. (From tiann/iDroid#2456, by tiiime.)
+func displayUUID(dt *dtNode, i int) string {
+	if n := dtNamed(dt, fmt.Sprintf("display%d", i)); n != nil {
+		if v, ok := n.prop("framebuffer-identifier"); ok && cstr(v) != "" {
+			return cstr(v)
+		}
+	}
+	return fmt.Sprintf("69447269-6F69-4400-8000-%012X", i)
+}
+
+// dtNamed is the first node of the device tree with the name, depth first.
+func dtNamed(n *dtNode, name string) *dtNode {
+	if v, ok := n.prop("name"); ok && cstr(v) == name {
+		return n
+	}
+	for _, c := range n.children {
+		if r := dtNamed(c, name); r != nil {
+			return r
+		}
+	}
+	return nil
+}
+
 func bindMainTouch(touch, display, sensor, als *regNode) {
 	if sensor == nil {
 		return
@@ -742,6 +797,19 @@ func motionServices(id *ids) []*regNode {
 		hidService(id, "northmotion", "North Device Motion", 0xFF0C, 0x04, nil),
 		hidService(id, "compassheading", "Compass Heading", 0xFF0C, 0x08, nil),
 		hidService(id, "orientation", "Device Orientation", 0x20, 0x8A, nil)}
+}
+
+// An iPhone Duo's hinge (ported from tiann/iDroid#2456, by tiiime): the angle service, the
+// sensor page's hinge angle (0xE4), whose hinge angle events CoreMotion's angle notifier (in
+// SpringBoard) copies and is sent, opened by IOHIDLib's plug-in as device motion's is; and
+// what the coprocessor works out of it and gravity, the device state (the motion page's
+// 0x1D), from which SpringBoard's pose, and with it the panel in use, comes. The kernel has
+// the hinge shut until the host says otherwise.
+func hingeServices(id *ids) []*regNode {
+	return []*regNode{
+		hidService(id, "angle", "Angle", 0x20, 0xE4, vDict{
+			{"IOCFPlugInTypes", vDict{{"0B842ADD-C395-4352-95F6-6585EB515623", vStr("IOHIDFamily.kext/PlugIns/IOHIDLib.plugin")}}}}),
+		hidService(id, "devicestate", "Device State", 0xFF0C, 0x1D, nil)}
 }
 
 // The ring/silent switch: a telephony device whose Ringer key (0x2E) is down at ring. At start
@@ -855,7 +923,7 @@ const registryVersion = "7\n"
 
 // The same for the x1 generation's trees (the iPhone Duo's, which was the first: its roots
 // carry this stamp, and the phones of its year).
-const x1RegistryVersion = "duo-1\n"
+const x1RegistryVersion = "duo-3\n"
 
 // The same for what buildRegistry makes of a watch's tree alone, so that a change there makes
 // the watches' registries again and leaves the phones' (which keep no tree to make one from
@@ -1004,6 +1072,21 @@ func writeFileAtomicMode(path string, data []byte, mode os.FileMode) error {
 	return os.Rename(tmp.Name(), path)
 }
 
+// What MobileGestalt keeps of its answers on the Data volume. They are worked out once, from
+// the registry among other things, and read by every program from then on.
+const gestaltCache = "private/var/containers/Shared/SystemGroup/systemgroup.com.apple.mobilegestaltcache/Library/Caches/com.apple.MobileGestalt.plist"
+
+// dropGestaltCache removes those answers from a root whose registry was made again, so that
+// iOS works them out at its next boot against the device as it is now. (An iPhone Duo's
+// carried "a virtual machine" from before its hinge had sensors, and CoreMotion opens no
+// physical sensor on one.)
+func dropGestaltCache(root string) error {
+	if err := os.Remove(filepath.Join(root, gestaltCache)); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
+
 func registryCmd(args []string) error {
 	fl := flag.NewFlagSet("registry", flag.ExitOnError)
 	root := fl.String("root", "", "the root whose registry to make again if an older fwprep made it")
@@ -1016,6 +1099,9 @@ func registryCmd(args []string) error {
 		made, err := refreshRegistry(*root, fl.Arg(0))
 		if made {
 			fmt.Println("registry: made again")
+			if err == nil {
+				err = dropGestaltCache(*root)
+			}
 		}
 		return err
 	}

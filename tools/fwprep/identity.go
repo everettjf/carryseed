@@ -38,6 +38,17 @@ func panelFor(model string) ([3]int, bool) {
 	return p, ok
 }
 
+// The second built-in panel of a device that has one, at the first one's density: an iPhone
+// Duo's inner panel (display1), the framebuffer on the device tree's dispsec. (Apple's
+// published size.)
+var panels2 = map[string][2]int{duoDevice: {2007, 2853}}
+
+// What the kernel is booted with (kern.bootargs) where the system needs some: an iPhone Duo's
+// SpringBoard takes its hinge's pose, and moves to the inner panel as the phone opens, only
+// with display-support=3 (SpringBoardFoundation's SBFBootArgs displaySupportEquals3); without
+// it, it takes the phone for one without a hinge. (From tiann/iDroid#2456, by tiiime.)
+var bootArgs = map[string]string{duoDevice: "display-support=3"}
+
 // writeIdentity writes or removes the identity beside the registry in dir, which is
 // System/Library/Caches/idroid of a root (or of a directory with nothing else in it).
 func writeIdentity(dir string, dt *dtNode) error {
@@ -74,6 +85,12 @@ func writeIdentity(dir string, dt *dtNode) error {
 	if p, ok := panelFor(model); ok {
 		lines = append(lines, fmt.Sprintf("panel_width=%d", p[0]), fmt.Sprintf("panel_height=%d", p[1]),
 			fmt.Sprintf("panel_ppi=%d", p[2]))
+	}
+	if p, ok := panels2[model]; ok {
+		lines = append(lines, fmt.Sprintf("panel2_width=%d", p[0]), fmt.Sprintf("panel2_height=%d", p[1]))
+	}
+	if v, ok := bootArgs[model]; ok {
+		lines = append(lines, "boot_args="+v)
 	}
 	return writeFileAtomic(path, []byte(strings.Join(lines, "\n")+"\n"))
 }

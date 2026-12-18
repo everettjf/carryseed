@@ -8,7 +8,9 @@ from source for development is in [building.md](building.md).
 
 ## What you need
 
-- An Apple silicon Mac with macOS 27 or newer.
+- An Apple silicon Mac with macOS 27 or newer. The iPhone 18 Pro and iPhone Duo
+  need an M5 or later (see [Which models your Mac can run](#several-devices)); the other
+  models run on any Apple silicon Mac.
 - About 40 GB of free disk space and an internet connection for first setup.
 
 ## Set up
@@ -23,9 +25,28 @@ iOS and boots the iPhone. An interrupted download can resume. The first boot
 migrates the system apps and takes several minutes. The window switches to
 the phone screen automatically. Later starts reuse the prepared system.
 
+## Update Carryseed
+
+Carryseed tells you when a newer version is out (it looks once a day as it opens;
+**Carryseed > Check for Updates…** looks now), but it does not install it yet. Quit
+Carryseed, then:
+
+- With Homebrew: `brew update`, then `brew upgrade --cask everettjf/tap/carryseed`.
+- Otherwise: download the newest `Carryseed-…-macos.zip` from the
+  [releases page](https://github.com/everettjf/carryseed/releases/latest) and replace
+  **Carryseed.app** in Applications.
+
+Your devices and their iOS data stay as they are (they are in
+`~/Library/Application Support/Carryseed`): nothing is downloaded or prepared again.
+**Carryseed > About Carryseed** shows the version.
+
 ## Several devices
 
-The Carryseed window (**Window > Devices**, Shift-Command-2) lists your devices
+With one device, Carryseed opens straight to its window, and starts it if it was
+running when you last quit. With several, it opens the ones that were open then and
+starts them.
+
+The Carryseed window (**File > Devices** or **Window > Devices**, Shift-Command-2) lists your devices
 on the left: each one's name and whether it is running, stopped or not set up
 yet. Select one to see it on the right, with **Start** (or **Show Window** and
 **Stop** while it runs), its memory and CPUs, and **Rename**, **Duplicate**,
@@ -38,23 +59,65 @@ models you can add; each says what its first start downloads:
 | Model | System | Notes |
 | --- | --- | --- |
 | iPhone 14 | iOS 27.2.1 | Any Apple silicon Mac. Camera, rotation, Sileo and tweaks. |
-| iPhone 18 Pro | iOS 27.2.1 | Needs a newer Mac (see below). 1206×2622. No camera, no Sileo. |
-| iPhone Duo | iOS 27.2.1 | Needs a newer Mac. Folded only (see below). |
-| iPad mini | iPadOS 27.2.1 | Any Apple silicon Mac. 6th generation, Wi-Fi. No camera. |
-| iPad Air | iPadOS 27.2.1 | Any Apple silicon Mac. 11-inch (M4), Wi-Fi, 1640×2360. No camera. |
+| iPhone 18 Pro | iOS 27.2.1 | Needs a Mac with an M5 or later (see below). 1206×2622. Camera. No Sileo. |
+| iPhone Duo | iOS 27.2.1 | Needs a Mac with an M5 or later. Folds and unfolds (see below). Camera on the outer screen. |
+| iPad mini | iPadOS 27.2.1 | Any Apple silicon Mac. 6th generation, Wi-Fi. |
+| iPad Air | iPadOS 27.2.1 | Any Apple silicon Mac. 11-inch (M4), Wi-Fi, 1640×2360. |
 | Apple Watch Series 9 | watchOS 27.2 | Any Apple silicon Mac. |
 
-**Which models your Mac can run.** The iPhone 18 Pro and
-iPhone Duo are built with processor instructions that older Apple silicon chips
-do not have, and Carryseed runs iOS's code directly on the Mac's processor. On
-a Mac without them these models are dimmed in New Device with "Needs a newer
-Mac", and a device of such a model copied from another Mac does not start.
-Carryseed asks the Mac itself, so there is no list of chips to keep up with.
-The other models run on every Apple silicon Mac.
+**Which models your Mac can run.** Carryseed runs iOS's code directly on the
+Mac's processor, so the Mac's chip must have the instructions that iOS is built
+with. The iPhone 18 Pro and iPhone Duo are built for a newer chip than the
+other models:
+
+| Mac's chip | iPhone 14, iPads, Apple Watch | iPhone 18 Pro, iPhone Duo | What the chip lacks |
+| --- | --- | --- | --- |
+| M1, M2, M3, M4 | Yes | **No** | CSSC, PAuth_LR, CPA |
+| M5 | Yes | Yes, since 0.8.14 | PAuth_LR, CPA (Carryseed replaces them) |
+| M6 | Yes | Yes | Nothing |
+
+- **CSSC** (Armv8.9: `abs`, `cnt`, `ctz`, `smax`, `smin`, `umax`, `umin` on
+  general registers) is the one that decides. This generation's system
+  libraries use it in some 680,000 places and there is no single older
+  instruction that does the same, so a chip without it (M1 to M4) cannot run
+  these two models.
+- **PAuth_LR** (Armv9.5: `pacibsppc`, `autibsppc`, `retabsppc`, which sign a
+  return address together with the place that signed it) and **CPA** (Armv9.5:
+  `addpt`, `subpt`, `maddpt`, `msubpt`, checked pointer arithmetic) are used
+  in some 26 million places. Only the M6 has them. Since 0.8.14 Carryseed puts
+  plain instructions (`nop`, `ret`, `add`, `sub`, `madd`, `msub`) in their
+  place, which do the same here because pointer signing is off; that is what
+  lets an M5 in. Before 0.8.14 these two models needed an M6.
+
+Carryseed asks the Mac itself and keeps no list of chips: on a Mac that
+cannot run a model, New Device dims it with "Needs a newer Mac", and a device
+of such a model copied from another Mac does not start. To ask yourself, run
+`sysctl hw.optional.arm.FEAT_CSSC` in Terminal: `1` means the iPhone 18 Pro
+and iPhone Duo will run. The project has checked the M6; the M5 has not been
+tried by the project itself yet, so if a device does not start there, please
+open an issue.
+
+**Location** in New Device says where the device's disk goes. It is Carryseed's
+own folder on this Mac unless you pick **Choose…** and a folder, on an external
+disk for example: the disk, which holds iOS and all the device's apps and files,
+then goes in a folder named `Carryseed` inside the one you chose. The volume has
+to be formatted as APFS. Carryseed offers the folder you chose last again the
+next time. While that disk is not connected the device stays in the list as
+"Storage not connected" and cannot start; connect it and it is as it was. macOS
+may ask once to let Carryseed use files on a removable volume or in Desktop or
+Documents.
+
+To take a device you already have to another place, stop it, select it and click
+**Move…**: choose where, as in New Device, and its disk goes there. On the same
+volume that is immediate; to another volume the disk is copied, with a bar that
+shows how far it is and a **Cancel**. The device stays as it was until the copy
+is whole, so a move that is cancelled, fails or is cut off loses nothing. Carryseed
+says so first when the other volume has too little room.
 
 To get a second iPhone without downloading iOS again, select your
 iPhone, stop it, then click **Duplicate**. Each device has its own apps, files
-and settings, and they run side by side.
+and settings, and they run side by side. A copy is made beside the device
+it is a copy of, on the same volume.
 
 With one device, Carryseed opens it directly. With several, it opens again the
 ones running when you quit, or else the device list. Closing a device's window
@@ -84,9 +147,18 @@ Button** to wake it.
 
 Choose **iPhone Duo** in New Device for Apple's foldable iPhone with iOS 27.2.1
 (24B91034, its own build). Its first start downloads about 12 GB from Apple and
-needs about 36 GB of disk. It is used folded: its outer screen (1398×2034) shows
-iOS and takes touches, as on an iPhone. The inner screen and folding are not
-there yet, and it has no camera.
+needs about 36 GB of disk. It starts folded, on its outer screen (1398×2034).
+Choose **Device > Unfold** (⌥⌘F), or click the fold button at the top of its
+window, to open it flat: iOS moves to the inner screen (2853×2007) with its
+wide layouts, and the window opens with it, about the crease. **Fold** shuts it
+again. To hold it part of the way, click **Hinge** beside the fold button and
+drag the slider from shut to flat (it holds at shut, half open and flat), or
+choose **Device > Hinge**: the window shows the phone as far open as its hinge
+is, and clicks land where the picture shows them. Part open, iOS chooses the
+screen: shut from flat it stays on the inner one down to about 30 degrees, and
+opened slowly from shut it stays on the outer one, with the phone's other half
+showing beside it, to about 150. The device remembers how you left it. Its camera works folded, on the outer screen;
+unfolded, Camera shows a black preview for now.
 
 ### iPad
 
@@ -94,9 +166,8 @@ Choose **iPad mini** (6th generation) or **iPad Air** (11-inch, M4) in New
 Device for an iPad with iPadOS 27.2.1. The first start downloads about 10 GB
 (mini) or 11 GB (Air) from Apple and needs about 35 to 40 GB of disk. The
 window (1488×2266 or 1640×2360) turns with **Device > Rotate Left** and
-**Rotate Right**, and iPadOS lays out apps for landscape. The iPads have no
-camera for now: the Camera app opens with a black preview. Sileo and its
-packages are for the iPhone 14.
+**Rotate Right**, and iPadOS lays out apps for landscape. Their camera works
+(see Camera below). Sileo and its packages are for the iPhone 14.
 
 ## Use it
 
@@ -144,8 +215,8 @@ apps that use the heading follow the slider as you move it.
 ## Camera
 
 Choose **Settings > Device > Camera** in Carryseed. Both iOS lenses share one
-1280 × 720 source for preview and photos. Videos cannot be recorded yet (they are
-saved empty).
+1280 × 720 source for preview, photos and recordings. The iPhone 14, iPhone 18 Pro,
+iPhone Duo (folded) and the iPads have a camera.
 
 - **This Mac's Camera** uses the default camera while iOS has a stream open.
   Allow access when macOS asks. You can change this later in System Settings >
@@ -189,7 +260,8 @@ agent the `carryseed` command (or connect it to `carryseed mcp`), and ask: see
 
 Quit Carryseed to shut down Linux. Open it again to resume using your iOS data.
 Settings > General shows the CPU and memory allocation and the space used by
-`~/Library/Application Support/Carryseed/Devices/<UUID>/data.img`. This sparse disk grows as
+`~/Library/Application Support/Carryseed/Devices/<UUID>/data.img` (or, for a device given
+another Location, `Carryseed/<UUID>/data.img` in the folder chosen). This sparse disk grows as
 needed up to 64 GiB. Resource changes apply at the next start.
 
 **Reset iOS… permanently deletes all apps, files and settings on the built-in
