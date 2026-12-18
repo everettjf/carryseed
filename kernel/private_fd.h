@@ -18,7 +18,6 @@ namespace idroid::private_fd {
 
 struct Hooks {
   int (*acquire_path)(const char* path, int flags, bool* need_sync);
-  int (*acquire_dup)(int fd, bool* need_sync);
   void (*release)(int fd, bool need_sync);
   int (*publish_persistent)(const char* path, int flags, std::atomic<int>& target);
 };
@@ -39,14 +38,6 @@ inline int acquire_path(const char* path, int flags, bool* need_sync) {
   int hi = fcntl(raw, F_DUPFD_CLOEXEC, fileport::kPrivate);
   close(raw);
   return hi;
-}
-
-inline int acquire_dup(int fd, bool* need_sync) {
-  *need_sync = false;
-  if (const Hooks* h = g_hooks.load(std::memory_order_acquire)) {
-    return h->acquire_dup(fd, need_sync);
-  }
-  return fcntl(fd, F_DUPFD_CLOEXEC, fileport::kPrivate);
 }
 
 inline void release(int fd, bool need_sync) {

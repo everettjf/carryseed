@@ -389,7 +389,7 @@ int task_of_pid(int32_t pid) {
 }
 
 void exec_image(const char* path_in, const char* const* argv_in, const char* const* envp_in) {
-  g_fast_cred_assumed = assumed_identity() ? 1 : 0;
+  sync_fast_cred_on_exec();
   // Copy everything that may live in the old image first.
   char path_buf[1024];
   snprintf(path_buf, sizeof path_buf, "%s", path_in);
@@ -1462,6 +1462,8 @@ static bool assumed() { return t_assumed_by && t_assumed_by == self().pid; }
 Cred& cred() { return assumed() ? t_cred : self().cred; }
 
 bool assumed_identity() { return assumed(); }
+
+void sync_fast_cred_on_exec() { g_fast_cred_assumed = assumed() ? 1 : 0; }
 
 int assume_identity(uint32_t uid, uint32_t gid) {
   if (self().cred.euid != 0) return d::EPERM_;

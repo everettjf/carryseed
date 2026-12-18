@@ -373,35 +373,29 @@ void apply_guest_mode(struct ::stat& st, const char* host_path, int fd, bool fol
       cur.ctim_sec = st.st_ctim.tv_sec;
       cur.ctim_nsec = st.st_ctim.tv_nsec;
       cur.bitflags = is_link;
-      // Pin the inode via a private high descriptor (>= fileport::kPrivate) and verify
+      // Pin the inode via an O_PATH private descriptor (>= fileport::kPrivate) and verify
       // (st_dev, st_ino, st_ctim) against `st` so neither a concurrent rename nor a concurrent
-      // dup2 can cache another inode's xattrs under `st`, and temporary pins never collide with
-      // guest low descriptors.
+      // dup2 can cache another inode's xattrs under `st`. Always use O_PATH (including via
+      // /proc/self/fd/N for fd >= 0) because closing an O_PATH fd never releases POSIX F_SETLK locks.
       int pin = -1;
       bool pin_sync = false;
+      char pin_src[64];
       char pin_path[64];
       const char* probe_path = host_path;
       int probe_fd = fd;
       bool probe_follow = follow;
       bool cacheable = false;
+      const char* pin_target = nullptr;
+      int pin_flags = O_PATH | O_CLOEXEC;
       if (fd >= 0) {
-        pin = private_fd::acquire_dup(fd, &pin_sync);
-        if (pin >= 0) {
-          struct ::stat pst{};
-          if (fstat(pin, &pst) == 0 && pst.st_dev == st.st_dev && pst.st_ino == st.st_ino &&
-              pst.st_ctim.tv_sec == st.st_ctim.tv_sec &&
-              pst.st_ctim.tv_nsec == st.st_ctim.tv_nsec) {
-            probe_fd = pin;
-            cacheable = true;
-          } else {
-            private_fd::release(pin, pin_sync);
-            pin = -1;
-            pin_sync = false;
-          }
-        }
+        snprintf(pin_src, sizeof pin_src, "/proc/self/fd/%d", fd);
+        pin_target = pin_src;
       } else if (host_path) {
-        pin = private_fd::acquire_path(host_path, O_PATH | O_CLOEXEC | (follow ? 0 : O_NOFOLLOW),
-                                       &pin_sync);
+        pin_target = host_path;
+        if (!follow) pin_flags |= O_NOFOLLOW;
+      }
+      if (pin_target) {
+        pin = private_fd::acquire_path(pin_target, pin_flags, &pin_sync);
         if (pin >= 0) {
           struct ::stat pst{};
           if (fstat(pin, &pst) == 0 && pst.st_dev == st.st_dev && pst.st_ino == st.st_ino &&
