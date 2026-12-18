@@ -126,6 +126,24 @@ uint64_t generic_code(uint64_t pointer, uint64_t modifier) {
 // plain form and go on being done in software.
 plain_forms::CodeRanges g_ranges;
 Lock g_ranges_lock;
+// Monotonic outer bounds + count of tracked code ranges so forget() skips g_ranges_lock
+// for heap/stack/anonymous mmap/munmap/mprotect calls outside any noted image.
+std::atomic<int> g_range_count{0};
+std::atomic<uint64_t> g_range_lo{UINT64_MAX};
+std::atomic<uint64_t> g_range_hi{0};
+
+void sync_range_bounds_locked() {
+  g_range_count.store(g_ranges.count, std::memory_order_release);
+  if (g_ranges.count == 0) return;
+  uint64_t lo = g_range_lo.load(std::memory_order_relaxed);
+  uint64_t hi = g_range_hi.load(std::memory_order_relaxed);
+  for (int i = 0; i < g_ranges.count; ++i) {
+    if (g_ranges.ranges[i].lo < lo) lo = g_ranges.ranges[i].lo;
+    if (g_ranges.ranges[i].hi > hi) hi = g_ranges.ranges[i].hi;
+  }
+  g_range_lo.store(lo, std::memory_order_release);
+  g_range_hi.store(hi, std::memory_order_release);
+}
 
 plain_forms::Lacks lacks() { return {g_address_pac, g_rcpc, g_pauth_lr, g_cpa}; }
 
@@ -392,18 +410,25 @@ void note_image(uint64_t header, uint64_t len) {
   Hold hold(g_ranges_lock);
   g_ranges.forget(header, header + len);
   plain_forms::each_code_section(header, len, [](uint64_t lo, uint64_t hi) { g_ranges.add(lo, hi); });
+  sync_range_bounds_locked();
 }
 
 void note_copy(uint64_t src, uint64_t dst, uint64_t len) {
   if (!lacks().any()) return;
   Hold hold(g_ranges_lock);
   g_ranges.copy(src, dst, len);
+  sync_range_bounds_locked();
 }
 
 void forget(uint64_t addr, uint64_t len) {
   if (!lacks().any()) return;
+  if (g_range_count.load(std::memory_order_acquire) == 0) return;
+  if (addr + len <= g_range_lo.load(std::memory_order_acquire) ||
+      addr >= g_range_hi.load(std::memory_order_acquire))
+    return;
   Hold hold(g_ranges_lock);
   g_ranges.forget(addr, addr + len);
+  g_range_count.store(g_ranges.count, std::memory_order_release);
 }
 
 void reset_after_fork() { new (&g_ranges_lock) Lock(); }  // (the lock may be another thread's, not here)
@@ -411,6 +436,9 @@ void reset_after_fork() { new (&g_ranges_lock) Lock(); }  // (the lock may be an
 void forget_all() {
   reset_after_fork();
   g_ranges.count = 0;
+  g_range_count.store(0, std::memory_order_release);
+  g_range_lo.store(UINT64_MAX, std::memory_order_release);
+  g_range_hi.store(0, std::memory_order_release);
 }
 
 bool emulate(ucontext_t* uc) {

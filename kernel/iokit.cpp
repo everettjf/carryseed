@@ -1366,10 +1366,10 @@ bool shows(int display) {
 // reads the surface no more. `since_ns` (with by_host): when the compositor gave the swap, which
 // the host times its part of the frame from (kernel/gpu_link.h's kPresent).
 void present(int display, uint32_t swap_id, uint32_t surface_id, bool by_host = false, bool* copied = nullptr,
-             uint64_t since_ns = 0) {
-  if (copied) *copied = false;
+             uint64_t since_ns = 0, bool host_already_done = false, bool host_already_on = false) {
+  if (copied && !host_already_done) *copied = false;
   if (surface_id) g_display_surface[display].store(surface_id);
-  if (!shows(display)) return;  // nothing of it reaches the screen
+  if (!host_already_done && !shows(display)) return;  // nothing of it reaches the screen
   if (surface_id != g_front.id) {
     iosurface::Props lay;
     void* base = nullptr;
@@ -1421,7 +1421,9 @@ void present(int display, uint32_t swap_id, uint32_t surface_id, bool by_host = 
   // With the panel's size where the device has two, so the host's display is the one shown's.
   const uint64_t panel = identity::get().panel2_width
                              ? uint64_t{panel_width(display)} << 32 | panel_height(display) : 0;
-  const bool on_host = by_host && gpu::present_surface(surface_id, copied, since_ns, period_ns, panel);
+  const bool on_host =
+      host_already_done ? host_already_on
+                        : (by_host && gpu::present_surface(surface_id, copied, since_ns, period_ns, panel));
   g_front_on_host.store(on_host);
   if (!on_host) hostlink::changed();
 }
@@ -1526,26 +1528,54 @@ void* show_swaps(void*) {
       continue;
     }
     const uint64_t taken_ms = frames_now_ms();
-    for (const SwapEvent& e : swap.waits)
-      if (!gpu::event_wait(e.name, e.value, kSwapWaitMs))
-        ILOG(kMissing, "framebuffer: swap %u is shown before its event %llu reached %llu", swap.id,
-             (unsigned long long)e.name, (unsigned long long)e.value);
-    bool copied = false;
-    if (swap.surface) present(swap.display, swap.id, swap.surface, true, &copied, swap.queued_ns);
-    if (swap.held) iosurface::unhold(swap.surface);
-    if (log_on(Log::kFrames)) frames_note(taken_ms, swap.queued_ns / 1000000);
-    // The surfaces of the swap before are off the glass.
-    for (const SwapEvent& e : shown) gpu::event_signal(e.name, e.value);
-    shown = std::move(swap.signals);
-    // And this swap's own, where the screen shows a copy of it the host's display made: a
-    // phone's panel scans the surface out until the next swap, this one does not. The
-    // compositor has two surfaces, and draws its next frame into the one the swap before
-    // showed; freed only as this swap is shown, that frame could not start on the GPU until
-    // this one's picture was whole, and the GPU stood idle between frames. Freed here, the
-    // next frame is on the GPU's queue behind this one's.
-    if (copied) {
+    const uint64_t period_ns = hostlink::g_refresh_hz > 0 ? 1000000000ull / hostlink::g_refresh_hz : 0;
+    const bool display_shown = swap.surface != 0 && shows(swap.display);
+    const uint64_t panel = display_shown && identity::get().panel2_width
+                               ? uint64_t{panel_width(swap.display)} << 32 | panel_height(swap.display)
+                               : 0;
+    static_assert(sizeof(SwapEvent) == sizeof(gpulink::SwapEvent) &&
+                  offsetof(SwapEvent, name) == offsetof(gpulink::SwapEvent, name) &&
+                  offsetof(SwapEvent, value) == offsetof(gpulink::SwapEvent, value));
+    bool on_host = false, copied = false;
+    uint64_t timeout_mask = 0;
+    const bool batched = gpu::swap_present(
+        display_shown ? swap.surface : 0, swap.queued_ns, period_ns, kSwapWaitMs,
+        reinterpret_cast<const gpulink::SwapEvent*>(swap.waits.data()), swap.waits.size(),
+        reinterpret_cast<const gpulink::SwapEvent*>(shown.data()), shown.size(),
+        reinterpret_cast<const gpulink::SwapEvent*>(swap.signals.data()), swap.signals.size(),
+        &on_host, &copied, &timeout_mask, panel);
+    if (batched) {
+      if (timeout_mask) {
+        for (size_t wi = 0; wi < swap.waits.size() && wi < 64; ++wi)
+          if (timeout_mask & (1ull << wi))
+            ILOG(kMissing, "framebuffer: swap %u is shown before its event %llu reached %llu", swap.id,
+                 (unsigned long long)swap.waits[wi].name, (unsigned long long)swap.waits[wi].value);
+      }
+      if (swap.surface) present(swap.display, swap.id, swap.surface, true, &copied, swap.queued_ns, display_shown, on_host);
+      if (swap.held) iosurface::unhold(swap.surface);
+      if (log_on(Log::kFrames)) frames_note(taken_ms, swap.queued_ns / 1000000);
+      shown = copied ? std::vector<SwapEvent>{} : std::move(swap.signals);
+    } else {
+      for (const SwapEvent& e : swap.waits)
+        if (!gpu::event_wait(e.name, e.value, kSwapWaitMs))
+          ILOG(kMissing, "framebuffer: swap %u is shown before its event %llu reached %llu", swap.id,
+               (unsigned long long)e.name, (unsigned long long)e.value);
+      if (swap.surface) present(swap.display, swap.id, swap.surface, true, &copied, swap.queued_ns);
+      if (swap.held) iosurface::unhold(swap.surface);
+      if (log_on(Log::kFrames)) frames_note(taken_ms, swap.queued_ns / 1000000);
+      // The surfaces of the swap before are off the glass.
       for (const SwapEvent& e : shown) gpu::event_signal(e.name, e.value);
-      shown.clear();
+      shown = std::move(swap.signals);
+      // And this swap's own, where the screen shows a copy of it the host's display made: a
+      // phone's panel scans the surface out until the next swap, this one does not. The
+      // compositor has two surfaces, and draws its next frame into the one the swap before
+      // showed; freed only as this swap is shown, that frame could not start on the GPU until
+      // this one's picture was whole, and the GPU stood idle between frames. Freed here, the
+      // next frame is on the GPU's queue behind this one's.
+      if (copied) {
+        for (const SwapEvent& e : shown) gpu::event_signal(e.name, e.value);
+        shown.clear();
+      }
     }
     settle = true;
   }

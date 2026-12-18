@@ -1,0 +1,302 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ryan Nair <ryan@swiftbyte.app>
+Date: Thu, 17 Dec 2026 12:43:21 -0500
+Subject: [PATCH] macos: lock-free VcpuList IRQ check, borrow Vcpus on VMEXIT,
+ elevate QoS
+
+Signed-off-by: Ryan Nair <ryan@swiftbyte.app>
+---
+ src/devices/src/legacy/vcpu.rs               | 80 +++++++++++---------
+ src/devices/src/virtio/block/worker.rs       | 18 ++++-
+ src/devices/src/virtio/net/worker.rs         | 11 ++-
+ src/devices/src/virtio/vsock/muxer_thread.rs | 11 ++-
+ src/hvf/src/lib.rs                           |  6 +-
+ src/vmm/src/macos/vstate.rs                  |  9 ++-
+ 6 files changed, 94 insertions(+), 41 deletions(-)
+
+diff --git a/src/devices/src/legacy/vcpu.rs b/src/devices/src/legacy/vcpu.rs
+index a6d5a3db..9cb8433f 100644
+--- a/src/devices/src/legacy/vcpu.rs
++++ b/src/devices/src/legacy/vcpu.rs
+@@ -1,5 +1,6 @@
+ use crossbeam_channel::Sender;
+ use std::collections::VecDeque;
++use std::sync::atomic::{AtomicBool, Ordering};
+ use std::sync::Mutex;
+ 
+ use arch::aarch64::layout::VTIMER_IRQ;
+@@ -65,21 +66,46 @@ impl PerCPUInterruptControllerState {
+     }
+ }
+ 
++#[repr(align(128))]
++struct PerCpuSlot {
++    has_pending: AtomicBool,
++    state: Mutex<PerCPUInterruptControllerState>,
++}
++
++impl PerCpuSlot {
++    fn set_irq_common(&self, irq: u32) {
++        let mut st = self.state.lock().unwrap();
++        self.has_pending.store(true, Ordering::Release);
++        st.set_irq_common(irq);
++    }
++
++    fn get_pending_irq(&self) -> u32 {
++        let mut st = self.state.lock().unwrap();
++        let irq = st.get_pending_irq();
++        self.has_pending
++            .store(!st.pending_irqs.is_empty(), Ordering::Release);
++        irq
++    }
++}
++
+ pub struct VcpuList {
+     cpu_count: u64,
+-    vcpus: Vec<Mutex<PerCPUInterruptControllerState>>,
++    vcpus: Vec<PerCpuSlot>,
+ }
+ 
+ impl VcpuList {
+     pub fn new(cpu_count: u64) -> Self {
+         let mut vcpus = Vec::with_capacity(cpu_count as usize);
+         for vcpuid in 0..cpu_count {
+-            vcpus.push(Mutex::new(PerCPUInterruptControllerState {
+-                vcpuid,
+-                status: VcpuStatus::Running,
+-                pending_irqs: VecDeque::new(),
+-                wfe_sender: None,
+-            }));
++            vcpus.push(PerCpuSlot {
++                has_pending: AtomicBool::new(false),
++                state: Mutex::new(PerCPUInterruptControllerState {
++                    vcpuid,
++                    status: VcpuStatus::Running,
++                    pending_irqs: VecDeque::new(),
++                    wfe_sender: None,
++                }),
++            });
+         }
+ 
+         Self { cpu_count, vcpus }
+@@ -91,55 +117,46 @@ impl VcpuList {
+ 
+     pub fn set_irq_common(&self, vcpuid: u64, irq: u32) {
+         assert!(vcpuid < self.cpu_count);
+-        self.vcpus[vcpuid as usize]
+-            .lock()
+-            .unwrap()
+-            .set_irq_common(irq);
++        self.vcpus[vcpuid as usize].set_irq_common(irq);
+     }
+ 
+     pub fn set_sgi_irq(&self, vcpuid: u64, irq: u32) {
+         assert!(vcpuid < self.cpu_count);
+         assert!(irq < 16);
+-        self.vcpus[vcpuid as usize]
+-            .lock()
+-            .unwrap()
+-            .set_irq_common(irq);
++        self.vcpus[vcpuid as usize].set_irq_common(irq);
+     }
+ 
+     pub fn register(&self, vcpuid: u64, wfe_sender: Sender<u32>) {
+         assert!(vcpuid < self.cpu_count);
+-        self.vcpus[vcpuid as usize].lock().unwrap().wfe_sender = Some(wfe_sender);
++        self.vcpus[vcpuid as usize].state.lock().unwrap().wfe_sender = Some(wfe_sender);
+     }
+ }
+ 
+ impl Vcpus for VcpuList {
+     fn set_vtimer_irq(&self, vcpuid: u64) {
+         assert!(vcpuid < self.cpu_count);
+-        self.vcpus[vcpuid as usize]
+-            .lock()
+-            .unwrap()
+-            .set_irq_common(VTIMER_IRQ);
++        self.vcpus[vcpuid as usize].set_irq_common(VTIMER_IRQ);
+     }
+ 
+     fn should_wait(&self, vcpuid: u64) -> bool {
+         assert!(vcpuid < self.cpu_count);
+-        self.vcpus[vcpuid as usize].lock().unwrap().should_wait()
++        self.vcpus[vcpuid as usize]
++            .state
++            .lock()
++            .unwrap()
++            .should_wait()
+     }
+ 
+     fn has_pending_irq(&self, vcpuid: u64) -> bool {
+         assert!(vcpuid < self.cpu_count);
+         self.vcpus[vcpuid as usize]
+-            .lock()
+-            .unwrap()
+-            .has_pending_irq()
++            .has_pending
++            .load(Ordering::Acquire)
+     }
+ 
+     fn get_pending_irq(&self, vcpuid: u64) -> u32 {
+         assert!(vcpuid < self.cpu_count);
+-        self.vcpus[vcpuid as usize]
+-            .lock()
+-            .unwrap()
+-            .get_pending_irq()
++        self.vcpus[vcpuid as usize].get_pending_irq()
+     }
+ 
+     fn handle_sysreg_read(&self, vcpuid: u64, reg: u32) -> Option<u64> {
+@@ -150,12 +167,7 @@ impl Vcpus for VcpuList {
+         }
+ 
+         match reg {
+-            SYSREG_ICC_IAR1_EL1 => Some(
+-                self.vcpus[vcpuid as usize]
+-                    .lock()
+-                    .unwrap()
+-                    .get_pending_irq() as u64,
+-            ),
++            SYSREG_ICC_IAR1_EL1 => Some(self.vcpus[vcpuid as usize].get_pending_irq() as u64),
+             SYSREG_ICC_PMR_EL1 => Some(0),
+             SYSREG_ICC_CTLR_EL1 => Some(
+                 (1 << ICC_CTLR_EL1_RSS_SHIFT)
+diff --git a/src/devices/src/virtio/block/worker.rs b/src/devices/src/virtio/block/worker.rs
+index 6068875c..9771fade 100644
+--- a/src/devices/src/virtio/block/worker.rs
++++ b/src/devices/src/virtio/block/worker.rs
+@@ -136,12 +136,28 @@ impl BlockWorker {
+         thread::Builder::new()
+             .name("block worker".into())
+             .spawn(move || {
++                #[cfg(target_os = "macos")]
++                unsafe {
++                    libc::pthread_set_qos_class_self_np(
++                        libc::qos_class_t::QOS_CLASS_USER_INITIATED,
++                        0,
++                    );
++                }
+                 let others: Vec<_> = (1..WORKERS)
+                     .filter_map(|_| {
+                         let shared = shared.clone();
+                         thread::Builder::new()
+                             .name("block worker".into())
+-                            .spawn(move || shared.work())
++                            .spawn(move || {
++                                #[cfg(target_os = "macos")]
++                                unsafe {
++                                    libc::pthread_set_qos_class_self_np(
++                                        libc::qos_class_t::QOS_CLASS_USER_INITIATED,
++                                        0,
++                                    );
++                                }
++                                shared.work()
++                            })
+                             .inspect_err(|e| error!("cannot start a block worker: {e:?}"))
+                             .ok()
+                     })
+diff --git a/src/devices/src/virtio/net/worker.rs b/src/devices/src/virtio/net/worker.rs
+index 133e23b4..460e1fcc 100644
+--- a/src/devices/src/virtio/net/worker.rs
++++ b/src/devices/src/virtio/net/worker.rs
+@@ -92,7 +92,16 @@ impl NetWorker {
+     pub fn run(self) {
+         thread::Builder::new()
+             .name("virtio-net worker".into())
+-            .spawn(|| self.work())
++            .spawn(|| {
++                #[cfg(target_os = "macos")]
++                unsafe {
++                    libc::pthread_set_qos_class_self_np(
++                        libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE,
++                        0,
++                    );
++                }
++                self.work()
++            })
+             .unwrap();
+     }
+ 
+diff --git a/src/devices/src/virtio/vsock/muxer_thread.rs b/src/devices/src/virtio/vsock/muxer_thread.rs
+index 68844d67..412f7e8d 100644
+--- a/src/devices/src/virtio/vsock/muxer_thread.rs
++++ b/src/devices/src/virtio/vsock/muxer_thread.rs
+@@ -59,7 +59,16 @@ impl MuxerThread {
+     pub fn run(self) {
+         thread::Builder::new()
+             .name("vsock muxer".into())
+-            .spawn(|| self.work())
++            .spawn(|| {
++                #[cfg(target_os = "macos")]
++                unsafe {
++                    libc::pthread_set_qos_class_self_np(
++                        libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE,
++                        0,
++                    );
++                }
++                self.work()
++            })
+             .unwrap();
+     }
+ 
+diff --git a/src/hvf/src/lib.rs b/src/hvf/src/lib.rs
+index 2c6d5d06..673556e7 100644
+--- a/src/hvf/src/lib.rs
++++ b/src/hvf/src/lib.rs
+@@ -591,7 +591,7 @@ impl HvfVcpu<'_> {
+         }
+     }
+ 
+-    fn hvf_sync_vtimer(&mut self, vcpu_list: Arc<dyn Vcpus>) {
++    fn hvf_sync_vtimer(&mut self, vcpu_list: &dyn Vcpus) {
+         if !self.vtimer_masked {
+             return;
+         }
+@@ -635,7 +635,7 @@ impl HvfVcpu<'_> {
+         }
+     }
+ 
+-    pub fn run(&mut self, vcpu_list: Arc<dyn Vcpus>) -> Result<VcpuExit<'_>, Error> {
++    pub fn run(&mut self, vcpu_list: &dyn Vcpus) -> Result<VcpuExit<'_>, Error> {
+         let pending_irq = vcpu_list.has_pending_irq(self.vcpuid);
+ 
+         if let Some(mmio_read) = self.pending_mmio_read.take() {
+@@ -688,7 +688,7 @@ impl HvfVcpu<'_> {
+             }
+         }
+ 
+-        self.hvf_sync_vtimer(vcpu_list.clone());
++        self.hvf_sync_vtimer(vcpu_list);
+ 
+         let syndrome = self.vcpu_exit.exception.syndrome;
+         let ec = (syndrome >> 26) & 0x3f;
+diff --git a/src/vmm/src/macos/vstate.rs b/src/vmm/src/macos/vstate.rs
+index f32080b1..ae098508 100644
+--- a/src/vmm/src/macos/vstate.rs
++++ b/src/vmm/src/macos/vstate.rs
+@@ -455,6 +455,13 @@ impl Vcpu {
+         let vcpu_thread = thread::Builder::new()
+             .name(format!("fc_vcpu {}", self.cpu_index()))
+             .spawn(move || {
++                #[cfg(target_os = "macos")]
++                unsafe {
++                    libc::pthread_set_qos_class_self_np(
++                        libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE,
++                        0,
++                    );
++                }
+                 self.init_thread_local_data()
+                     .expect("Cannot cleanly initialize vcpu TLS.");
+ 
+@@ -477,7 +484,7 @@ impl Vcpu {
+     fn run_emulation(&mut self, hvf_vcpu: &mut HvfVcpu) -> Result<VcpuEmulation> {
+         let vcpuid = hvf_vcpu.id();
+ 
+-        match hvf_vcpu.run(self.vcpu_list.clone()) {
++        match hvf_vcpu.run(self.vcpu_list.as_ref()) {
+             Ok(exit) => match exit {
+                 VcpuExit::Breakpoint => {
+                     debug!("vCPU {vcpuid} breakpoint");
+-- 
+2.54.0 (Apple Git-157)
+

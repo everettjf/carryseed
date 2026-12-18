@@ -15,12 +15,15 @@
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
 #include "gpu.h"
 #include "ipc.h"
+#include "lock.h"
 #include "log.h"
+#include "memobj.h"
 #include "path.h"
 #include "shm.h"
 #include "vm.h"
@@ -36,6 +39,8 @@ constexpr int32_t kIOReturnNotFound = static_cast<int32_t>(0xe00002f0);
 constexpr int32_t kIOReturnUnsupported = static_cast<int32_t>(0xe00002c7);
 
 constexpr int kMaxSurfaces = 4096;
+constexpr int kSurfaceWords = kMaxSurfaces / 64;
+static_assert((kMaxSurfaces & (kMaxSurfaces - 1)) == 0);
 constexpr uint64_t kStatePage = vm::kPage;  // the shared state before the pixels
 constexpr uint64_t kState2 = 0x2000;        // the second shared block (timestamps, ...)
 
@@ -62,8 +67,9 @@ struct Surface {
 };
 
 struct Table {
-  shm::Lock lock;
+  alignas(128) shm::Lock lock;
   uint32_t next_id;
+  uint64_t used_bits[kSurfaceWords];
   Surface s[kMaxSurfaces];
 };
 
@@ -78,27 +84,73 @@ struct Local {
   bool in_ram;
   uint64_t ram_at;
 };
-std::mutex g_local_lock;
-std::vector<Local> g_local;
+alignas(128) Lock g_local_lock;
+std::unordered_map<uint32_t, Local> g_local;
 
 void file_of(uint32_t id, char* out, size_t cap) {
   snprintf(out, cap, "%s/ios-%u", path::shm_dir(), id);
 }
 
+inline void mark_used(int idx) {
+  g->used_bits[idx >> 6] |= (1ull << (idx & 63));
+}
+
+inline void mark_free(int idx) {
+  g->used_bits[idx >> 6] &= ~(1ull << (idx & 63));
+}
+
+Surface* alloc_slot_locked(uint32_t* id_out) {
+  const uint32_t id = g->next_id;
+  const int pref = static_cast<int>(id & (kMaxSurfaces - 1));
+  if (!g->s[pref].used) {
+    g->next_id++;
+    mark_used(pref);
+    *id_out = id;
+    return &g->s[pref];
+  }
+  for (int w = 0; w < kSurfaceWords; ++w) {
+    uint64_t free_mask = ~g->used_bits[w];
+    if (!free_mask) continue;
+    int idx = (w << 6) + __builtin_ctzll(free_mask);
+    g->next_id++;
+    mark_used(idx);
+    *id_out = id;
+    return &g->s[idx];
+  }
+  return nullptr;
+}
+
 Surface* find(uint32_t id) {
-  for (auto& s : g->s)
-    if (s.used && !s.dying && s.id == id) return &s;
+  const int pref = static_cast<int>(id & (kMaxSurfaces - 1));
+  Surface& ps = g->s[pref];
+  if (ps.used && !ps.dying && ps.id == id) return &ps;
+  for (int w = 0; w < kSurfaceWords; ++w) {
+    uint64_t m = g->used_bits[w];
+    while (m) {
+      int bit = __builtin_ctzll(m);
+      m &= m - 1;
+      Surface& s = g->s[(w << 6) + bit];
+      if (s.used && !s.dying && s.id == id) return &s;
+    }
+  }
   return nullptr;
 }
 
 // Room for `len` bytes in the surface RAM of `size` bytes, among the surfaces there (g->lock
 // held): the lowest that fits, whole pages. False where none does.
 bool ram_room(uint64_t len, uint64_t size, uint64_t* at) {
-  // The parts taken, in order: few enough (kMaxSurfaces) to sort at each create.
+  // The parts taken, in order: visit only occupied slots via used_bits.
   static thread_local std::vector<std::pair<uint64_t, uint64_t>> taken;
   taken.clear();
-  for (const auto& s : g->s)
-    if (s.used && s.in_ram) taken.emplace_back(s.ram_at, s.ram_len);
+  for (int w = 0; w < kSurfaceWords; ++w) {
+    uint64_t m = g->used_bits[w];
+    while (m) {
+      int bit = __builtin_ctzll(m);
+      m &= m - 1;
+      const Surface& s = g->s[(w << 6) + bit];
+      if (s.used && s.in_ram) taken.emplace_back(s.ram_at, s.ram_len);
+    }
+  }
   std::sort(taken.begin(), taken.end());
   uint64_t from = 0;
   for (const auto& [start, bytes] : taken) {
@@ -112,10 +164,11 @@ bool ram_room(uint64_t len, uint64_t size, uint64_t* at) {
 
 // This process's mapping of surface id, as it is now.
 bool local(uint32_t id, Local* out) {
-  std::lock_guard<std::mutex> hold(g_local_lock);
-  for (auto& l : g_local)
-    if (l.id == id) { *out = l; return true; }
-  return false;
+  Hold hold(g_local_lock);
+  auto it = g_local.find(id);
+  if (it == g_local.end()) return false;
+  *out = it->second;
+  return true;
 }
 
 uint64_t align(uint64_t v, uint64_t a) { return (v + a - 1) / a * a; }
@@ -158,9 +211,12 @@ bool layout_rows(uint64_t width, uint64_t height, uint64_t ew, uint64_t eh, uint
 // Maps surface id here (or adds a reference to its mapping): its own file, or with `in_ram`
 // its part of the surface RAM from `ram_at`.
 bool attach(uint32_t id, uint64_t alloc_size, bool create, Local* out, bool in_ram = false, uint64_t ram_at = 0) {
-  std::lock_guard<std::mutex> hold(g_local_lock);
-  for (auto& l : g_local)
-    if (l.id == id) { l.refs++; *out = l; return true; }
+  Hold hold(g_local_lock);
+  if (auto it = g_local.find(id); it != g_local.end()) {
+    it->second.refs++;
+    *out = it->second;
+    return true;
+  }
   char f[path::kMax + 64];
   uint64_t len = kStatePage + alloc_size;
   int fd = -1;
@@ -183,8 +239,9 @@ bool attach(uint32_t id, uint64_t alloc_size, bool create, Local* out, bool in_r
   }
   // Over TCP the surface RAM is one huge page, mapped whole: the surface lies at its offset.
   if (const uint64_t window = in_ram ? gpu::surface_window() : 0) {
-    g_local.push_back({id, window + ram_at, len, 1, in_ram, ram_at});
-    *out = g_local.back();
+    Local l{id, window + ram_at, len, 1, in_ram, ram_at};
+    g_local.emplace(id, l);
+    *out = l;
     return true;
   }
   uint64_t addr = vm::allocate(len, vm::kHeapRangeLo);
@@ -196,20 +253,20 @@ bool attach(uint32_t id, uint64_t alloc_size, bool create, Local* out, bool in_r
     if (addr) vm::release(addr, len);
     return false;
   }
-  g_local.push_back({id, addr, len, 1, in_ram, ram_at});
-  *out = g_local.back();
+  memobj::bump_maps_gen();
+  Local l{id, addr, len, 1, in_ram, ram_at};
+  g_local.emplace(id, l);
+  *out = l;
   return true;
 }
 
 void detach(uint32_t id) {
-  std::lock_guard<std::mutex> hold(g_local_lock);
-  for (size_t i = 0; i < g_local.size(); ++i) {
-    if (g_local[i].id != id) continue;
-    if (--g_local[i].refs > 0) return;
-    if (!(g_local[i].in_ram && gpu::surface_window())) vm::release(g_local[i].addr, g_local[i].len);
-    g_local.erase(g_local.begin() + static_cast<long>(i));
-    return;
-  }
+  Hold hold(g_local_lock);
+  auto it = g_local.find(id);
+  if (it == g_local.end()) return;
+  if (--it->second.refs > 0) return;
+  if (!(it->second.in_ram && gpu::surface_window())) vm::release(it->second.addr, it->second.len);
+  g_local.erase(it);
 }
 
 void drop_global(uint32_t id) {
@@ -222,7 +279,10 @@ void drop_global(uint32_t id) {
       gone = true;
       in_ram = s->in_ram, on_gpu = s->on_gpu, ram_at = s->ram_at, ram_len = s->ram_len;
       if (in_ram) s->dying = true;  // its part of the surface RAM stays its own for now
-      else s->used = false;
+      else {
+        s->used = false;
+        mark_free(static_cast<int>(s - g->s));
+      }
     }
   }
   if (!gone) return;
@@ -256,8 +316,24 @@ void drop_global(uint32_t id) {
   } else if (gpu::surface_ram(&fd, &ram_size))
     fallocate(fd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, static_cast<off_t>(ram_at), static_cast<off_t>(ram_len));
   shm::Hold h(g->lock);
-  for (auto& s : g->s)
-    if (s.used && s.dying && s.id == id) s.used = false;
+  const int pref = static_cast<int>(id & (kMaxSurfaces - 1));
+  if (g->s[pref].used && g->s[pref].dying && g->s[pref].id == id) {
+    g->s[pref].used = false;
+    mark_free(pref);
+  } else {
+    for (int w = 0; w < kSurfaceWords; ++w) {
+      uint64_t m = g->used_bits[w];
+      while (m) {
+        int bit = __builtin_ctzll(m);
+        m &= m - 1;
+        int idx = (w << 6) + bit;
+        if (g->s[idx].used && g->s[idx].dying && g->s[idx].id == id) {
+          g->s[idx].used = false;
+          mark_free(idx);
+        }
+      }
+    }
+  }
 }
 
 // The create/lookup reply ("lock result"): 0x88 bytes, then one 0x98-byte record per
@@ -507,8 +583,15 @@ void init() {
 static std::atomic<uint32_t> g_fails_logged{0};
 static std::atomic<uint32_t> g_fallbacks_logged{0};
 
+void before_fork() { g_local_lock.lock(); }
+
+void after_fork(bool child) {
+  if (child) new (&g_local_lock) Lock();
+  else g_local_lock.unlock();
+}
+
 void reset() {
-  new (&g_local_lock) std::mutex();
+  new (&g_local_lock) Lock();
   g_local.clear();
   g_fails_logged = 0;
   g_fallbacks_logged = 0;
@@ -516,7 +599,7 @@ void reset() {
 
 void reset_after_fork() {
   // Held, perhaps, by a thread of the parent's that is not here.
-  new (&g_local_lock) std::mutex();
+  new (&g_local_lock) Lock();
   g_fails_logged = 0;
   g_fallbacks_logged = 0;
 }
@@ -598,12 +681,8 @@ int32_t method(uint32_t selector, const std::vector<uint64_t>& in, const std::st
       {
         shm::Hold h(g->lock);
         in_ram = in_ram && ram_room(ram_len, ram_size, &ram_at);
-        for (auto& s : g->s)
-          if (!s.used) {
-            id = g->next_id++;
-            s = {true, id, 1, p, in_ram, false, false, ram_at, ram_len};
-            break;
-          }
+        if (Surface* s = alloc_slot_locked(&id))
+          *s = {true, id, 1, p, in_ram, false, false, ram_at, ram_len};
       }
       if (!id) {
         create_failed("surface table full", p, kIOReturnNoMemory);
@@ -781,12 +860,8 @@ bool ram_block(uint64_t len, uint32_t* id, uint64_t* addr, uint64_t* ram_at) {
   {
     shm::Hold h(g->lock);
     if (!ram_room(ram_len, ram_size, &at)) return false;
-    for (auto& s : g->s)
-      if (!s.used) {
-        made = g->next_id++;
-        s = {true, made, 1, p, true, false, false, at, ram_len};
-        break;
-      }
+    if (Surface* s = alloc_slot_locked(&made))
+      *s = {true, made, 1, p, true, false, false, at, ram_len};
   }
   if (!made) return false;
   Local l;

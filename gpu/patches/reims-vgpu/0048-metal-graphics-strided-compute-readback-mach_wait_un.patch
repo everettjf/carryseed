@@ -1,0 +1,611 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ryan Nair <ryan@swiftbyte.app>
+Date: Thu, 17 Dec 2026 13:16:40 -0500
+Subject: [PATCH] metal, graphics: strided compute readback, mach_wait_until
+ refresh, fast commit
+
+Signed-off-by: Ryan Nair <ryan@swiftbyte.app>
+---
+ crates/reims-vgpu-graphics/src/device.rs      |  72 +++++++++-
+ crates/reims-vgpu-metal/src/gpu/command.rs    | 125 +++++++++++++++++-
+ crates/reims-vgpu-metal/src/gpu/device.rs     |   1 +
+ crates/reims-vgpu-metal/src/gpu/shaders.metal |  36 +++++
+ crates/reims-vgpu-metal/src/gpu/shaders.rs    |  35 ++++-
+ .../src/core/platform/command.rs              |  12 ++
+ .../src/graphics/decode/surface_cache.rs      | 101 +++++++++++---
+ .../reims-vgpu/src/graphics/metal_window.rs   |  12 +-
+ 8 files changed, 363 insertions(+), 31 deletions(-)
+
+diff --git a/crates/reims-vgpu-graphics/src/device.rs b/crates/reims-vgpu-graphics/src/device.rs
+index 374c1e597cb5ac3c14ef8021f79f643b8fc9688e..2b1b18e47244c53df60652029cc918688262ce01 100644
+--- a/crates/reims-vgpu-graphics/src/device.rs
++++ b/crates/reims-vgpu-graphics/src/device.rs
+@@ -2005,6 +2005,9 @@ pub(crate) struct Display {
+     /// The screen's rate, in thousandths of a hertz, that the display's set rate
+     /// ([`Screen::fixed_rate`]) was last logged lowered to; 0 while it is not lowered.
+     pub(crate) lowered_mhz: AtomicU32,
++    /// Cached refresh period in nanoseconds when the guest has not queried modes (`told` is None)
++    /// and has not set a custom rate (`rate_mhz` is None), avoiding 120 Hz `screen.mode()` calls.
++    cached_period_ns: AtomicU64,
+     /// It is plugged in: always, but on a device with a connected state ([`Shared::connect`]),
+     /// where the host plugs it in and out ([`Device::set_connected`]).
+     pub(crate) connected: AtomicBool,
+@@ -2159,6 +2162,7 @@ impl Device {
+                 screen,
+                 state: Mutex::new(DisplayState::default()),
+                 lowered_mhz: AtomicU32::new(0),
++                cached_period_ns: AtomicU64::new(0),
+                 connected: AtomicBool::new(mask & (1 << i) != 0),
+                 owed: Arc::default(),
+                 woken: Condvar::new(),
+@@ -4222,18 +4226,33 @@ impl Shared {
+     /// display no longer offers (the window moved to a screen that lists it not) gives way to
+     /// the screen's at the refresh that finds the change.
+     pub(crate) fn refresh_period_ns(&self, display: &Display) -> u64 {
+-        let screen = display.screen.mode();
+         let state = display.state.lock();
++        if state.told.is_none() && state.rate_mhz.is_none() {
++            let cached = display.cached_period_ns.load(Ordering::Relaxed);
++            if cached != 0 {
++                return cached;
++            }
++            drop(state);
++            let period = display.screen.mode().period_ns();
++            display.cached_period_ns.store(period, Ordering::Relaxed);
++            return period;
++        }
+         let offered = |rate: u32| {
+             (state.told.as_ref()).is_some_and(|told| told.iter().any(|m| m.refresh_mhz == rate))
+         };
+-        match state.rate_mhz {
+-            Some(rate) if offered(rate) => Mode {
++        let custom = match state.rate_mhz {
++            Some(rate) if offered(rate) => Some(rate),
++            _ => None,
++        };
++        drop(state);
++        let screen = display.screen.mode();
++        match custom {
++            Some(rate) => Mode {
+                 refresh_mhz: rate,
+                 ..screen
+             }
+             .period_ns(),
+-            _ => screen.period_ns(),
++            None => screen.period_ns(),
+         }
+     }
+ 
+@@ -6271,7 +6290,7 @@ impl Shared {
+             let tick = grid.next(self.refresh_period_ns(shown), now);
+             let mut left = tick.saturating_sub(now);
+             while left > part {
+-                std::thread::sleep(REFRESH_SLEEP_PART);
++                sleep_precise(REFRESH_SLEEP_PART);
+                 shown.woke();
+                 if self.ending() {
+                     return;
+@@ -6279,7 +6298,7 @@ impl Shared {
+                 left = tick.saturating_sub(now_ns());
+             }
+             if left > 0 {
+-                std::thread::sleep(Duration::from_nanos(left));
++                sleep_precise(Duration::from_nanos(left));
+                 shown.woke();
+             }
+             if self.ending() {
+@@ -6911,5 +6930,46 @@ fn submit_room() -> Vec<u8> {
+     sized(&event_header(RGFX_EVT_SUBMIT_ROOM))
+ }
+ 
++/// Sleeps for `dur` using `mach_wait_until` on macOS (avoiding `nanosleep`'s Mach IPC
++/// `clock_get_time` overhead on every 120 Hz tick) and `std::thread::sleep` elsewhere.
++#[cfg(target_os = "macos")]
++fn sleep_precise(dur: Duration) {
++    #[repr(C)]
++    struct MachTimebaseInfo {
++        numer: u32,
++        denom: u32,
++    }
++    unsafe extern "C" {
++        fn mach_absolute_time() -> u64;
++        fn mach_timebase_info(info: *mut MachTimebaseInfo) -> i32;
++        fn mach_wait_until(deadline: u64) -> i32;
++    }
++    static TIMEBASE: std::sync::OnceLock<(u64, u64)> = std::sync::OnceLock::new();
++    let &(numer, denom) = TIMEBASE.get_or_init(|| {
++        let mut info = MachTimebaseInfo { numer: 1, denom: 1 };
++        // SAFETY: valid out-pointer to `MachTimebaseInfo`.
++        unsafe {
++            mach_timebase_info(&mut info);
++        }
++        (u64::from(info.numer.max(1)), u64::from(info.denom.max(1)))
++    });
++    let ns = u64::try_from(dur.as_nanos()).unwrap_or(u64::MAX);
++    let ticks = match ns.checked_mul(denom) {
++        Some(prod) => prod / numer,
++        None => u64::try_from((u128::from(ns) * u128::from(denom)) / u128::from(numer))
++            .unwrap_or(u64::MAX),
++    };
++    // SAFETY: `mach_absolute_time` and `mach_wait_until` take no pointers and cannot fail safely.
++    unsafe {
++        let now = mach_absolute_time();
++        let _ = mach_wait_until(now.saturating_add(ticks));
++    }
++}
++
++#[cfg(not(target_os = "macos"))]
++fn sleep_precise(dur: Duration) {
++    std::thread::sleep(dur);
++}
++
+ #[cfg(test)]
+ pub(crate) mod tests;
+diff --git a/crates/reims-vgpu-metal/src/gpu/command.rs b/crates/reims-vgpu-metal/src/gpu/command.rs
+index ec4c3be52e5ad3806d35d93c616fb4a77e2edda9..e42bb0aa60662804efc77748ce92acf03d0fcbd2 100644
+--- a/crates/reims-vgpu-metal/src/gpu/command.rs
++++ b/crates/reims-vgpu-metal/src/gpu/command.rs
+@@ -3,10 +3,14 @@
+ 
+ use std::collections::BTreeMap;
+ use std::ptr::NonNull;
++use std::sync::atomic::{AtomicU64, Ordering};
+ 
+ use block2::RcBlock;
+ use objc2::runtime::ProtocolObject;
+-use objc2_metal::{MTLCommandBuffer, MTLCommandQueue, MTLDevice as _};
++use objc2_metal::{
++    MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandEncoder as _, MTLCommandQueue,
++    MTLComputeCommandEncoder as _, MTLDevice as _, MTLSize,
++};
+ use reims_vgpu_vulkan::core::num::ToU64;
+ use reims_vgpu_vulkan::core::platform::Platform;
+ use reims_vgpu_vulkan::core::platform::command::{
+@@ -40,6 +44,33 @@ struct Commits {
+ static COMMITS: std::sync::LazyLock<Mutex<Commits>> = std::sync::LazyLock::new(Mutex::default);
+ /// Wake every waiter whose snapshot may have shrunk.
+ static PROGRESS: Condvar = Condvar::new();
++/// Fast-path single-GPU registry ID (0 = none yet, u64::MAX = multiple GPUs): avoids two ObjC
++/// calls (`device` + `registryID`, each inside `objc2::exception::catch`) on every `commit()`.
++static SINGLE_DEVICE_ID: AtomicU64 = AtomicU64::new(0);
++
++/// Record a device registry ID when a command queue is created on it.
++pub(super) fn note_device_id(id: u64) {
++    if id == 0 || id == u64::MAX {
++        SINGLE_DEVICE_ID.store(u64::MAX, Ordering::Relaxed);
++        return;
++    }
++    let mut cur = SINGLE_DEVICE_ID.load(Ordering::Relaxed);
++    loop {
++        if cur == id || cur == u64::MAX {
++            return;
++        }
++        let next = if cur == 0 { id } else { u64::MAX };
++        match SINGLE_DEVICE_ID.compare_exchange_weak(
++            cur,
++            next,
++            Ordering::Relaxed,
++            Ordering::Relaxed,
++        ) {
++            Ok(_) => return,
++            Err(seen) => cur = seen,
++        }
++    }
++}
+ 
+ /// Assign a serial before handing the command buffer to Metal.
+ fn submitted(device: u64) -> u64 {
+@@ -157,7 +188,11 @@ impl reims_vgpu_vulkan::core::platform::command::CommandQueue<MetalPlatform> for
+ /// handler runs.
+ fn completed_info(cb: &ProtocolObject<dyn MTLCommandBuffer>) -> CompletedInfo {
+     let status = msg::get("status", || cb.status());
+-    let error = msg::get("error", || cb.error());
++    let error = if status == MTLCommandBufferStatus::Completed {
++        None
++    } else {
++        msg::get("error", || cb.error())
++    };
+     let start = msg::get("GPUStartTime", || cb.GPUStartTime());
+     let end = msg::get("GPUEndTime", || cb.GPUEndTime());
+     CompletedInfo {
+@@ -253,8 +288,13 @@ impl reims_vgpu_vulkan::core::platform::command::CommandBuffer<MetalPlatform>
+ 
+     /// Install the retirement handler last so reset also waits for earlier handlers.
+     fn commit(&self, on: OnFault) -> RaiseResult<()> {
+-        let device = msg::get("device", || self.get().device());
+-        let id = msg::get("registryID", || device.registryID());
++        let cached = SINGLE_DEVICE_ID.load(Ordering::Relaxed);
++        let id = if cached != 0 && cached != u64::MAX {
++            cached
++        } else {
++            let device = msg::get("device", || self.get().device());
++            msg::get("registryID", || device.registryID())
++        };
+         let serial = submitted(id);
+         let handler = RcBlock::new(move |_: NonNull<ProtocolObject<dyn MTLCommandBuffer>>| {
+             let _env = reims_vgpu_vulkan::core::rt::BlockEnv::foreign();
+@@ -280,6 +320,83 @@ impl reims_vgpu_vulkan::core::platform::command::CommandBuffer<MetalPlatform>
+         })
+         .map(|e| e.map(Obj::from_retained))
+     }
++    /// Dispatches `copyStridedBytes` once per uniform-stride run in a single compute encoder,
++    /// avoiding O(N^2) `AGX::BlitUtil::ResourceOverlappingTracker::checkDependentBlits` on
++    /// multi-thousand-row surface readbacks.
++    fn copy_buffer_strided(
++        &self,
++        on: OnFault,
++        src: &<MetalPlatform as Platform>::Buffer,
++        dst: &<MetalPlatform as Platform>::Buffer,
++        runs: &[(u64, u64, u64, u64, u64, u64)],
++    ) -> RaiseResult<bool> {
++        #[repr(C)]
++        struct StridedCopyParams {
++            src_offset: u64,
++            dst_offset: u64,
++            src_stride: u64,
++            dst_stride: u64,
++            row_bytes: u32,
++            rows: u32,
++        }
++        if runs.is_empty() {
++            return Ok(true);
++        }
++        for &(_, _, _, _, row_bytes, rows) in runs {
++            if u32::try_from(row_bytes).is_err() || u32::try_from(rows).is_err() {
++                return Ok(false);
++            }
++        }
++        let Some(dev) = self.device() else {
++            return Ok(false);
++        };
++        let Some(pso) = super::shaders::strided_copy_pipeline(&dev) else {
++            return Ok(false);
++        };
++        let Some(enc) = self.compute_encoder(on)? else {
++            return Ok(false);
++        };
++        let e = enc.get();
++        let src_b = src.get();
++        let dst_b = dst.get();
++        let res = msg::send("dispatchThreads:threadsPerThreadgroup:", Policy::On(on), || unsafe {
++            e.setComputePipelineState(pso.get());
++            e.setBuffer_offset_atIndex(Some(src_b), 0, 0);
++            e.setBuffer_offset_atIndex(Some(dst_b), 0, 1);
++            for &(src_offset, dst_offset, src_stride, dst_stride, row_bytes, rows) in runs {
++                if row_bytes == 0 || rows == 0 {
++                    continue;
++                }
++                let params = StridedCopyParams {
++                    src_offset,
++                    dst_offset,
++                    src_stride,
++                    dst_stride,
++                    row_bytes: row_bytes as u32,
++                    rows: rows as u32,
++                };
++                let ptr = NonNull::from(&params).cast::<std::ffi::c_void>();
++                e.setBytes_length_atIndex(ptr, std::mem::size_of::<StridedCopyParams>(), 2);
++                let cols = (row_bytes as usize).div_ceil(4);
++                let grid = MTLSize {
++                    width: cols,
++                    height: rows as usize,
++                    depth: 1,
++                };
++                let tg = MTLSize {
++                    width: cols.min(64),
++                    height: (rows as usize).min(4),
++                    depth: 1,
++                };
++                e.dispatchThreads_threadsPerThreadgroup(grid, tg);
++            }
++            e.endEncoding();
++        });
++        match res {
++            Ok(()) => Ok(true),
++            Err(e) => Err(e),
++        }
++    }
+     /// `device`: a `+0` device, retained.
+     fn device(&self) -> Option<<MetalPlatform as Platform>::Device> {
+         Some(Obj::from_retained(msg::get("device", || {
+diff --git a/crates/reims-vgpu-metal/src/gpu/device.rs b/crates/reims-vgpu-metal/src/gpu/device.rs
+index 390cdb9d9567e886274cf04622f76177b619d799..45f66096c7c44046af2a98fffff60f7836b0d5cd 100644
+--- a/crates/reims-vgpu-metal/src/gpu/device.rs
++++ b/crates/reims-vgpu-metal/src/gpu/device.rs
+@@ -451,6 +451,7 @@ impl GpuDevice<MetalPlatform> for MetalDevice {
+ 
+     fn new_command_queue(&self) -> Option<MetalCommandQueue> {
+         let d = self.get();
++        super::command::note_device_id(msg::get("registryID", || d.registryID()));
+         created(msg::get("newCommandQueue", || d.newCommandQueue()))
+     }
+ 
+diff --git a/crates/reims-vgpu-metal/src/gpu/shaders.metal b/crates/reims-vgpu-metal/src/gpu/shaders.metal
+index e9a130b80085fd2ecf4d34d01bb803d83f7218b8..afbe43c867da1b9614e613299382b48ed0fe9426 100644
+--- a/crates/reims-vgpu-metal/src/gpu/shaders.metal
++++ b/crates/reims-vgpu-metal/src/gpu/shaders.metal
+@@ -221,3 +221,39 @@ kernel void BlitOutRGB_2P_XR10_A8(texture2d<half, access::read> src [[texture(0)
+     dst_color.write(half4(texel.rgb, 1.0h), gid);
+     dst_alpha.write(half4(texel.a), gid);
+ }
++
++// ---- Strided buffer-to-buffer row copies (surface cache readbacks) ----
++// Replaces hundreds/thousands of per-row copyFromBuffer:toBuffer: blits (which trigger O(N^2)
++// overlap tracking in AGX::BlitUtil::ResourceOverlappingTracker::checkDependentBlits) with a
++// single compute dispatch per uniform-stride plane.
++struct StridedCopyParams {
++    uint64_t src_offset;
++    uint64_t dst_offset;
++    uint64_t src_stride;
++    uint64_t dst_stride;
++    uint32_t row_bytes;
++    uint32_t rows;
++};
++
++kernel void copyStridedBytes(device const uchar *src [[buffer(0)]],
++                             device uchar *dst [[buffer(1)]],
++                             constant StridedCopyParams &p [[buffer(2)]],
++                             uint2 gid [[thread_position_in_grid]]) {
++    if (gid.y >= p.rows) {
++        return;
++    }
++    uint byte_x = gid.x * 4u;
++    if (byte_x >= p.row_bytes) {
++        return;
++    }
++    uint64_t s = p.src_offset + uint64_t(gid.y) * p.src_stride + uint64_t(byte_x);
++    uint64_t d = p.dst_offset + uint64_t(gid.y) * p.dst_stride + uint64_t(byte_x);
++    if (byte_x + 4u <= p.row_bytes && ((s | d) & 3ull) == 0ull) {
++        *(device uint *)(dst + d) = *(device const uint *)(src + s);
++    } else {
++        uint rem = min(4u, p.row_bytes - byte_x);
++        for (uint i = 0; i < rem; ++i) {
++            dst[d + i] = src[s + i];
++        }
++    }
++}
+diff --git a/crates/reims-vgpu-metal/src/gpu/shaders.rs b/crates/reims-vgpu-metal/src/gpu/shaders.rs
+index 80513ac58d5ac03665137f6c7eb6bb5a4754c40a..8f3d6299b3df3fa157903e669d2c022e0d33d38d 100644
+--- a/crates/reims-vgpu-metal/src/gpu/shaders.rs
++++ b/crates/reims-vgpu-metal/src/gpu/shaders.rs
+@@ -12,14 +12,15 @@
+ //! What each function computes is written beside it in the source; the tests below check it on
+ //! known pixels.
+ 
+-use objc2_metal::{MTLCompileOptions, MTLDevice as _};
++use objc2_metal::{MTLCompileOptions, MTLDevice as _, MTLLibrary as _};
+ use reims_vgpu_vulkan::core::platform::Handle;
+ use reims_vgpu_vulkan::core::platform::types::NsErrorText;
+ use reims_vgpu_vulkan::core::sync::Mutex;
+ 
+ use super::device::{MetalDevice, create_or_die};
+-use super::resource::MetalLibrary;
++use super::resource::{MetalComputePipeline, MetalLibrary};
+ use crate::msg;
++use crate::platform::Obj;
+ use crate::spi::methods::DeviceSpi;
+ 
+ /// The shaders' Metal Shading Language.
+@@ -27,6 +28,36 @@ pub const SOURCE: &str = include_str!("shaders.metal");
+ 
+ /// The libraries compiled so far, each with its device's registry ID.
+ static COMPILED: Mutex<Vec<(u64, MetalLibrary)>> = Mutex::new(Vec::new());
++/// Cached `copyStridedBytes` compute pipeline state per device registry ID.
++static STRIDED_COPY: Mutex<Vec<(u64, MetalComputePipeline)>> = Mutex::new(Vec::new());
++
++/// The cached `copyStridedBytes` compute pipeline for `device`, compiled once per device.
++pub(crate) fn strided_copy_pipeline(device: &MetalDevice) -> Option<MetalComputePipeline> {
++    let id = msg::get("registryID", || device.get().registryID());
++    {
++        let cache = STRIDED_COPY.lock();
++        if let Some((_, pso)) = cache.iter().find(|(r, _)| *r == id) {
++            return Some(pso.clone_ref());
++        }
++    }
++    let lib = library(device).ok()??;
++    let name = msg::new_string("copyStridedBytes");
++    let func = msg::get("newFunctionWithName:", || {
++        lib.get().newFunctionWithName(&name)
++    })?;
++    let pso = msg::catch("newComputePipelineStateWithFunction:error:", || {
++        objc2_metal::MTLDevice::newComputePipelineStateWithFunction_error(device.get(), &func)
++    })
++    .ok()?
++    .ok()?;
++    let pso = Obj::from_retained(pso);
++    let mut cache = STRIDED_COPY.lock();
++    if let Some((_, existing)) = cache.iter().find(|(r, _)| *r == id) {
++        return Some(existing.clone_ref());
++    }
++    cache.push((id, pso.clone_ref()));
++    Some(pso)
++}
+ 
+ /// The shader library of `device` (a new reference), compiled on the first call for its registry
+ /// ID. `Err` is the compiler's `NSError`; no path reaches it under a handler, so a raise inside
+diff --git a/crates/reims-vgpu-vulkan/src/core/platform/command.rs b/crates/reims-vgpu-vulkan/src/core/platform/command.rs
+index 8f6d9a13c36e82663eb292642820d3d14cded188..2cf2cbe51352f549d486e3ab4caa7fb7ec94f016 100644
+--- a/crates/reims-vgpu-vulkan/src/core/platform/command.rs
++++ b/crates/reims-vgpu-vulkan/src/core/platform/command.rs
+@@ -507,4 +507,16 @@ pub trait CommandBuffer<P: Platform>: Handle {
+     fn names_work(&self, names: &Arc<WorkNames>) {
+         let _ = names;
+     }
++    /// Copies uniform-stride buffer row runs `(src_offset, dst_offset, src_stride, dst_stride,
++    /// row_bytes, rows)` from `src` to `dst` in a single GPU pass instead of per-row blits.
++    /// Returns `Ok(false)` by default so platforms without a strided copy fall back to blit loops.
++    fn copy_buffer_strided(
++        &self,
++        _on: OnFault,
++        _src: &P::Buffer,
++        _dst: &P::Buffer,
++        _runs: &[(u64, u64, u64, u64, u64, u64)],
++    ) -> RaiseResult<bool> {
++        Ok(false)
++    }
+ }
+diff --git a/crates/reims-vgpu/src/graphics/decode/surface_cache.rs b/crates/reims-vgpu/src/graphics/decode/surface_cache.rs
+index e49e8829626882511ccfdf0b8351a4ca979e191d..bef0164715c00e17a7bf2d8ed8cac827554fa137 100644
+--- a/crates/reims-vgpu/src/graphics/decode/surface_cache.rs
++++ b/crates/reims-vgpu/src/graphics/decode/surface_cache.rs
+@@ -7237,24 +7237,43 @@ impl<P: Platform> SurfaceCaches<P> {
+                 (back, whole) =
+                     shapes::write_back::<P>(&cb, &cache.device, &cache.shapes, |s| s.dirty)?;
+             }
+-            let blit = match whole.recorded() {
+-                true => cb.blit_encoder(ON)?,
+-                false => None,
+-            };
+-            // A copy by runs the platform refuses encodes nothing: the download that follows
+-            // copies, through the view it makes then (`copy`). One the platform refused a
+-            // command or the encoder of is not made either (the module doc, "Refused copies").
+-            let out = match &blit {
+-                Some(blit) => {
+-                    let out = encode_out::<P>(blit, cache, view)?;
+-                    fold(&mut whole, blit.encode(ON, BlitCmd::EndEncoding)?);
+-                    out
++            let mut strided_done = false;
++            if whole.recorded()
++                && let Some(pages) = view
++            {
++                let whole_span = 0..cache.length;
++                let spans = (cache.texels.as_deref()).unwrap_or(std::slice::from_ref(&whole_span));
++                let parts = cache.moves(spans.iter().map(|span| (span.clone(), span.start)));
++                if parts.len() >= 8 {
++                    let runs = group_strided_out(&parts);
++                    if cb.copy_buffer_strided(ON, &cache.device, pages, &runs)? {
++                        strided_done = true;
++                    }
+                 }
+-                None => None,
+-            };
+-            if blit.is_none() {
+-                whole = Encoded::REFUSED;
+             }
++            let out = if strided_done {
++                Some(Encoded::RECORDED)
++            } else {
++                let blit = match whole.recorded() {
++                    true => cb.blit_encoder(ON)?,
++                    false => None,
++                };
++                // A copy by runs the platform refuses encodes nothing: the download that follows
++                // copies, through the view it makes then (`copy`). One the platform refused a
++                // command or the encoder of is not made either (the module doc, "Refused copies").
++                let out = match &blit {
++                    Some(blit) => {
++                        let out = encode_out::<P>(blit, cache, view)?;
++                        fold(&mut whole, blit.encode(ON, BlitCmd::EndEncoding)?);
++                        out
++                    }
++                    None => None,
++                };
++                if blit.is_none() {
++                    whole = Encoded::REFUSED;
++                }
++                out
++            };
+             if let Some(out) = out {
+                 fold(&mut whole, out);
+             }
+@@ -13107,6 +13126,42 @@ fn encode_out<P: Platform>(
+     }
+ }
+ 
++/// Groups `(dst_offset, src_offset, size)` row copies (as `SurfaceCache::moves` produces for
++/// `Way::Out`) into uniform-stride runs `(src_offset, dst_offset, src_stride, dst_stride,
++/// row_bytes, rows)` so Metal can execute thousands of rows in a single compute dispatch.
++fn group_strided_out(parts: &[(u64, u64, u64)]) -> Vec<(u64, u64, u64, u64, u64, u64)> {
++    let mut runs: Vec<(u64, u64, u64, u64, u64, u64)> = Vec::new();
++    let mut i = 0;
++    while i < parts.len() {
++        let (dst0, src0, size0) = parts[i];
++        if i + 1 < parts.len() {
++            let (dst1, src1, size1) = parts[i + 1];
++            if size1 == size0 && src1 >= src0 && dst1 >= dst0 {
++                let s_stride = src1 - src0;
++                let d_stride = dst1 - dst0;
++                let mut rows = 2u64;
++                while i + (rows as usize) < parts.len() {
++                    let (dn, sn, sz) = parts[i + (rows as usize)];
++                    if sz == size0
++                        && sn == src0.wrapping_add(rows.wrapping_mul(s_stride))
++                        && dn == dst0.wrapping_add(rows.wrapping_mul(d_stride))
++                    {
++                        rows += 1;
++                    } else {
++                        break;
++                    }
++                }
++                runs.push((src0, dst0, s_stride, d_stride, size0, rows));
++                i += rows as usize;
++                continue;
++            }
++        }
++        runs.push((src0, dst0, 0, 0, size0, 1));
++        i += 1;
++    }
++    runs
++}
++
+ /// Encodes on `blit` a copy of each of `parts` between `cache` and `other`, a buffer that keeps
+ /// the surface's layout (its view, or a copy's staging): each its byte of `other`, its byte of
+ /// the cache and its bytes ([`SurfaceCache::moves`]), into the cache for [`Way::In`], out of it
+@@ -14136,6 +14191,20 @@ fn copy<P: Platform>(
+     if way == Way::In && cache.pages.is_some() {
+         cache.changed = Changed::All;
+     }
++    if way == Way::Out
++        && straight.is_none()
++        && let Some(CachePages::View(pages)) = &cache.pages
++    {
++        let whole_span = 0..cache.length;
++        let spans = (cache.texels.as_deref()).unwrap_or(std::slice::from_ref(&whole_span));
++        let parts = cache.moves(spans.iter().map(|span| (span.clone(), span.start)));
++        if parts.len() >= 8 {
++            let runs = group_strided_out(&parts);
++            if cb.copy_buffer_strided(ON, &cache.device, pages, &runs)? {
++                return Ok((None, Encoded::RECORDED));
++            }
++        }
++    }
+     let Some(blit) = cb.blit_encoder(ON)? else {
+         return Ok((None, Encoded::REFUSED));
+     };
+diff --git a/crates/reims-vgpu/src/graphics/metal_window.rs b/crates/reims-vgpu/src/graphics/metal_window.rs
+index 00bf7272c99787608267ece1951e575d2b155bfa..6290af3ff712efcf95be46791ab4cdba38d14f4a 100644
+--- a/crates/reims-vgpu/src/graphics/metal_window.rs
++++ b/crates/reims-vgpu/src/graphics/metal_window.rs
+@@ -73,6 +73,7 @@ impl FrameSink for MetalScanoutSink {
+             draw: Arc::clone(&self.draw),
+             layer,
+             set_up: false,
++            last_size: (0, 0),
+         }))
+     }
+ }
+@@ -85,6 +86,8 @@ struct MetalPresenter {
+     layer: Retained<CAMetalLayer>,
+     /// The layer has the scanout's device and format.
+     set_up: bool,
++    /// Last drawable size set on the layer, avoiding redundant per-frame `setDrawableSize:`.
++    last_size: (u64, u64),
+ }
+ 
+ // SAFETY: the presenter is used on the window's render thread alone, after its make there; Core
+@@ -121,9 +124,12 @@ impl Presenter for MetalPresenter {
+             self.set_up();
+             self.draw.drawn(drawable, scale);
+             let layer = &self.layer;
+-            #[allow(clippy::cast_precision_loss)]
+-            let size = CGSize::new(drawable.0 as f64, drawable.1 as f64);
+-            msg::get("setDrawableSize:", || layer.setDrawableSize(size));
++            if drawable != self.last_size {
++                #[allow(clippy::cast_precision_loss)]
++                let size = CGSize::new(drawable.0 as f64, drawable.1 as f64);
++                msg::get("setDrawableSize:", || layer.setDrawableSize(size));
++                self.last_size = drawable;
++            }
+             // nil where none came in time (the layer's timeout): try again.
+             let Some(next) = msg::get("nextDrawable", || layer.nextDrawable()) else {
+                 return Drawn::Retry;

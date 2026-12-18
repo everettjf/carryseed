@@ -1,0 +1,336 @@
+From 6ace0cb86c4f39efa22d01c9826f278a9525f3e0 Mon Sep 17 00:00:00 2001
+From: Ryan Nair <ryan@swiftbyte.app>
+Date: Thu, 17 Dec 2026 13:13:36 -0500
+Subject: [PATCH] macos: zero-alloc epoll, coalesced vsock muxer/256KiB
+ buffers, 512 blk queue
+
+Signed-off-by: Ryan Nair <ryan@swiftbyte.app>
+---
+ src/devices/src/virtio/block/device.rs       |  2 +-
+ src/devices/src/virtio/block/mod.rs          |  2 +-
+ src/devices/src/virtio/vsock/muxer_thread.rs | 31 ++++++---
+ src/devices/src/virtio/vsock/unix.rs         | 19 +++++-
+ src/utils/src/macos/epoll.rs                 | 69 ++++++++++++--------
+ 5 files changed, 85 insertions(+), 38 deletions(-)
+
+diff --git a/src/devices/src/virtio/block/device.rs b/src/devices/src/virtio/block/device.rs
+index aa2df727..15630af7 100644
+--- a/src/devices/src/virtio/block/device.rs
++++ b/src/devices/src/virtio/block/device.rs
+@@ -328,7 +328,7 @@ impl Block {
+             capacity: disk_properties.nsectors(),
+             size_max: 0,
+             // QUEUE_SIZE - 2
+-            seg_max: 254,
++            seg_max: 510,
+             max_discard_sectors: u32::MAX,
+             max_discard_seg: 1,
+             discard_sector_alignment: discard_alignment as u32 / 512,
+diff --git a/src/devices/src/virtio/block/mod.rs b/src/devices/src/virtio/block/mod.rs
+index c842bf27..44dab03d 100644
+--- a/src/devices/src/virtio/block/mod.rs
++++ b/src/devices/src/virtio/block/mod.rs
+@@ -13,7 +13,7 @@ use super::QueueConfig;
+ pub const CONFIG_SPACE_SIZE: usize = 8;
+ pub const SECTOR_SHIFT: u8 = 9;
+ pub const SECTOR_SIZE: u64 = (0x01_u64) << SECTOR_SHIFT;
+-const QUEUE_SIZE: u16 = 256;
++const QUEUE_SIZE: u16 = 512;
+ pub const NUM_QUEUES: usize = 1;
+ pub static QUEUE_CONFIG: [QueueConfig; NUM_QUEUES] = [QueueConfig::new(QUEUE_SIZE)];
+ 
+diff --git a/src/devices/src/virtio/vsock/muxer_thread.rs b/src/devices/src/virtio/vsock/muxer_thread.rs
+index 412f7e8d..d10a48a7 100644
+--- a/src/devices/src/virtio/vsock/muxer_thread.rs
++++ b/src/devices/src/virtio/vsock/muxer_thread.rs
+@@ -73,6 +73,12 @@ impl MuxerThread {
+     }
+ 
+     fn drain_rxq(&self) -> bool {
++        {
++            let rxq = self.rxq.lock().unwrap();
++            if rxq.is_empty() {
++                return false;
++            }
++        }
+         let mut queue = self.queue.lock().unwrap();
+         let mut rxq = self.rxq.lock().unwrap();
+         let mut drained = false;
+@@ -102,7 +108,12 @@ impl MuxerThread {
+         push_packet(self.cid, credit_rx, &self.rxq, &self.queue, &self.mem);
+     }
+ 
+-    fn process_proxy_update(&self, id: u64, update: ProxyUpdate, thread_rng: &mut ThreadRng) {
++    fn process_proxy_update(
++        &self,
++        id: u64,
++        update: ProxyUpdate,
++        thread_rng: &mut ThreadRng,
++    ) -> bool {
+         if let Some(polling) = update.polling {
+             update_polling(&self.epoll, polling.0, polling.1, polling.2);
+         }
+@@ -157,7 +168,7 @@ impl MuxerThread {
+                     Ok(proxy) => Box::new(proxy),
+                     Err(e) => {
+                         warn!("failed to configure accepted Unix socket: {e}");
+-                        return;
++                        return should_signal;
+                     }
+                 },
+             };
+@@ -171,10 +182,7 @@ impl MuxerThread {
+             should_signal = true;
+         }
+ 
+-        if should_signal {
+-            debug!("signal IRQ");
+-            self.interrupt.signal_used_queue();
+-        }
++        should_signal
+     }
+ 
+     fn create_lisening_ipc_sockets(&self) {
+@@ -208,17 +216,18 @@ impl MuxerThread {
+     fn work(self) {
+         let mut thread_rng = rng();
+         self.create_lisening_ipc_sockets();
++        let mut epoll_events = [EpollEvent::new(EventSet::empty(), 0); 32];
+         loop {
+             if self.drain_rxq() {
+                 self.interrupt.signal_used_queue();
+             }
+ 
+-            let mut epoll_events = vec![EpollEvent::new(EventSet::empty(), 0); 32];
+             match self
+                 .epoll
+-                .wait(epoll_events.len(), -1, epoll_events.as_mut_slice())
++                .wait(epoll_events.len(), -1, &mut epoll_events)
+             {
+                 Ok(ev_cnt) => {
++                    let mut should_signal = false;
+                     for ev in &epoll_events[0..ev_cnt] {
+                         debug!("Event: ev.data={} ev.fd={}", ev.data(), ev.fd());
+                         let evset = EventSet::from_bits(ev.events).unwrap();
+@@ -236,9 +245,13 @@ impl MuxerThread {
+                         });
+ 
+                         if let Some(update) = update {
+-                            self.process_proxy_update(id, update, &mut thread_rng);
++                            should_signal |= self.process_proxy_update(id, update, &mut thread_rng);
+                         }
+                     }
++                    if should_signal {
++                        debug!("signal IRQ");
++                        self.interrupt.signal_used_queue();
++                    }
+                 }
+                 Err(e) => {
+                     debug!("failed to consume muxer epoll event: {e}");
+diff --git a/src/devices/src/virtio/vsock/unix.rs b/src/devices/src/virtio/vsock/unix.rs
+index 94ac2647..cc17a60d 100644
+--- a/src/devices/src/virtio/vsock/unix.rs
++++ b/src/devices/src/virtio/vsock/unix.rs
+@@ -64,7 +64,10 @@ fn configure_socket(fd: &OwnedFd) -> Result<(), ProxyError> {
+     #[cfg(target_os = "macos")]
+     {
+         // nix doesn't provide an abstraction for SO_NOSIGPIPE, fall back to libc.
++        // Also raise macOS AF_UNIX stream buffers from the 8 KiB default to 256 KiB to avoid
++        // fragmenting GPU RPCs and panel frames with EAGAIN + EVFILT_WRITE kevent churn.
+         let option_value: libc::c_int = 1;
++        let buf_size: libc::c_int = 256 * 1024;
+         unsafe {
+             libc::setsockopt(
+                 fd.as_raw_fd(),
+@@ -72,7 +75,21 @@ fn configure_socket(fd: &OwnedFd) -> Result<(), ProxyError> {
+                 libc::SO_NOSIGPIPE,
+                 &option_value as *const _ as *const libc::c_void,
+                 std::mem::size_of_val(&option_value) as libc::socklen_t,
+-            )
++            );
++            libc::setsockopt(
++                fd.as_raw_fd(),
++                libc::SOL_SOCKET,
++                libc::SO_SNDBUF,
++                &buf_size as *const _ as *const libc::c_void,
++                std::mem::size_of_val(&buf_size) as libc::socklen_t,
++            );
++            libc::setsockopt(
++                fd.as_raw_fd(),
++                libc::SOL_SOCKET,
++                libc::SO_RCVBUF,
++                &buf_size as *const _ as *const libc::c_void,
++                std::mem::size_of_val(&buf_size) as libc::socklen_t,
++            );
+         };
+     }
+ 
+diff --git a/src/utils/src/macos/epoll.rs b/src/utils/src/macos/epoll.rs
+index e2f92445..d91e0ef6 100644
+--- a/src/utils/src/macos/epoll.rs
++++ b/src/utils/src/macos/epoll.rs
+@@ -7,7 +7,6 @@
+ use std::io;
+ use std::os::unix::io::{AsRawFd, RawFd};
+ use std::ptr;
+-use std::time::Duration;
+ 
+ use bitflags::bitflags;
+ use log::debug;
+@@ -171,7 +170,8 @@ impl Epoll {
+ 
+         match operation {
+             ControlOperation::Add | ControlOperation::Modify => {
+-                let mut kevs: Vec<Kevent> = Vec::new();
++                let mut kevs = [Kevent::default(); 2];
++                let mut n = 0usize;
+                 let clear = if eset.contains(EventSet::EDGE_TRIGGERED) {
+                     libc::EV_CLEAR
+                 } else {
+@@ -179,27 +179,29 @@ impl Epoll {
+                 };
+                 if eset.contains(EventSet::IN) {
+                     debug!("add fd in: {fd}");
+-                    kevs.push(Kevent::new(
++                    kevs[n] = Kevent::new(
+                         fd as usize,
+                         libc::EVFILT_READ,
+                         libc::EV_ADD | clear,
+                         event.u64,
+-                    ));
++                    );
++                    n += 1;
+                 }
+                 if eset.contains(EventSet::OUT) {
+                     debug!("add fd out: {fd}");
+-                    kevs.push(Kevent::new(
++                    kevs[n] = Kevent::new(
+                         fd as usize,
+                         libc::EVFILT_WRITE,
+                         libc::EV_ADD | clear,
+                         event.u64,
+-                    ));
++                    );
++                    n += 1;
+                 }
+                 let ret = unsafe {
+                     libc::kevent(
+                         self.queue,
+                         kevs.as_ptr() as *const libc::kevent,
+-                        kevs.len() as i32,
++                        n as i32,
+                         ptr::null_mut(),
+                         0,
+                         ptr::null(),
+@@ -208,46 +210,51 @@ impl Epoll {
+                 assert_eq!(ret, 0);
+             }
+             ControlOperation::Delete => {
+-                let mut kevs: Vec<Kevent> = Vec::new();
++                let mut kevs = [Kevent::default(); 2];
++                let mut n = 0usize;
+                 if eset.bits() == 0 {
+                     debug!("remove fd in and out: {fd}");
+-                    kevs.push(Kevent::new(
++                    kevs[n] = Kevent::new(
+                         fd as usize,
+                         libc::EVFILT_READ,
+                         libc::EV_DELETE,
+                         event.u64,
+-                    ));
+-                    kevs.push(Kevent::new(
++                    );
++                    n += 1;
++                    kevs[n] = Kevent::new(
+                         fd as usize,
+                         libc::EVFILT_WRITE,
+                         libc::EV_DELETE,
+                         event.u64,
+-                    ));
++                    );
++                    n += 1;
+                 } else {
+                     if eset.contains(EventSet::IN) {
+                         debug!("remove fd in: {fd}");
+-                        kevs.push(Kevent::new(
++                        kevs[n] = Kevent::new(
+                             fd as usize,
+                             libc::EVFILT_READ,
+                             libc::EV_DELETE,
+                             event.u64,
+-                        ));
++                        );
++                        n += 1;
+                     }
+                     if eset.contains(EventSet::OUT) {
+                         debug!("remove fd out: {fd}");
+-                        kevs.push(Kevent::new(
++                        kevs[n] = Kevent::new(
+                             fd as usize,
+                             libc::EVFILT_WRITE,
+                             libc::EV_DELETE,
+                             event.u64,
+-                        ));
++                        );
++                        n += 1;
+                     }
+                 }
+                 let _ = unsafe {
+                     libc::kevent(
+                         self.queue,
+                         kevs.as_ptr() as *const libc::kevent,
+-                        kevs.len() as i32,
++                        n as i32,
+                         ptr::null_mut(),
+                         0,
+                         ptr::null(),
+@@ -264,18 +271,28 @@ impl Epoll {
+         timeout: i32,
+         events: &mut [EpollEvent],
+     ) -> io::Result<usize> {
+-        let _tout = if timeout >= 0 {
+-            Some(Duration::from_millis(timeout as u64))
++        let cap = max_events.min(events.len());
++        let ts = if timeout >= 0 {
++            Some(libc::timespec {
++                tv_sec: (timeout / 1000) as libc::time_t,
++                tv_nsec: ((timeout % 1000) as libc::c_long) * 1_000_000,
++            })
+         } else {
+             None
+         };
+-
+-        let ts = libc::timespec {
+-            tv_sec: 3,
+-            tv_nsec: 0,
++        let ts_ptr = match &ts {
++            Some(t) => t as *const libc::timespec,
++            None => ptr::null(),
+         };
+ 
+-        let mut kevs = vec![Kevent::default(); events.len()];
++        let mut stack_kevs = [Kevent::default(); 64];
++        let mut heap_kevs: Vec<Kevent>;
++        let kevs: &mut [Kevent] = if cap <= stack_kevs.len() {
++            &mut stack_kevs[..cap]
++        } else {
++            heap_kevs = vec![Kevent::default(); cap];
++            &mut heap_kevs[..]
++        };
+         debug!("kevs len: {}", kevs.len());
+         let ret = unsafe {
+             libc::kevent(
+@@ -283,8 +300,8 @@ impl Epoll {
+                 ptr::null(),
+                 0,
+                 kevs.as_mut_ptr() as *mut libc::kevent,
+-                max_events as i32,
+-                &ts as *const libc::timespec,
++                cap as i32,
++                ts_ptr,
+             )
+         };
+ 
+-- 
+2.54.0 (Apple Git-157)
+

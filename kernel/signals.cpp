@@ -26,6 +26,7 @@
 #include <cstring>
 #include <initializer_list>
 #include <linux/futex.h>
+#include <new>
 
 #include "commpage.h"
 #include "darwin.h"
@@ -33,6 +34,7 @@
 #include "isa_compat.h"
 #include "kevent.h"
 #include "loader.h"
+#include "lock.h"
 #include "log.h"
 #include "memobj.h"
 #include "proc.h"
@@ -40,6 +42,8 @@
 #include "vm.h"
 
 extern "C" void idroid_signal_entry(int, siginfo_t*, void*);
+extern "C" void idroid_fast_ulock_load();
+extern "C" void idroid_fast_svc_slow();
 extern "C" __attribute__((visibility("hidden"))) uint32_t g_pending_guest_sigs = 0;
 extern "C" __attribute__((visibility("hidden"))) uint8_t g_need_reap_children = 0;
 // Read by the clock fast path in entry.S as one byte, like g_need_reap_children.
@@ -83,15 +87,19 @@ static int deliverable_linux_to_darwin(int lsig) {
 static constexpr uint32_t kUncatchableDarwinMask = (1u << (9 - 1)) | (1u << (17 - 1));
 
 int create_host_thread(pthread_t* t, const pthread_attr_t* attr, void* (*main)(void*), void* arg) {
-  sigset_t set, old;
-  sigemptyset(&set);
-  sigaddset(&set, kDumpSignal);
-  sigaddset(&set, kSuspendSignal);
-  for (int dsig : kDeliverableDarwinSigs) {
-    int lsig = proc::darwin_signal_to_linux(dsig);
-    if (lsig > 0) sigaddset(&set, lsig);
-  }
-  pthread_sigmask(SIG_BLOCK, &set, &old);
+  static const sigset_t kHostBlockSet = [] {
+    sigset_t set;
+    sigemptyset(&set);
+    sigaddset(&set, kDumpSignal);
+    sigaddset(&set, kSuspendSignal);
+    for (int dsig : kDeliverableDarwinSigs) {
+      int lsig = proc::darwin_signal_to_linux(dsig);
+      if (lsig > 0) sigaddset(&set, lsig);
+    }
+    return set;
+  }();
+  sigset_t old;
+  pthread_sigmask(SIG_BLOCK, &kHostBlockSet, &old);
   int r = pthread_create(t, attr, main, arg);
   pthread_sigmask(SIG_SETMASK, &old, nullptr);
   return r;
@@ -121,11 +129,10 @@ struct Retired {
 constexpr int kMaxRetired = 256;
 Retired g_retired[kMaxRetired];
 int g_nretired = 0;
-std::atomic<int> g_retired_lock{0};
+alignas(128) Lock g_retired_lock;
 
 struct RetiredHold {
-  RetiredHold() { while (g_retired_lock.exchange(1, std::memory_order_acquire)) sched_yield(); }
-  ~RetiredHold() { g_retired_lock.store(0, std::memory_order_release); }
+  Hold h{g_retired_lock};
 };
 
 bool thread_gone(int32_t tid) { return syscall(SYS_tgkill, getpid(), tid, 0) != 0 && errno == ESRCH; }
@@ -666,10 +673,13 @@ void thread_retire() {
 void threads_retired_reset() {
   // After fork: the list's lock may have been held by a thread that is not here. The
   // blocks listed are threads' of the parent, gone here: the next new threads take them.
-  g_retired_lock.store(0);
-  // The threads of the parent but this one are not here.
-  for (auto& slot : g_live)
-    if (slot.load() != g_tls_th) slot.store(nullptr);
+  new (&g_retired_lock) Lock();
+  // The threads of the parent but this one are not here; skip already-null slots to avoid
+  // dirtying untouched pages via COW faults on every fork.
+  for (auto& slot : g_live) {
+    ThreadHost* cur = slot.load(std::memory_order_relaxed);
+    if (cur && cur != g_tls_th) slot.store(nullptr, std::memory_order_relaxed);
+  }
 }
 
 bool thread_registered(const ThreadHost* th) { return live_has(th); }
@@ -684,14 +694,17 @@ uint32_t live_threads(LiveThread* out, uint32_t max) {
     if (!th || n >= max) continue;
     uint32_t port = __atomic_load_n(&th->thread_port, __ATOMIC_ACQUIRE);
     if (!port) continue;
-    // The key of the port its name stands for now: thread_self_trap gives a thread that let go
-    // of its port a new one. With the name gone, the key seen last still finds the port, if it
-    // lives.
-    uint64_t key = ipc::kobject_key(port, mig::Kobj::kThread);
-    if (key)
-      __atomic_store_n(&th->thread_port_key, key, __ATOMIC_RELEASE);
-    else
-      key = __atomic_load_n(&th->thread_port_key, __ATOMIC_ACQUIRE);
+    uint64_t key = __atomic_load_n(&th->thread_port_key, __ATOMIC_ACQUIRE);
+    if (!key) {
+      uint64_t derived = ipc::kobject_key(port, mig::Kobj::kThread);
+      if (derived) {
+        uint64_t expected = 0;
+        key = __atomic_compare_exchange_n(&th->thread_port_key, &expected, derived, false,
+                                          __ATOMIC_RELEASE, __ATOMIC_ACQUIRE)
+                  ? derived
+                  : expected;
+      }
+    }
     if (key) out[n++] = {port, key};
   }
   return n;
@@ -1132,7 +1145,7 @@ extern "C" ThreadHost* idroid_thread_host_for_enter() {
 
 extern "C" void idroid_fast_svc_dispatch(ThreadHost* th, ucontext_t* uc) {
   call_enter(th, uc);
-  trap::dispatch(uc);
+  trap::dispatch(uc, th);
   call_leave(th, uc);
 }
 
@@ -1193,18 +1206,29 @@ extern "C" void idroid_signal_dispatch(int sig, siginfo_t* si, void* ctx) {
     else __atomic_fetch_or(&g_pending_guest_sigs, bit, __ATOMIC_RELEASE);
     return;
   }
-  // A write into memory that is being made shareable: it waited, and goes again.
-  if (sig == SIGSEGV && vm::write_held(reinterpret_cast<uint64_t>(si->si_addr))) return;
-  // Lazily realize a cross-task mach_vm_map / mach_vm_remap published into this task.
-  if (sig == SIGSEGV && memobj::on_remote_fault(reinterpret_cast<uint64_t>(si->si_addr))) return;
-  // A write into a write-protected CoW snapshot range: restore writability and retry.
-  if (sig == SIGSEGV &&
-      memobj::handle_write_fault(sig, si->si_code, pc, reinterpret_cast<uint64_t>(si->si_addr))) return;
+  if (sig == SIGSEGV) {
+    // Preserve host errno if a synchronous fault happens inside a kernel syscall helper.
+    const int saved_errno = errno;
+    const uint64_t faddr = reinterpret_cast<uint64_t>(si->si_addr);
+    // A write into memory that is being made shareable: it waited, and goes again.
+    // Lazily realize a cross-task mach_vm_map / mach_vm_remap published into this task.
+    // A write into a write-protected CoW snapshot range: restore writability and retry.
+    const bool handled = vm::write_held(faddr) || memobj::on_remote_fault(faddr) ||
+                         memobj::handle_write_fault(sig, si->si_code, pc, faddr);
+    errno = saved_errno;
+    if (handled) return;
+  }
   // A fault accessing a guest word in store32 or cas32 returns -1.
   if ((sig == SIGSEGV || sig == SIGBUS) &&
       pc >= reinterpret_cast<uint64_t>(idroid_guest_word_fault_lo) &&
       pc < reinterpret_cast<uint64_t>(idroid_guest_word_fault_hi)) {
     uc->uc_mcontext.pc = reinterpret_cast<uint64_t>(idroid_guest_word_recover);
+    return;
+  }
+  // A fault on the leaf fast-path ulock mismatch load falls back to the slow path cleanly.
+  if ((sig == SIGSEGV || sig == SIGBUS) &&
+      pc == reinterpret_cast<uint64_t>(idroid_fast_ulock_load)) {
+    uc->uc_mcontext.pc = reinterpret_cast<uint64_t>(idroid_fast_svc_slow);
     return;
   }
   if (!vm::in_guest(pc)) {
@@ -1244,7 +1268,7 @@ extern "C" void idroid_signal_dispatch(int sig, siginfo_t* si, void* ctx) {
     case SIGSYS: {
       ThreadHost* th = current_thread();
       if (th) call_enter(th, uc);
-      trap::dispatch(uc);
+      trap::dispatch(uc, th);
       if (th) {
         call_leave(th, uc);
         // Linux rt_sigreturn restores uc_sigmask on return from SIGSYS; mirror the
@@ -1269,21 +1293,27 @@ extern "C" void idroid_signal_dispatch(int sig, siginfo_t* si, void* ctx) {
   trap::guest_crashed(sig);
 }
 
-void probe_add(uint64_t addr, int hits, int reg, int64_t off, int64_t off2) {
-  if (g_nprobes < 64) g_probes[g_nprobes++] = {addr, 0, 0, hits, false, false, reg, off, off2};
-}
-
 bool g_probes_on = false;
 std::atomic<uint32_t> g_probe_traps{0};
 uint32_t g_probe_after = 2000;  // --probe-after N: arm at the program's Nth trap
 extern int g_npokes;
 void probes_arm();
+static inline void sync_probes_active() {
+  log_set_probes_active(g_probes_on && (g_nprobes > 0 || g_npokes > 0));
+}
+
+void probe_add(uint64_t addr, int hits, int reg, int64_t off, int64_t off2) {
+  if (g_nprobes < 64) g_probes[g_nprobes++] = {addr, 0, 0, hits, false, false, reg, off, off2};
+  sync_probes_active();
+}
+
 void probes_enable(bool on) {
   g_probes_on = on;
   g_probe_traps = 0;  // counted from this program's start
+  sync_probes_active();
 }
 bool probes_configured() { return g_nprobes > 0 || g_npokes > 0; }
-void probe_tick() {
+void probe_tick_slow() {
   if (g_probes_on && (g_nprobes || g_npokes) && g_probe_traps.fetch_add(1) == g_probe_after) probes_arm();
 }
 
@@ -1294,6 +1324,7 @@ Poke g_pokes[16];
 int g_npokes = 0;
 void poke_add(uint64_t addr, uint32_t insn) {
   if (g_npokes < 16) g_pokes[g_npokes++] = {addr, insn};
+  sync_probes_active();
 }
 
 void probes_arm() {

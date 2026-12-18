@@ -32,7 +32,7 @@ struct Sys {
   static Sys fail(int e) { return {e, 0, 0}; }
 };
 
-void dispatch(ucontext_t* uc);
+void dispatch(ucontext_t* uc, ThreadHost* th = nullptr);
 [[noreturn]] void guest_crashed(int sig);
 
 // The guest's memory as XNU's copyin/copyout reach it (bsd_sysctl.cpp): false where the
@@ -55,6 +55,7 @@ void reset_sync_after_fork();
 // NECP result readiness and lifetime (bsd_net.cpp).
 bool net_ipv4_route();
 void necp_route_event();
+bool necp_has_route_watch();
 void necp_route_tick();
 void necp_duplicated(int from, int to, bool clofork = false, bool fileport = false);
 int necp_clofork(int fd, int flags = -1);
@@ -67,6 +68,17 @@ void necp_reset(NecpReset how);
 // The value of an entitlement in a program's code signature (codesign.cpp): false when it
 // is absent or false; otherwise out gets its first string, or "true".
 bool entitlement(const char* guest_path, const char* key, char* out, size_t cap);
+void codesign_before_fork();
+void codesign_after_fork(bool child);
+
+// Shared (fsid, inode) -> guest path cache in shm (bsd_fs.cpp), used by fsgetpath /
+// openbyid_np to resolve file-reference URLs and bookmarks across processes.
+void init_ino_cache();
+void record_inode_path(int32_t fsid, uint64_t ino, const char* guest_path, bool listed = false);
+void note_inode_path(int32_t fsid, uint64_t ino, const char* guest_path);
+bool lookup_inode_path(int32_t fsid, uint64_t ino, char* out, size_t cap);
+bool lookup_local_inode_path(int32_t fsid, uint64_t ino, char* out, size_t cap);
+bool find_inode_path(int32_t fsid, uint64_t ino, char* out, size_t cap);
 
 // The device number of the volume a file is on (bsd_fs.cpp): what stat's st_dev, the
 // first word of an fsid (statfs, getattrlist) and dyld's file identities all are, one per

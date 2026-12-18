@@ -10,16 +10,20 @@
 //                 'IDLV' live (1: the layer shows the guest's picture; 0: the app shows its own)
 //                 'IDFR' pictures drawn, in so many milliseconds (about once a second, while they come)
 //   from the app: 'IDSH' showing (1: its window is on screen)
+#import <CoreVideo/CoreVideo.h>
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/QuartzCore.h>
 #import <objc/message.h>
+#include <dispatch/dispatch.h>
 
 #include <errno.h>
+#include <mach/mach_time.h>
 #include <poll.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/un.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <atomic>
@@ -27,6 +31,7 @@
 #include <thread>
 
 #include "display_out.hpp"
+#include "reims_vgpu.h"
 
 typedef uint32_t CGSConnectionID;
 extern "C" CGSConnectionID CGSMainConnectionID(void);
@@ -45,21 +50,119 @@ constexpr uint32_t kRate = 0x49444652;     // 'IDFR'
 
 bool send_packet(int fd, uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
   const uint32_t words[4] = {a, b, c, d};
-  return fd >= 0 && send(fd, words, sizeof words, 0) == static_cast<ssize_t>(sizeof words);
+  return fd >= 0 && send(fd, words, sizeof words, MSG_DONTWAIT) == static_cast<ssize_t>(sizeof words);
 }
+
+uint64_t monotonic_raw_ns() {
+  struct timespec ts {};
+  clock_gettime(CLOCK_MONOTONIC_RAW, &ts);
+  return static_cast<uint64_t>(ts.tv_sec) * 1000000000ull + static_cast<uint64_t>(ts.tv_nsec);
+}
+
 }  // namespace
 
 struct DisplayOut::Impl {
   void (*say)(const char* fmt, ...);
   CAContext* context = nil;
   CAMetalLayer* layer = nil;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+  CVDisplayLinkRef display_link = nullptr;
+#pragma clang diagnostic pop
   int listener = -1;
   std::mutex lock;
   int app = -1;  // lock held
   std::atomic<bool> showing{false};
+  std::atomic<bool> link_running{false};
+  std::atomic<bool> start_pending{false};
+  std::atomic<bool> pause_pending{false};
+  std::atomic<uint64_t> last_present_ns{0};
   bool live = false;  // lock held
-  uint32_t drawn = 0;  // pictures since `drawn_since` (the present lock's, gpu-host.cpp)
-  CFTimeInterval drawn_since = 0;
+  uint32_t drawn = 0;  // pictures since `drawn_since_ns` (the present lock's, gpu-host.cpp)
+  uint64_t drawn_since_ns = 0;
+
+  void set_vsync_active(bool active) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    if (display_link) {
+      if (active) {
+        if (!link_running.exchange(true, std::memory_order_acq_rel)) {
+          CVDisplayLinkStart(display_link);
+        }
+      } else {
+        if (link_running.exchange(false, std::memory_order_acq_rel)) {
+          CVDisplayLinkStop(display_link);
+        }
+      }
+    }
+#pragma clang diagnostic pop
+    if (!active) rvg_macos_note_vsync(0, 0);
+  }
+
+  void ensure_vsync_running() {
+    if (!showing.load(std::memory_order_acquire) || link_running.load(std::memory_order_acquire)) return;
+    if (start_pending.exchange(true, std::memory_order_acq_rel)) return;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
+      {
+        std::lock_guard<std::mutex> hold(lock);
+        if (showing.load(std::memory_order_acquire)) set_vsync_active(true);
+      }
+      start_pending.store(false, std::memory_order_release);
+    });
+  }
+
+  void pause_vsync_if_idle() {
+    {
+      std::lock_guard<std::mutex> hold(lock);
+      const uint64_t now_raw = monotonic_raw_ns();
+      const uint64_t last = last_present_ns.load(std::memory_order_relaxed);
+      if (link_running.load(std::memory_order_acquire) && now_raw > last && now_raw - last > 1'900'000'000ull) {
+        set_vsync_active(false);
+      }
+    }
+    pause_pending.store(false, std::memory_order_release);
+  }
+
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+  static CVReturn on_display_vsync(CVDisplayLinkRef, const CVTimeStamp* now_ts, const CVTimeStamp* out_ts,
+                                   CVOptionFlags, CVOptionFlags*, void* ctx) {
+    static mach_timebase_info_data_t tb = [] {
+      mach_timebase_info_data_t info{1, 1};
+      mach_timebase_info(&info);
+      if (!info.numer) info.numer = 1;
+      if (!info.denom) info.denom = 1;
+      return info;
+    }();
+    if (!out_ts || !(out_ts->flags & kCVTimeStampHostTimeValid)) return kCVReturnSuccess;
+    const uint64_t now_ticks = mach_absolute_time();
+    const uint64_t now_raw = monotonic_raw_ns();
+    const int64_t dt_ticks = static_cast<int64_t>(out_ts->hostTime) - static_cast<int64_t>(now_ticks);
+    const int64_t dt_ns = (dt_ticks * static_cast<int64_t>(tb.numer)) / static_cast<int64_t>(tb.denom);
+    if (dt_ns <= -50'000'000 || dt_ns >= 100'000'000) return kCVReturnSuccess;
+    uint64_t period_ns = 0;
+    if ((out_ts->flags & kCVTimeStampVideoRefreshPeriodValid) && out_ts->videoTimeScale > 0 &&
+        out_ts->videoRefreshPeriod > 0) {
+      period_ns = static_cast<uint64_t>(out_ts->videoRefreshPeriod) * 1000000000ull /
+                  static_cast<uint64_t>(out_ts->videoTimeScale);
+    }
+    const uint64_t target_ns = dt_ns >= 0
+        ? now_raw + static_cast<uint64_t>(dt_ns)
+        : (now_raw > static_cast<uint64_t>(-dt_ns) ? now_raw - static_cast<uint64_t>(-dt_ns) : 0);
+    if (target_ns > 0) rvg_macos_note_vsync(target_ns, period_ns);
+    if (ctx) {
+      auto* d = static_cast<Impl*>(ctx);
+      const uint64_t last = d->last_present_ns.load(std::memory_order_relaxed);
+      if (now_raw > last && now_raw - last > 2'000'000'000ull &&
+          !d->pause_pending.exchange(true, std::memory_order_acq_rel)) {
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+          d->pause_vsync_if_idle();
+        });
+      }
+    }
+    return kCVReturnSuccess;
+  }
+#pragma clang diagnostic pop
 
   void serve() {
     for (;;) {
@@ -91,13 +194,19 @@ struct DisplayOut::Impl {
         if (got < sizeof words) break;
         if (words[0] == kShowing) {
           const bool now = words[1] != 0;
-          if (showing.exchange(now) != now) say("the display: the app %s", now ? "shows it" : "hides it");
+          if (showing.exchange(now) != now) {
+            if (now) last_present_ns.store(monotonic_raw_ns(), std::memory_order_relaxed);
+            std::lock_guard<std::mutex> hold(lock);
+            set_vsync_active(now);
+            say("the display: the app %s", now ? "shows it" : "hides it");
+          }
         }
       }
       std::lock_guard<std::mutex> hold(lock);
       if (app == fd) {
         app = -1;
         showing.store(false);
+        set_vsync_active(false);
         say("the display: the app is gone");
       }
       close(fd);
@@ -124,9 +233,21 @@ bool DisplayOut::start(uint32_t width, uint32_t height, const std::string& socke
     d.layer.bounds = CGRectMake(0, 0, width, height);
     d.layer.contentsScale = 1;
     d.layer.drawableSize = CGSizeMake(width, height);
+    d.layer.opaque = YES;
+    d.layer.maximumDrawableCount = 2;
+    // The layer lives in a remote CAContext composited tear-free by WindowServer on hardware vsync,
+    // and iOS RefreshGrid is already phase-locked via CVDisplayLink. Disabling Metal-side display
+    // sync removes ~20 ms of double-vsync queueing latency (26 ms -> 5 ms p50 to WindowServer).
+    d.layer.displaySyncEnabled = NO;
     d.context.layer = d.layer;
     [CATransaction commit];
     [CATransaction flush];
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    if (CVDisplayLinkCreateWithActiveCGDisplays(&d.display_link) == kCVReturnSuccess && d.display_link) {
+      CVDisplayLinkSetOutputCallback(d.display_link, Impl::on_display_vsync, &d);
+    }
+#pragma clang diagnostic pop
   }
   sockaddr_un addr = {};
   addr.sun_family = AF_UNIX;
@@ -146,6 +267,17 @@ bool DisplayOut::start(uint32_t width, uint32_t height, const std::string& socke
   return true;
 }
 
+void DisplayOut::prewarm() {
+  // Warm up Metal's driver and default device asynchronously while the Linux guest boots so
+  // rvg_graphics_device_create at kHello does not stall waiting for first-time Metal init.
+  std::thread([] {
+    @autoreleasepool {
+      id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
+      (void)dev;
+    }
+  }).detach();
+}
+
 void* DisplayOut::window() const { return (__bridge void*)impl_->layer; }
 
 bool DisplayOut::showing() { return impl_->showing.load(); }
@@ -153,16 +285,22 @@ bool DisplayOut::showing() { return impl_->showing.load(); }
 // Live is told by the copy notice (set_live); this counts the pictures, for the app's status.
 void DisplayOut::note_presented() {
   Impl& d = *impl_;
-  const CFTimeInterval now = CACurrentMediaTime();
-  if (now - d.drawn_since > 2) d.drawn = 0, d.drawn_since = now;  // after a still screen
+  const uint64_t now_ns = monotonic_raw_ns();
+  d.last_present_ns.store(now_ns, std::memory_order_relaxed);
+  d.ensure_vsync_running();
+  if (d.drawn_since_ns == 0 || now_ns - d.drawn_since_ns > 2'000'000'000ull) {
+    d.drawn = 0;
+    d.drawn_since_ns = now_ns;  // after a still screen
+  }
   ++d.drawn;
-  if (now - d.drawn_since < 1) return;
-  const auto ms = static_cast<uint32_t>((now - d.drawn_since) * 1000);
+  if (now_ns - d.drawn_since_ns < 1'000'000'000ull) return;
+  const auto ms = static_cast<uint32_t>((now_ns - d.drawn_since_ns) / 1'000'000ull);
   {
     std::lock_guard<std::mutex> hold(d.lock);
     send_packet(d.app, kRate, d.drawn, ms, 0);
   }
-  d.drawn = 0, d.drawn_since = now;
+  d.drawn = 0;
+  d.drawn_since_ns = now_ns;
 }
 
 void DisplayOut::resize(uint32_t width, uint32_t height) {

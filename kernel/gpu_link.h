@@ -11,6 +11,7 @@
 // (kOpen), the others join it (kAttach). The client lives until one of its connections ends,
 // which is the process's close of it, or its death.
 #pragma once
+#include <atomic>
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
@@ -129,6 +130,25 @@ enum Op : uint32_t {
   // ring) as a VtHostMessage and its bytes, to every listener alike: the listener routes them.
   // out[0] is the serial of the last one sent before it: the first it gets is the next.
   kVtListen = 17,
+
+  // Compound display swap: performs waits, host present (if surface != 0), previous-swap signals,
+  // and (when present copied the surface) current-swap signals in a single host RPC round-trip.
+  // Payload is SwapReq followed by (n_waits + n_prev_signals + n_curr_signals) SwapEvent entries.
+  // Reply: out[0] = on_host (0/1), out[1] = copied (0/1), out[2] = wait_timeout_mask.
+  kSwap = 18,
+  // Persistent doorbell stream for waking gpu-host's shared-memory RPC workers when parked.
+  kShmDoorbell = 19,
+  // Closes a pure-SHM client opened via kOpen over SHM (no persistent vsock connection).
+  kClose = 20,
+};
+
+struct SwapEvent {
+  uint64_t name, value;
+};
+struct SwapReq {
+  uint32_t surface, wait_ms;
+  uint16_t n_waits, n_prev_signals, n_curr_signals, reserved;
+  uint64_t since_ns, period_ns, panel;
 };
 
 // A surface a VtSend lends: in place in the surface RAM, `length` bytes from `at`.
@@ -184,5 +204,73 @@ struct Reply {
   uint64_t map_size;
   uint64_t out[kScalars];
 };
+
+// Shared-memory GPU RPC ring living at the top of the 1 GiB GPU huge page when guest RAM is
+// shared with gpu-host. Bypasses virtio-vsock / libkrun muxer / AF_UNIX for hot GPU RPCs and
+// carries per-client completion wake counters so WaitCompletions never touches vsock.
+inline constexpr uint32_t kShmRpcMagic = 0x52504353u;  // "SRPC"
+inline constexpr uint32_t kShmRpcVersion = 3u;
+inline constexpr uint32_t kShmRpcSlots = 31u;
+inline constexpr uint32_t kShmClientWakes = 64u;
+inline constexpr uint32_t kShmRpcStructMax = 4096u;
+inline constexpr uint32_t kShmRpcSlotSize = 16384u;
+inline constexpr uint32_t kShmRpcSize = (kShmRpcSlots + 1u) * kShmRpcSlotSize;  // 512 KiB
+
+struct alignas(128) ShmClientWake {
+  std::atomic<uint64_t> wakes;     // latest host completion wake count
+  std::atomic<uint32_t> closed;    // 0=open, 1=closed
+  std::atomic<uint32_t> sleeping;  // count of guest threads waiting on this client
+  uint64_t client_id;              // host client id owning this wake slot
+  uint8_t pad[128 - 24];
+};
+static_assert(sizeof(ShmClientWake) == 128);
+static_assert(std::atomic<uint64_t>::is_always_lock_free);
+
+struct alignas(128) ShmRpcSlot {
+  std::atomic<uint32_t> state;           // 0=free, 1=submitted, 2=done
+  uint32_t owner_pid;
+  uint32_t flags;
+  std::atomic<uint32_t> guest_sleeping;  // 1 when guest caller is sleeping in futex
+  Request rq;
+  Reply rp;
+  uint8_t struct_in[kShmRpcStructMax];
+  uint8_t struct_out[kShmRpcStructMax];
+  uint8_t pad[kShmRpcSlotSize - 16 - sizeof(Request) - sizeof(Reply) - 2 * kShmRpcStructMax];
+};
+static_assert(sizeof(ShmRpcSlot) == kShmRpcSlotSize);
+static_assert(std::atomic<uint32_t>::is_always_lock_free);
+
+struct alignas(128) ShmRpcRing {
+  uint32_t magic;
+  uint32_t version;
+  uint32_t num_slots;
+  uint32_t reserved0;
+  std::atomic<uint32_t> free_mask;
+  uint8_t pad0[128 - 20];
+
+  std::atomic<uint32_t> fast_submitted_mask;
+  uint8_t pad1[128 - 4];
+
+  std::atomic<uint32_t> slow_submitted_mask;
+  uint8_t pad2[128 - 4];
+
+  std::atomic<uint32_t> host_sleeping;
+  uint8_t pad3[128 - 4];
+
+  std::atomic<uint32_t> host_alive;
+  uint8_t pad4[128 - 4];
+
+  std::atomic<uint32_t> done_mask;
+  uint8_t pad5[128 - 4];
+
+  std::atomic<uint64_t> client_wake_mask;
+  uint8_t pad6[128 - 8];
+
+  ShmClientWake client_wakes[kShmClientWakes];
+  uint8_t pad7[kShmRpcSlotSize - 896 - sizeof(client_wakes)];
+
+  ShmRpcSlot slots[kShmRpcSlots];
+};
+static_assert(sizeof(ShmRpcRing) == kShmRpcSize);
 
 }  // namespace idroid::gpulink

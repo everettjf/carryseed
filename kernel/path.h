@@ -4,12 +4,87 @@
 // resolved here, component by component, so that absolute link targets stay inside the
 // root (the firmware has many: /var -> private/var, /System/Cryptexes/OS -> ...).
 #pragma once
+#include <atomic>
 #include <cstddef>
+#include <cstdint>
 #include <cstring>
+
+struct stat;
 
 namespace idroid::path {
 
 inline constexpr size_t kMax = 4096;
+
+// Fast decimal formatters for hot /proc and shm paths (avoids __vfprintf overhead).
+inline char* append_u64(char* dst, char* end, uint64_t v) {
+  char tmp[24];
+  int n = 0;
+  do {
+    tmp[n++] = static_cast<char>('0' + (v % 10));
+    v /= 10;
+  } while (v);
+  while (n > 0 && dst < end) *dst++ = tmp[--n];
+  return dst;
+}
+
+inline char* append_int(char* dst, char* end, int v) {
+  if (v < 0) {
+    if (dst < end) *dst++ = '-';
+    return append_u64(dst, end, static_cast<uint64_t>(-static_cast<int64_t>(v)));
+  }
+  return append_u64(dst, end, static_cast<uint64_t>(v));
+}
+
+inline char* append_str(char* dst, char* end, const char* s, size_t len) {
+  const size_t room = dst < end ? static_cast<size_t>(end - dst) : 0;
+  const size_t n = len < room ? len : room;
+  if (n) memcpy(dst, s, n);
+  return dst + n;
+}
+
+inline void format_proc_self_fd(char* dst, size_t cap, int fd) {
+  if (!cap) return;
+  char* end = dst + cap - 1;
+  char* p = append_str(dst, end, "/proc/self/fd/", 14);
+  p = append_int(p, end, fd);
+  *p = '\0';
+}
+
+inline void format_proc_self_fdinfo(char* dst, size_t cap, int fd) {
+  if (!cap) return;
+  char* end = dst + cap - 1;
+  char* p = append_str(dst, end, "/proc/self/fdinfo/", 18);
+  p = append_int(p, end, fd);
+  *p = '\0';
+}
+
+inline void format_proc_pid(char* dst, size_t cap, int pid, const char* suffix) {
+  if (!cap) return;
+  char* end = dst + cap - 1;
+  char* p = append_str(dst, end, "/proc/", 6);
+  p = append_int(p, end, pid);
+  p = append_str(p, end, suffix, strlen(suffix));
+  *p = '\0';
+}
+
+inline void format_proc_pid_fd(char* dst, size_t cap, int pid, int fd) {
+  if (!cap) return;
+  char* end = dst + cap - 1;
+  char* p = append_str(dst, end, "/proc/", 6);
+  p = append_int(p, end, pid);
+  p = append_str(p, end, "/fd/", 4);
+  p = append_int(p, end, fd);
+  *p = '\0';
+}
+
+inline void format_shm_mem(char* dst, size_t cap, const char* shm, int id) {
+  if (!cap) return;
+  char* end = dst + cap - 1;
+  char* p = append_str(dst, end, shm, strlen(shm));
+  p = append_str(p, end, "/mem-", 5);
+  p = append_int(p, end, id);
+  *p = '\0';
+}
 
 // True when a guest path carries Darwin's "/.nofollow/" prefix (XNU CN_NOFOLLOW_ANY).
 inline bool has_nofollow_prefix(const char* guest) {
@@ -17,6 +92,11 @@ inline bool has_nofollow_prefix(const char* guest) {
 }
 
 void set_root(const char* host_root);
+// Initializes the root-scoped shared path/xattr cache generation counters (<root>/../.ikernel-fsgen).
+// Disables mutable path/xattr caching if the shared generation file cannot be opened or mapped.
+void init_cache();
+// Invalidates all cached parent-directory resolutions across every guest process.
+void invalidate_cache();
 // roothide (--roothide): its jbroot as iOS sees it. A directory in it, or in its second
 // directory (/var/mobile/Containers/Shared/AppGroup/ of the same name), that has no ".jbroot"
 // of its own resolves one as a link to the jbroot, as roothide's runtime gives every
@@ -51,7 +131,13 @@ void fork_child();
 // no_link_anywhere, when true, applies the same restriction for explicit flags such as
 // FSOPT_NOFOLLOW_ANY.
 int resolve(const char* guest, bool follow_last, char* host_out, char* guest_out = nullptr,
-            const char* base_guest = nullptr, bool no_link_anywhere = false);
+            const char* base_guest = nullptr, bool no_link_anywhere = false,
+            struct ::stat* st_out = nullptr, bool* have_st = nullptr);
+
+// Fast parent-directory lookup without lstat on the leaf: returns true and populates host_out
+// when the parent directory is cached in t_dir_cache and the resulting path is not under /dev/.
+// Callers using this for open(2) MUST pass O_NOFOLLOW and fall back to resolve() on ELOOP/ENOENT.
+bool fast_open_candidate(const char* guest, char* host_out);
 
 // Resolved host paths. After link fails, return the Linux errno or zero for
 // a shared WebKit cache body (NetworkCache on iOS, WebKitCache on macOS).

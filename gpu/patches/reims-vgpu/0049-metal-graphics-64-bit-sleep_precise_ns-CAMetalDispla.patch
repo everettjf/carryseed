@@ -1,0 +1,493 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ryan Nair <ryan@swiftbyte.app>
+Date: Thu, 17 Dec 2026 14:23:49 -0500
+Subject: [PATCH] metal, graphics: 64-bit sleep_precise_ns, CAMetalDisplayLink
+ vsync lock, MTLBinaryArchive cache
+
+Signed-off-by: Ryan Nair <ryan@swiftbyte.app>
+---
+ crates/reims-vgpu-c/include/reims_vgpu.h  |   5 +
+ crates/reims-vgpu-c/src/window.rs         |  11 ++
+ crates/reims-vgpu-graphics/src/device.rs  |  97 +++++++---
+ crates/reims-vgpu-metal/src/gpu/device.rs | 205 +++++++++++++++++++++-
+ crates/reims-vgpu-metal/src/platform.rs   |   3 +-
+ 5 files changed, 290 insertions(+), 31 deletions(-)
+
+diff --git a/crates/reims-vgpu-c/include/reims_vgpu.h b/crates/reims-vgpu-c/include/reims_vgpu.h
+index 59529d1dfda8dac0344f4bffff73e79adcc67ddb..cba07463564a9785dc2d3b4e645fba0d7fd6a97b 100644
+--- a/crates/reims-vgpu-c/include/reims_vgpu.h
++++ b/crates/reims-vgpu-c/include/reims_vgpu.h
+@@ -794,6 +794,11 @@ void rvg_android_set_native_window(void *a_native_window);
+  * gives none; elsewhere it does nothing. */
+ void rvg_macos_set_metal_layer(void *ca_metal_layer);
+ 
++/* On macOS, reports the host display's upcoming vsync target presentation timestamp (in
++ * CLOCK_MONOTONIC_RAW nanoseconds) and refresh period from CAMetalDisplayLink so guest VBLANKs
++ * phase-lock to real compositor scanout. target_ns == 0 clears the phase back to synthetic. */
++void rvg_macos_note_vsync(uint64_t target_ns, uint64_t period_ns);
++
+ /* Switch the active Android display to a live ANativeWindow of the same size.
+  * Call outside the render thread. True means the old swapchain and Vulkan surface
+  * have been destroyed and the old reader may be deleted. Keep the new reader
+diff --git a/crates/reims-vgpu-c/src/window.rs b/crates/reims-vgpu-c/src/window.rs
+index f05404a66ea40b7c0cfcd16f21240c92dd3561ca..2109fe798717115e61e73a4e1f76d3903750063f 100644
+--- a/crates/reims-vgpu-c/src/window.rs
++++ b/crates/reims-vgpu-c/src/window.rs
+@@ -386,6 +386,17 @@ pub unsafe extern "C" fn rvg_macos_set_metal_layer(ca_metal_layer: *mut c_void)
+     })
+ }
+ 
++/// On macOS, reports the host display's upcoming vsync target presentation timestamp (in
++/// `CLOCK_MONOTONIC_RAW` nanoseconds) and refresh period from `CAMetalDisplayLink`, so the
++/// graphics device's refresh thread phase-locks guest `VBLANK`s to real compositor scanout.
++/// Passing `target_ns == 0` clears the host vsync phase and reverts to the synthetic timer.
++#[unsafe(no_mangle)]
++pub extern "C" fn rvg_macos_note_vsync(target_ns: u64, period_ns: u64) {
++    ffi::export(|| {
++        reims_vgpu_graphics::device::note_host_vsync(target_ns, period_ns);
++    })
++}
++
+ /// Replaces the active Android display's native window on its render thread. A true
+ /// result means the old swapchain and Vulkan surface are gone. The host keeps the
+ /// new reader alive while in use. On other hosts or without an active display,
+diff --git a/crates/reims-vgpu-graphics/src/device.rs b/crates/reims-vgpu-graphics/src/device.rs
+index 2b1b18e47244c53df60652029cc918688262ce01..e3a1642ab8320ccdb8c128f21b289708bffa478a 100644
+--- a/crates/reims-vgpu-graphics/src/device.rs
++++ b/crates/reims-vgpu-graphics/src/device.rs
+@@ -308,12 +308,10 @@ pub const REGION_SIZE: u64 = 1 << 30;
+ // BAR 5's bytes are named right past BAR 2's (`RGFX_FEATURE_EXT_DISPLAY_CONNECT`).
+ const _: () = assert!(RGFX_SCANOUTS_OFFSET == REGION_SIZE);
+ 
+-/// The longest the refresh thread sleeps at once: a longer wait for its next tick is slept in
+-/// parts, so the thread, which holds the region and the host's callbacks, sees the device's end
+-/// within this of it whatever the mode's refresh (the tests' is once in 1000 s). A refresh at
+-/// 20 Hz or more is one sleep, as before. Windows charges the region to the host's commit limit
+-/// whole for as long as it lives (`region.rs`).
+-const REFRESH_SLEEP_PART: Duration = Duration::from_millis(50);
++/// The longest the refresh thread sleeps at once (in nanoseconds): a longer wait for its next
++/// tick is slept in parts, so the thread, which holds the region and the host's callbacks, sees
++/// the device's end within this of it whatever the mode's refresh (the tests' is once in 1000 s).
++const REFRESH_SLEEP_PART_NS: u64 = 50_000_000;
+ 
+ /// How long a post waits for room in a full completion ring before it looks again, where nothing
+ /// wakes it sooner ([`Room`]): the guest makes room by moving the ring's consumer count, which
+@@ -6280,17 +6278,22 @@ impl Shared {
+             return;
+         };
+         let mut grid = RefreshGrid::new(now_ns());
+-        let part = u64::try_from(REFRESH_SLEEP_PART.as_nanos()).unwrap_or(u64::MAX);
+         while !self.ending() {
+             if self.wait_unplugged(display, shown) {
+                 grid = RefreshGrid::new(now_ns());
+                 continue;
+             }
+             let now = now_ns();
+-            let tick = grid.next(self.refresh_period_ns(shown), now);
++            let period = self.refresh_period_ns(shown);
++            let tick = if let Some(aligned) = host_vsync_next_tick(now, period) {
++                grid.snap(aligned);
++                aligned
++            } else {
++                grid.next(period, now)
++            };
+             let mut left = tick.saturating_sub(now);
+-            while left > part {
+-                sleep_precise(REFRESH_SLEEP_PART);
++            while left > REFRESH_SLEEP_PART_NS {
++                sleep_precise_ns(REFRESH_SLEEP_PART_NS);
+                 shown.woke();
+                 if self.ending() {
+                     return;
+@@ -6298,7 +6301,7 @@ impl Shared {
+                 left = tick.saturating_sub(now_ns());
+             }
+             if left > 0 {
+-                sleep_precise(Duration::from_nanos(left));
++                sleep_precise_ns(left);
+                 shown.woke();
+             }
+             if self.ending() {
+@@ -6464,6 +6467,11 @@ impl RefreshGrid {
+         Self { last: start }
+     }
+ 
++    /// Snaps the grid's last tick to a host-supplied display vsync timestamp.
++    pub(crate) fn snap(&mut self, tick: u64) {
++        self.last = tick;
++    }
++
+     /// The next tick's time, `period` after the last, or the grid's last tick not after `now`
+     /// where that one is past.
+     pub(crate) fn next(&mut self, period: u64, now: u64) -> u64 {
+@@ -6930,10 +6938,55 @@ fn submit_room() -> Vec<u8> {
+     sized(&event_header(RGFX_EVT_SUBMIT_ROOM))
+ }
+ 
+-/// Sleeps for `dur` using `mach_wait_until` on macOS (avoiding `nanosleep`'s Mach IPC
+-/// `clock_get_time` overhead on every 120 Hz tick) and `std::thread::sleep` elsewhere.
++/// Most recent host display vsync target presentation time (CLOCK_MONOTONIC_RAW ns) and period,
++/// updated by `rvg_macos_note_vsync` from macOS `CAMetalDisplayLink`.
++static HOST_VSYNC_TARGET_NS: AtomicU64 = AtomicU64::new(0);
++static HOST_VSYNC_PERIOD_NS: AtomicU64 = AtomicU64::new(0);
++
++/// Records the host display's next vsync target timestamp (in `CLOCK_MONOTONIC_RAW` nanoseconds)
++/// and refresh period so `refresh_thread` phase-locks guest `VBLANK`s to real compositor scanout.
++pub fn note_host_vsync(target_ns: u64, period_ns: u64) {
++    if target_ns == 0 {
++        HOST_VSYNC_TARGET_NS.store(0, Ordering::Release);
++        return;
++    }
++    if period_ns >= 2_000_000 && period_ns <= 100_000_000 {
++        HOST_VSYNC_PERIOD_NS.store(period_ns, Ordering::Relaxed);
++    }
++    HOST_VSYNC_TARGET_NS.store(target_ns, Ordering::Release);
++}
++
++/// Returns the next vsync-aligned tick strictly after `now` if a fresh host vsync timestamp was
++/// received within the last 150 ms; otherwise `None` (falling back to the synthetic grid).
++fn host_vsync_next_tick(now: u64, guest_period: u64) -> Option<u64> {
++    let target = HOST_VSYNC_TARGET_NS.load(Ordering::Acquire);
++    if target == 0 || now.abs_diff(target) > 150_000_000 {
++        return None;
++    }
++    let period = if guest_period > 0 {
++        guest_period
++    } else {
++        let host_p = HOST_VSYNC_PERIOD_NS.load(Ordering::Relaxed);
++        if host_p > 0 { host_p } else { 16_666_667 }
++    };
++    // Lead the compositor's presentation target by 1.5 ms so guest commit/present lands in the
++    // current frame's scanout window rather than missing it by a fraction of a millisecond.
++    let lead = (period / 5).min(1_500_000);
++    let anchor = target.saturating_sub(lead);
++    let tick = if anchor > now {
++        let steps_back = (anchor - now - 1) / period;
++        anchor - steps_back * period
++    } else {
++        let steps_fwd = (now - anchor) / period + 1;
++        anchor.saturating_add(steps_fwd.saturating_mul(period))
++    };
++    Some(tick)
++}
++
++/// Sleeps for `ns` nanoseconds using `mach_wait_until` on macOS (avoiding `nanosleep`'s Mach IPC
++/// and avoiding `Duration`/`u128` division `__udivmodti4` on every 120 Hz tick).
+ #[cfg(target_os = "macos")]
+-fn sleep_precise(dur: Duration) {
++fn sleep_precise_ns(ns: u64) {
+     #[repr(C)]
+     struct MachTimebaseInfo {
+         numer: u32,
+@@ -6953,11 +7006,13 @@ fn sleep_precise(dur: Duration) {
+         }
+         (u64::from(info.numer.max(1)), u64::from(info.denom.max(1)))
+     });
+-    let ns = u64::try_from(dur.as_nanos()).unwrap_or(u64::MAX);
+-    let ticks = match ns.checked_mul(denom) {
+-        Some(prod) => prod / numer,
+-        None => u64::try_from((u128::from(ns) * u128::from(denom)) / u128::from(numer))
+-            .unwrap_or(u64::MAX),
++    // Fast 64-bit path (always taken for Apple Silicon 125/3 and any sleep < ~50 years).
++    let ticks = if numer == 125 && denom == 3 && ns <= u64::MAX / 3 {
++        (ns * 3) / 125
++    } else if ns <= u64::MAX / denom {
++        (ns * denom) / numer
++    } else {
++        (ns / numer).saturating_mul(denom)
+     };
+     // SAFETY: `mach_absolute_time` and `mach_wait_until` take no pointers and cannot fail safely.
+     unsafe {
+@@ -6967,8 +7022,8 @@ fn sleep_precise(dur: Duration) {
+ }
+ 
+ #[cfg(not(target_os = "macos"))]
+-fn sleep_precise(dur: Duration) {
+-    std::thread::sleep(dur);
++fn sleep_precise_ns(ns: u64) {
++    std::thread::sleep(Duration::from_nanos(ns));
+ }
+ 
+ #[cfg(test)]
+diff --git a/crates/reims-vgpu-metal/src/gpu/device.rs b/crates/reims-vgpu-metal/src/gpu/device.rs
+index 45f66096c7c44046af2a98fffff60f7836b0d5cd..0230d9dec0481273bd88ca99a20a82494950789c 100644
+--- a/crates/reims-vgpu-metal/src/gpu/device.rs
++++ b/crates/reims-vgpu-metal/src/gpu/device.rs
+@@ -16,16 +16,22 @@
+ 
+ use std::collections::HashMap;
+ use std::ffi::c_void;
++use std::path::PathBuf;
+ use std::ptr::null_mut;
+-use std::sync::{Arc, LazyLock};
++use std::sync::atomic::{AtomicBool, Ordering};
++use std::sync::{Arc, Condvar, LazyLock, OnceLock};
++use std::time::{Duration, Instant};
+ 
+ use block2::{Block, RcBlock};
+ use dispatch2::{DispatchData, DispatchRetained, dispatch_block_t};
+ use objc2::rc::Retained;
+ use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject, Sel};
+ use objc2::{AnyThread as _, Message, sel};
+-use objc2_foundation::{NSData, NSError};
+-use objc2_metal::{MTLDevice, MTLGPUFamily, MTLPixelFormat, MTLResourceOptions};
++use objc2_foundation::{NSArray, NSData, NSError, NSString, NSURL};
++use objc2_metal::{
++    MTLBinaryArchive, MTLBinaryArchiveDescriptor, MTLDevice, MTLGPUFamily, MTLPixelFormat,
++    MTLResourceOptions,
++};
+ use reims_vgpu_vulkan::core::num::{ToU64, ToUsize};
+ use reims_vgpu_vulkan::core::platform::HostRange;
+ use reims_vgpu_vulkan::core::platform::caps::{
+@@ -768,16 +774,34 @@ impl GpuDevice<MetalPlatform> for MetalDevice {
+         }
+         let d = crate::platform::class_new(objc2_metal::MTLMeshRenderPipelineDescriptor::new);
+         desc::apply_full_mesh_render_pipeline(desc, &d);
++        let cache = binary_archive_for(self);
++        if let Some(c) = cache {
++            if d.binaryArchives().is_none_or(|a| a.is_empty()) {
++                d.setBinaryArchives(Some(&c.array));
++            }
++        }
++        let t0 = Instant::now();
+         let (device, descriptor) = (self.get(), d.get());
+         // SAFETY: `create_or_die`'s out-parameter.
+-        create_or_die(
++        let res = create_or_die(
+             "newRenderPipelineStateWithMeshDescriptor:options:reflection:error:",
+             |error| unsafe {
+                 DeviceSpi::newRenderPipelineStateWithMeshDescriptor_options_reflection_error(
+                     device, descriptor, 0, error,
+                 )
+             },
+-        )
++        );
++        if let (Ok(Some(_)), Some(c)) = (&res, cache) {
++            if t0.elapsed() >= BINARY_ARCHIVE_MISS_THRESHOLD {
++                if c.archive
++                    .addMeshRenderPipelineFunctionsWithDescriptor_error(d.get())
++                    .is_ok()
++                {
++                    c.mark_dirty();
++                }
++            }
++        }
++        res
+     }
+ 
+     /// Metal accepts preloads but has no descriptor setter for an install-name map.
+@@ -796,9 +820,16 @@ impl GpuDevice<MetalPlatform> for MetalDevice {
+         }
+         let d = crate::platform::class_new(objc2_metal::MTLComputePipelineDescriptor::new);
+         desc::apply_full_compute_pipeline(desc, &d);
++        let cache = binary_archive_for(self);
++        if let Some(c) = cache {
++            if d.binaryArchives().is_none_or(|a| a.is_empty()) {
++                d.setBinaryArchives(Some(&c.array));
++            }
++        }
++        let t0 = Instant::now();
+         let (device, descriptor) = (self.get(), d.get());
+         // SAFETY: `create_or_die`'s out-parameter.
+-        create_or_die(
++        let res = create_or_die(
+             "newComputePipelineStateWithDescriptor:options:reflection:error:",
+             |error| unsafe {
+                 DeviceSpi::newComputePipelineStateWithDescriptor_options_reflection_error(
+@@ -808,7 +839,18 @@ impl GpuDevice<MetalPlatform> for MetalDevice {
+                     error,
+                 )
+             },
+-        )
++        );
++        if let (Ok(Some(_)), Some(c)) = (&res, cache) {
++            if t0.elapsed() >= BINARY_ARCHIVE_MISS_THRESHOLD {
++                if c.archive
++                    .addComputePipelineFunctionsWithDescriptor_error(d.get())
++                    .is_ok()
++                {
++                    c.mark_dirty();
++                }
++            }
++        }
++        res
+     }
+ }
+ 
+@@ -879,14 +921,159 @@ fn render_pipeline_state_with_descriptor(
+     device: &MetalDevice,
+     descriptor: &MetalRenderPipelineDescriptor,
+ ) -> Result<Option<MetalRenderPipeline>, NsErrorText> {
++    let cache = binary_archive_for(device);
++    if let Some(c) = cache {
++        if descriptor.binaryArchives().is_none_or(|a| a.is_empty()) {
++            descriptor.setBinaryArchives(Some(&c.array));
++        }
++    }
++    let t0 = Instant::now();
+     let d = device.get();
+     // SAFETY: `create_or_die`'s out-parameter.
+-    create_or_die(
++    let res = create_or_die(
+         "newRenderPipelineStateWithDescriptor:error:",
+         |error| unsafe {
+             DeviceSpi::newRenderPipelineStateWithDescriptor_error(d, descriptor, error)
+         },
+-    )
++    );
++    if let (Ok(Some(_)), Some(c)) = (&res, cache) {
++        if t0.elapsed() >= BINARY_ARCHIVE_MISS_THRESHOLD {
++            if c.archive
++                .addRenderPipelineFunctionsWithDescriptor_error(descriptor.get())
++                .is_ok()
++            {
++                c.mark_dirty();
++            }
++        }
++    }
++    res
++}
++
++/// Compile times above this threshold indicate an actual AGX shader compile (cache miss) rather
++/// than an in-archive hit, so we record the pipeline in the persistent binary archive.
++const BINARY_ARCHIVE_MISS_THRESHOLD: Duration = Duration::from_micros(400);
++
++/// Process-wide persistent `MTLBinaryArchive` backed by `CARRYSEED_METAL_ARCHIVE`.
++struct BinaryArchiveCache {
++    archive: Obj<ProtocolObject<dyn MTLBinaryArchive>>,
++    array: Obj<NSArray<ProtocolObject<dyn MTLBinaryArchive>>>,
++    path: PathBuf,
++    dirty: AtomicBool,
++    save_lock: std::sync::Mutex<()>,
++    wake_lock: std::sync::Mutex<bool>,
++    wake_cv: Condvar,
++}
++
++static BINARY_ARCHIVE: OnceLock<Option<Arc<BinaryArchiveCache>>> = OnceLock::new();
++
++impl BinaryArchiveCache {
++    fn open(device: &MetalDevice) -> Option<Arc<Self>> {
++        let raw = std::env::var_os("CARRYSEED_METAL_ARCHIVE")?;
++        if raw.is_empty() || raw == "0" {
++            return None;
++        }
++        let path = PathBuf::from(raw);
++        if let Some(parent) = path.parent() {
++            let _ = std::fs::create_dir_all(parent);
++        }
++        let path_str = path.to_str()?;
++        let desc = MTLBinaryArchiveDescriptor::new();
++        let archive = if path.is_file() {
++            let ns_path = NSString::from_str(path_str);
++            let url = NSURL::fileURLWithPath(&ns_path);
++            desc.setUrl(Some(&url));
++            match device.get().newBinaryArchiveWithDescriptor_error(&desc) {
++                Ok(a) => a,
++                Err(_) => {
++                    // Driver/OS update or corrupt file: recreate a fresh archive.
++                    let _ = std::fs::remove_file(&path);
++                    desc.setUrl(None);
++                    device.get().newBinaryArchiveWithDescriptor_error(&desc).ok()?
++                }
++            }
++        } else {
++            device.get().newBinaryArchiveWithDescriptor_error(&desc).ok()?
++        };
++        let array = NSArray::from_slice(&[archive.as_ref()]);
++        let cache = Arc::new(Self {
++            archive: Obj::from_retained(archive),
++            array: Obj::from_retained(array),
++            path,
++            dirty: AtomicBool::new(false),
++            save_lock: std::sync::Mutex::new(()),
++            wake_lock: std::sync::Mutex::new(false),
++            wake_cv: Condvar::new(),
++        });
++        let bg = Arc::clone(&cache);
++        let _ = std::thread::Builder::new()
++            .name("reims-vgpu.metal-archive".into())
++            .spawn(move || bg.save_loop());
++        Some(cache)
++    }
++
++    fn mark_dirty(&self) {
++        if !self.dirty.swap(true, Ordering::Release) {
++            if let Ok(mut pending) = self.wake_lock.lock() {
++                *pending = true;
++                self.wake_cv.notify_one();
++            }
++        }
++    }
++
++    fn save_loop(&self) {
++        loop {
++            {
++                let Ok(mut pending) = self.wake_lock.lock() else {
++                    return;
++                };
++                while !*pending {
++                    let Ok(guard) = self.wake_cv.wait(pending) else {
++                        return;
++                    };
++                    pending = guard;
++                }
++                *pending = false;
++            }
++            // Debounce burst of first-time compiles during boot/app launch before writing to disk.
++            std::thread::sleep(Duration::from_secs(3));
++            self.flush();
++        }
++    }
++
++    fn flush(&self) {
++        if !self.dirty.swap(false, Ordering::AcqRel) {
++            return;
++        }
++        let Ok(_guard) = self.save_lock.lock() else {
++            return;
++        };
++        let tmp = self.path.with_extension(format!("tmp.{}", std::process::id()));
++        let Some(tmp_str) = tmp.to_str() else {
++            return;
++        };
++        let ns_tmp = NSString::from_str(tmp_str);
++        let url = NSURL::fileURLWithPath(&ns_tmp);
++        if self.archive.serializeToURL_error(&url).is_ok() {
++            if std::fs::rename(&tmp, &self.path).is_err() {
++                let _ = std::fs::remove_file(&tmp);
++            }
++        } else {
++            let _ = std::fs::remove_file(&tmp);
++        }
++    }
++}
++
++fn binary_archive_for(device: &MetalDevice) -> Option<&'static BinaryArchiveCache> {
++    BINARY_ARCHIVE
++        .get_or_init(|| BinaryArchiveCache::open(device))
++        .as_deref()
++}
++
++/// Flushes any newly compiled Metal pipelines in the persistent `MTLBinaryArchive` to disk.
++pub(crate) fn flush_binary_archive() {
++    if let Some(Some(cache)) = BINARY_ARCHIVE.get() {
++        cache.flush();
++    }
+ }
+ 
+ /// `newSamplerStateWithDescriptor:`.
+diff --git a/crates/reims-vgpu-metal/src/platform.rs b/crates/reims-vgpu-metal/src/platform.rs
+index f357a79a9986edd493ffba4709ba3d05d83e059f..0eb7f1ea63bdc2ce6ad7e7f57f30e8f3555a2861 100644
+--- a/crates/reims-vgpu-metal/src/platform.rs
++++ b/crates/reims-vgpu-metal/src/platform.rs
+@@ -253,8 +253,9 @@ impl Platform for MetalPlatform {
+     /// Native dispatches have no runtime specialization key.
+     type DispatchVariant = ();
+ 
+-    /// No translation workers or driver exit restrictions on native Metal.
++    /// Flush any newly compiled pipelines in the persistent `MTLBinaryArchive` on shutdown.
+     fn quiesce(&self, _bound: std::time::Duration) -> bool {
++        crate::gpu::device::flush_binary_archive();
+         true
+     }
+ 

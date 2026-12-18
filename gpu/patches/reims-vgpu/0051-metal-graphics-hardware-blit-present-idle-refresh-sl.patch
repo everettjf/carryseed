@@ -1,0 +1,815 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ryan Nair <ryan@swiftbyte.app>
+Date: Thu, 17 Dec 2026 15:48:29 -0500
+Subject: [PATCH] metal, graphics: hardware blit present, idle refresh sleep,
+ function and pipeline LRU caches
+
+Signed-off-by: Ryan Nair <ryan@swiftbyte.app>
+---
+ crates/reims-vgpu-graphics/src/control.rs     |   5 +
+ crates/reims-vgpu-graphics/src/device.rs      |  56 +++-
+ crates/reims-vgpu-metal/src/gpu/device.rs     | 311 +++++++++++++++++-
+ crates/reims-vgpu-metal/src/gpu/resource.rs   | 145 +++++++-
+ .../reims-vgpu/src/graphics/metal_window.rs   |   2 +-
+ crates/reims-vgpu/src/graphics/sink.rs        |  50 ++-
+ 6 files changed, 553 insertions(+), 16 deletions(-)
+
+diff --git a/crates/reims-vgpu-graphics/src/control.rs b/crates/reims-vgpu-graphics/src/control.rs
+index 9fabf22f117fcd9850e0b8c86c570096ed1f4671..f7d03bfd7f0764186fd2f8006b5be3d10b7e526b 100644
+--- a/crates/reims-vgpu-graphics/src/control.rs
++++ b/crates/reims-vgpu-graphics/src/control.rs
+@@ -417,6 +417,7 @@ fn displays(shared: &Shared, seqno: u64) -> Vec<u8> {
+         let modes = shared.offered_modes(display);
+         let first = modes[0];
+         display.state.lock().told = Some(modes.clone());
++        display.wake_refresh();
+         let mut records = Vec::new();
+         let mut mode_count = 0;
+         for mode in &modes {
+@@ -480,6 +481,7 @@ fn set_scanout(shared: &Shared, command: &RgfxSetScanout) -> u32 {
+         return RGFX_STATUS_INVALID_ARGUMENT;
+     }
+     display.state.lock().scanout = Some(scanout);
++    display.wake_refresh();
+     display.screen.scanout(Some(scanout));
+     RGFX_STATUS_OK
+ }
+@@ -729,6 +731,9 @@ fn set_vblank(shared: &Shared, command: &RgfxSetVblank) -> u32 {
+         return RGFX_STATUS_NO_DISPLAY;
+     };
+     display.state.lock().vblank = command.enabled != 0;
++    if command.enabled != 0 {
++        display.wake_refresh();
++    }
+     RGFX_STATUS_OK
+ }
+ 
+diff --git a/crates/reims-vgpu-graphics/src/device.rs b/crates/reims-vgpu-graphics/src/device.rs
+index ff5648cc3861d7ec156c75ac405ec6632e8bf5aa..9219f8a4c2e71963935047eae53ff10524af5b17 100644
+--- a/crates/reims-vgpu-graphics/src/device.rs
++++ b/crates/reims-vgpu-graphics/src/device.rs
+@@ -2031,8 +2031,8 @@ impl Display {
+         self.wakes.fetch_add(1, Ordering::SeqCst);
+     }
+ 
+-    /// Wakes its refresh thread where it waits unplugged, to look again at what it owes.
+-    fn wake_refresh(&self) {
++    /// Wakes its refresh thread where it waits unplugged or idle, to look again at what it owes.
++    pub(crate) fn wake_refresh(&self) {
+         drop(self.state.lock());
+         self.woken.notify_all();
+     }
+@@ -2290,6 +2290,9 @@ impl Device {
+             return false;
+         }
+         shared.stop_asked.store(epoch + 1, Ordering::Release);
++        if let Some(d0) = shared.displays.first() {
++            d0.wake_refresh();
++        }
+         log::info!(
+             target: "reims_vgpu_graphics",
+             "the host asked the guest to shut down (STOP_REQUEST)"
+@@ -6278,9 +6281,16 @@ impl Shared {
+             return;
+         };
+         let mut grid = RefreshGrid::new(now_ns());
++        let mut idle_ticks: u32 = 0;
+         while !self.ending() {
+             if self.wait_unplugged(display, shown) {
+                 grid = RefreshGrid::new(now_ns());
++                idle_ticks = 0;
++                continue;
++            }
++            if idle_ticks >= 240 && self.wait_idle(display, shown) {
++                grid = RefreshGrid::new(now_ns());
++                idle_ticks = 0;
+                 continue;
+             }
+             let now = now_ns();
+@@ -6308,9 +6318,51 @@ impl Shared {
+                 break;
+             }
+             self.refresh(display, tick);
++            if self.is_display_idle(display, shown) {
++                idle_ticks = idle_ticks.saturating_add(1);
++            } else {
++                idle_ticks = 0;
++            }
+         }
+     }
+ 
++    /// Whether a display has no periodic work to perform on a refresh tick (no scanout to repaint,
++    /// no VBLANK requested, no mode-change monitoring, no pending presents, and no stop request).
++    fn is_display_idle(&self, id: u32, display: &Display) -> bool {
++        if display.owed.load(Ordering::Acquire) != 0 {
++            return false;
++        }
++        if id == 0 && self.stop_asked.load(Ordering::Acquire) != 0 {
++            return false;
++        }
++        let state = display.state.lock();
++        state.scanout.is_none()
++            && !state.vblank
++            && state.told.is_none()
++            && !(state.changed && id < self.displays_seen())
++    }
++
++    /// Parks the refresh thread on its condvar (up to 250 ms at a time) while the display is
++    /// completely idle, waking immediately on any present, scanout, vblank, or shutdown event.
++    fn wait_idle(&self, id: u32, display: &Display) -> bool {
++        let mut state = display.state.lock();
++        if self.ending()
++            || display.owed.load(Ordering::Acquire) != 0
++            || (id == 0 && self.stop_asked.load(Ordering::Acquire) != 0)
++            || state.scanout.is_some()
++            || state.vblank
++            || state.told.is_some()
++            || (state.changed && id < self.displays_seen())
++        {
++            return false;
++        }
++        let _ = display
++            .woken
++            .wait_for(&mut state, Duration::from_millis(250));
++        display.woke();
++        true
++    }
++
+     /// Waits, with no timer, while display `id` (`display`) is unplugged and owes nothing a
+     /// refresh gives: no `DISPLAY_CHANGED` is owed to a guest that sees it, and the host holds no
+     /// answer of a present of it ([`Display::owed`]), which it gives at the display's refreshes.
+diff --git a/crates/reims-vgpu-metal/src/gpu/device.rs b/crates/reims-vgpu-metal/src/gpu/device.rs
+index 752fd0802cc812aceedaa8bcf9fb249518cd90b1..b2b2f5170f0c109b0de541c1d2c0930f9aec5844 100644
+--- a/crates/reims-vgpu-metal/src/gpu/device.rs
++++ b/crates/reims-vgpu-metal/src/gpu/device.rs
+@@ -48,9 +48,10 @@ use reims_vgpu_vulkan::core::platform::types::{
+     TextureLevelQuery,
+ };
+ use reims_vgpu_vulkan::core::platform::values::{
+-    ArgumentDesc, BufferDesc, DepthStencilDesc, FullComputePipelineDesc,
++    ArgumentDesc, BufferDesc, ColorAttachmentDesc, DepthStencilDesc, FullComputePipelineDesc,
+     FullMeshRenderPipelineDesc, FullRenderPipelineDesc, HeapDesc, HeapMade, IcbDesc,
+-    RenderPipelineDesc, SamplerDesc,
++    PrivateRenderDesc, RenderPipelineDesc, SamplerDesc, StageInputDesc, TessellationDesc,
++    VertexDesc,
+ };
+ use reims_vgpu_vulkan::core::raise::death::DeathKind;
+ use reims_vgpu_vulkan::core::raise::{OnFault, RaiseResult};
+@@ -124,6 +125,134 @@ static LIBRARY_CACHE: LazyLock<std::sync::Mutex<LibraryCache>> = LazyLock::new(|
+     })
+ });
+ 
++#[derive(Clone, PartialEq, Eq, Hash)]
++struct PrivateRenderKey {
++    open_gl_mode_enabled: bool,
++    sample_mask: u64,
++    sample_coverage_bits: u32,
++    sample_coverage_invert: bool,
++    logic_operation_enabled: bool,
++    logic_operation: u64,
++    depth_stencil_write_disabled: bool,
++}
++
++impl From<PrivateRenderDesc> for PrivateRenderKey {
++    fn from(p: PrivateRenderDesc) -> Self {
++        Self {
++            open_gl_mode_enabled: p.open_gl_mode_enabled,
++            sample_mask: p.sample_mask,
++            sample_coverage_bits: p.sample_coverage.to_bits(),
++            sample_coverage_invert: p.sample_coverage_invert,
++            logic_operation_enabled: p.logic_operation_enabled,
++            logic_operation: p.logic_operation,
++            depth_stencil_write_disabled: p.depth_stencil_write_disabled,
++        }
++    }
++}
++
++#[derive(Clone, PartialEq, Eq, Hash)]
++struct TessellationKey {
++    partition_mode: u64,
++    max_factor: u64,
++    factor_scale_enabled: bool,
++    factor_format: u64,
++    control_point_index_type: u64,
++    factor_step_function: u64,
++    output_winding: u64,
++}
++
++impl From<TessellationDesc> for TessellationKey {
++    fn from(t: TessellationDesc) -> Self {
++        Self {
++            partition_mode: t.partition_mode,
++            max_factor: t.max_factor,
++            factor_scale_enabled: t.factor_scale_enabled,
++            factor_format: t.factor_format,
++            control_point_index_type: t.control_point_index_type,
++            factor_step_function: t.factor_step_function,
++            output_winding: t.output_winding,
++        }
++    }
++}
++
++#[derive(Clone, PartialEq, Eq, Hash)]
++struct RenderPipelineCacheKey {
++    device_id: u64,
++    vertex_ptr: usize,
++    fragment_ptr: Option<usize>,
++    vertex_descriptor: Option<VertexDesc>,
++    colors: Vec<(u64, ColorAttachmentDesc)>,
++    depth_pixel_format: u64,
++    stencil_pixel_format: u64,
++    raster_sample_count: u64,
++    alpha_to_coverage: bool,
++    alpha_to_one: bool,
++    rasterization_enabled: bool,
++    input_primitive_topology: u64,
++    max_vertex_amplification_count: u64,
++    support_indirect_command_buffers: bool,
++    private_state: Option<PrivateRenderKey>,
++    tessellation: TessellationKey,
++    max_vertex_call_stack_depth: u64,
++    max_fragment_call_stack_depth: u64,
++}
++
++struct RenderPipelineCacheEntry {
++    _vertex: MetalFunction,
++    _fragment: Option<MetalFunction>,
++    pipeline: MetalRenderPipeline,
++    last_use: u64,
++}
++
++struct RenderPipelineCache {
++    entries: HashMap<RenderPipelineCacheKey, RenderPipelineCacheEntry>,
++    tick: u64,
++}
++
++const RENDER_PIPELINE_CACHE_MAX_ENTRIES: usize = 2048;
++
++static RENDER_PIPELINE_CACHE: LazyLock<std::sync::Mutex<RenderPipelineCache>> =
++    LazyLock::new(|| {
++        std::sync::Mutex::new(RenderPipelineCache {
++            entries: HashMap::new(),
++            tick: 0,
++        })
++    });
++
++#[derive(Clone, PartialEq, Eq, Hash)]
++struct ComputePipelineCacheKey {
++    device_id: u64,
++    func_ptr: usize,
++    threadgroup_size_is_multiple_of_execution_width: bool,
++    max_total_threads_per_threadgroup: u64,
++    max_call_stack_depth: u64,
++    support_indirect_command_buffers: bool,
++    stage_input: Option<StageInputDesc>,
++    open_cl_mode: bool,
++    simple: bool,
++}
++
++struct ComputePipelineCacheEntry {
++    _func: MetalFunction,
++    pipeline: MetalComputePipeline,
++    last_use: u64,
++}
++
++struct ComputePipelineCache {
++    entries: HashMap<ComputePipelineCacheKey, ComputePipelineCacheEntry>,
++    tick: u64,
++}
++
++const COMPUTE_PIPELINE_CACHE_MAX_ENTRIES: usize = 1024;
++
++static COMPUTE_PIPELINE_CACHE: LazyLock<std::sync::Mutex<ComputePipelineCache>> =
++    LazyLock::new(|| {
++        std::sync::Mutex::new(ComputePipelineCache {
++            entries: HashMap::new(),
++            tick: 0,
++        })
++    });
++
+ fn sha256_bytes(data: &[u8]) -> Option<[u8; 32]> {
+     let len = u32::try_from(data.len()).ok()?;
+     let mut digest = [0u8; 32];
+@@ -518,14 +647,64 @@ impl GpuDevice<MetalPlatform> for MetalDevice {
+         &self,
+         compute_function: Option<&MetalFunction>,
+     ) -> Result<Option<MetalComputePipeline>, NsErrorText> {
+-        let (d, function) = (self.get(), compute_function.map(Obj::get));
++        let d = self.get();
++        let cache_key = compute_function.map(|f| ComputePipelineCacheKey {
++            device_id: d.registryID(),
++            func_ptr: Retained::as_ptr(f.as_retained()) as usize,
++            threadgroup_size_is_multiple_of_execution_width: false,
++            max_total_threads_per_threadgroup: 0,
++            max_call_stack_depth: 1,
++            support_indirect_command_buffers: false,
++            stage_input: None,
++            open_cl_mode: false,
++            simple: true,
++        });
++        if let Some(key) = &cache_key {
++            if let Ok(mut cache) = COMPUTE_PIPELINE_CACHE.lock() {
++                cache.tick = cache.tick.wrapping_add(1);
++                let tick = cache.tick;
++                if let Some(entry) = cache.entries.get_mut(key) {
++                    entry.last_use = tick;
++                    return Ok(Some(Obj::from_retained(entry.pipeline.as_retained().clone())));
++                }
++            }
++        }
++        let function = compute_function.map(Obj::get);
+         // SAFETY: `create_or_die`'s out-parameter.
+-        create_or_die(
++        let res = create_or_die(
+             "newComputePipelineStateWithFunction:error:",
+             |error| unsafe {
+                 DeviceSpi::newComputePipelineStateWithFunction_error(d, function, error)
+             },
+-        )
++        );
++        if let (Some(key), Some(func), Ok(Some(pipe))) = (cache_key, compute_function, &res) {
++            if let Ok(mut cache) = COMPUTE_PIPELINE_CACHE.lock() {
++                if !cache.entries.contains_key(&key) {
++                    while cache.entries.len() >= COMPUTE_PIPELINE_CACHE_MAX_ENTRIES {
++                        let Some(oldest) = cache
++                            .entries
++                            .iter()
++                            .min_by_key(|(_, e)| e.last_use)
++                            .map(|(k, _)| k.clone())
++                        else {
++                            break;
++                        };
++                        cache.entries.remove(&oldest);
++                    }
++                    cache.tick = cache.tick.wrapping_add(1);
++                    let tick = cache.tick;
++                    cache.entries.insert(
++                        key,
++                        ComputePipelineCacheEntry {
++                            _func: Obj::from_retained(func.as_retained().clone()),
++                            pipeline: Obj::from_retained(pipe.as_retained().clone()),
++                            last_use: tick,
++                        },
++                    );
++                }
++            }
++        }
++        res
+     }
+ 
+     /// The one creator whose result is kept: the source is compiled once per device, and a
+@@ -851,9 +1030,76 @@ impl GpuDevice<MetalPlatform> for MetalDevice {
+         &self,
+         desc: &FullRenderPipelineDesc<'_, MetalPlatform>,
+     ) -> Result<Option<MetalRenderPipeline>, NsErrorText> {
++        let cache_key = if desc.vertex_linked.is_empty() && desc.fragment_linked.is_empty() {
++            Some(RenderPipelineCacheKey {
++                device_id: self.get().registryID(),
++                vertex_ptr: Retained::as_ptr(desc.vertex.as_retained()) as usize,
++                fragment_ptr: desc
++                    .fragment
++                    .map(|f| Retained::as_ptr(f.as_retained()) as usize),
++                vertex_descriptor: desc.vertex_descriptor.clone(),
++                colors: desc.colors.clone(),
++                depth_pixel_format: desc.depth_pixel_format,
++                stencil_pixel_format: desc.stencil_pixel_format,
++                raster_sample_count: desc.raster_sample_count,
++                alpha_to_coverage: desc.alpha_to_coverage,
++                alpha_to_one: desc.alpha_to_one,
++                rasterization_enabled: desc.rasterization_enabled,
++                input_primitive_topology: desc.input_primitive_topology,
++                max_vertex_amplification_count: desc.max_vertex_amplification_count,
++                support_indirect_command_buffers: desc.support_indirect_command_buffers,
++                private_state: desc.private_state.map(PrivateRenderKey::from),
++                tessellation: TessellationKey::from(desc.tessellation),
++                max_vertex_call_stack_depth: desc.max_vertex_call_stack_depth,
++                max_fragment_call_stack_depth: desc.max_fragment_call_stack_depth,
++            })
++        } else {
++            None
++        };
++        if let Some(key) = &cache_key {
++            if let Ok(mut cache) = RENDER_PIPELINE_CACHE.lock() {
++                cache.tick = cache.tick.wrapping_add(1);
++                let tick = cache.tick;
++                if let Some(entry) = cache.entries.get_mut(key) {
++                    entry.last_use = tick;
++                    return Ok(Some(Obj::from_retained(entry.pipeline.as_retained().clone())));
++                }
++            }
++        }
+         let d = crate::platform::class_new(objc2_metal::MTLRenderPipelineDescriptor::new);
+         desc::apply_full_render_pipeline(desc, &d);
+-        render_pipeline_state_with_descriptor(self, &d)
++        let res = render_pipeline_state_with_descriptor(self, &d);
++        if let (Some(key), Ok(Some(pipe))) = (cache_key, &res) {
++            if let Ok(mut cache) = RENDER_PIPELINE_CACHE.lock() {
++                if !cache.entries.contains_key(&key) {
++                    while cache.entries.len() >= RENDER_PIPELINE_CACHE_MAX_ENTRIES {
++                        let Some(oldest) = cache
++                            .entries
++                            .iter()
++                            .min_by_key(|(_, e)| e.last_use)
++                            .map(|(k, _)| k.clone())
++                        else {
++                            break;
++                        };
++                        cache.entries.remove(&oldest);
++                    }
++                    cache.tick = cache.tick.wrapping_add(1);
++                    let tick = cache.tick;
++                    cache.entries.insert(
++                        key,
++                        RenderPipelineCacheEntry {
++                            _vertex: Obj::from_retained(desc.vertex.as_retained().clone()),
++                            _fragment: desc
++                                .fragment
++                                .map(|f| Obj::from_retained(f.as_retained().clone())),
++                            pipeline: Obj::from_retained(pipe.as_retained().clone()),
++                            last_use: tick,
++                        },
++                    );
++                }
++            }
++        }
++        res
+     }
+ 
+     fn new_mesh_render_pipeline_state_full(
+@@ -909,6 +1155,32 @@ impl GpuDevice<MetalPlatform> for MetalDevice {
+                     .to_owned(),
+             });
+         }
++        let cache_key = if desc.linked.is_empty() && desc.libraries.is_empty() {
++            Some(ComputePipelineCacheKey {
++                device_id: self.get().registryID(),
++                func_ptr: Retained::as_ptr(desc.function.as_retained()) as usize,
++                threadgroup_size_is_multiple_of_execution_width: desc
++                    .threadgroup_size_is_multiple_of_execution_width,
++                max_total_threads_per_threadgroup: desc.max_total_threads_per_threadgroup,
++                max_call_stack_depth: desc.max_call_stack_depth,
++                support_indirect_command_buffers: desc.support_indirect_command_buffers,
++                stage_input: desc.stage_input.clone(),
++                open_cl_mode: desc.open_cl_mode,
++                simple: false,
++            })
++        } else {
++            None
++        };
++        if let Some(key) = &cache_key {
++            if let Ok(mut cache) = COMPUTE_PIPELINE_CACHE.lock() {
++                cache.tick = cache.tick.wrapping_add(1);
++                let tick = cache.tick;
++                if let Some(entry) = cache.entries.get_mut(key) {
++                    entry.last_use = tick;
++                    return Ok(Some(Obj::from_retained(entry.pipeline.as_retained().clone())));
++                }
++            }
++        }
+         let d = crate::platform::class_new(objc2_metal::MTLComputePipelineDescriptor::new);
+         desc::apply_full_compute_pipeline(desc, &d);
+         let cache = binary_archive_for(self);
+@@ -941,6 +1213,33 @@ impl GpuDevice<MetalPlatform> for MetalDevice {
+                 }
+             }
+         }
++        if let (Some(key), Ok(Some(pipe))) = (cache_key, &res) {
++            if let Ok(mut cache) = COMPUTE_PIPELINE_CACHE.lock() {
++                if !cache.entries.contains_key(&key) {
++                    while cache.entries.len() >= COMPUTE_PIPELINE_CACHE_MAX_ENTRIES {
++                        let Some(oldest) = cache
++                            .entries
++                            .iter()
++                            .min_by_key(|(_, e)| e.last_use)
++                            .map(|(k, _)| k.clone())
++                        else {
++                            break;
++                        };
++                        cache.entries.remove(&oldest);
++                    }
++                    cache.tick = cache.tick.wrapping_add(1);
++                    let tick = cache.tick;
++                    cache.entries.insert(
++                        key,
++                        ComputePipelineCacheEntry {
++                            _func: Obj::from_retained(desc.function.as_retained().clone()),
++                            pipeline: Obj::from_retained(pipe.as_retained().clone()),
++                            last_use: tick,
++                        },
++                    );
++                }
++            }
++        }
+         res
+     }
+ }
+diff --git a/crates/reims-vgpu-metal/src/gpu/resource.rs b/crates/reims-vgpu-metal/src/gpu/resource.rs
+index b101e89f9be1d1a830c0cab8634f0d9b396f0255..c69cdc62b14f203ca3662b52c9d505adb462b49f 100644
+--- a/crates/reims-vgpu-metal/src/gpu/resource.rs
++++ b/crates/reims-vgpu-metal/src/gpu/resource.rs
+@@ -6,8 +6,11 @@
+ //! Creators return Metal's `+1` object (nil is `None`); a `+0` object result is retained
+ //! ([`Obj::from_retained`]).
+ 
++use std::collections::HashMap;
+ use std::ptr::NonNull;
++use std::sync::LazyLock;
+ 
++use objc2::rc::Retained;
+ use objc2::runtime::ProtocolObject;
+ use objc2_metal::*;
+ use reims_vgpu_vulkan::core::host::HostPtr;
+@@ -570,6 +573,85 @@ pub type MetalFence = Obj<ProtocolObject<dyn MTLFence>>;
+ /// `id<MTLLibrary>`.
+ pub type MetalLibrary = Obj<ProtocolObject<dyn MTLLibrary>>;
+ 
++#[derive(Clone, PartialEq, Eq, Hash)]
++struct FunctionCacheKey {
++    lib_ptr: usize,
++    kind: u8,
++    name: String,
++    constants: Vec<(u32, u32, Vec<u8>)>,
++    options: u64,
++    specialized_name: Option<String>,
++}
++
++struct FunctionCacheEntry {
++    _lib: MetalLibrary,
++    func: MetalFunction,
++    last_use: u64,
++}
++
++struct FunctionCache {
++    entries: HashMap<FunctionCacheKey, FunctionCacheEntry>,
++    tick: u64,
++}
++
++const FUNCTION_CACHE_MAX_ENTRIES: usize = 2048;
++
++static FUNCTION_CACHE: LazyLock<std::sync::Mutex<FunctionCache>> = LazyLock::new(|| {
++    std::sync::Mutex::new(FunctionCache {
++        entries: HashMap::new(),
++        tick: 0,
++    })
++});
++
++fn function_cache_get(key: &FunctionCacheKey) -> Option<MetalFunction> {
++    let mut cache = FUNCTION_CACHE.lock().ok()?;
++    cache.tick = cache.tick.wrapping_add(1);
++    let tick = cache.tick;
++    let entry = cache.entries.get_mut(key)?;
++    entry.last_use = tick;
++    Some(Obj::from_retained(entry.func.as_retained().clone()))
++}
++
++fn function_cache_insert(key: FunctionCacheKey, lib: &MetalLibrary, func: &MetalFunction) {
++    let Ok(mut cache) = FUNCTION_CACHE.lock() else {
++        return;
++    };
++    if cache.entries.contains_key(&key) {
++        return;
++    }
++    while cache.entries.len() >= FUNCTION_CACHE_MAX_ENTRIES {
++        let Some(oldest) = cache
++            .entries
++            .iter()
++            .min_by_key(|(_, e)| e.last_use)
++            .map(|(k, _)| k.clone())
++        else {
++            break;
++        };
++        cache.entries.remove(&oldest);
++    }
++    cache.tick = cache.tick.wrapping_add(1);
++    let tick = cache.tick;
++    cache.entries.insert(
++        key,
++        FunctionCacheEntry {
++            _lib: Obj::from_retained(lib.as_retained().clone()),
++            func: Obj::from_retained(func.as_retained().clone()),
++            last_use: tick,
++        },
++    );
++}
++
++fn constants_key(
++    constants: &[reims_vgpu_vulkan::core::platform::resource::FunctionConstant],
++) -> Option<Vec<(u32, u32, Vec<u8>)>> {
++    let mut out = Vec::with_capacity(constants.len());
++    for c in constants {
++        out.push((c.index, c.data_type, c.bytes()?.to_vec()));
++    }
++    Some(out)
++}
++
+ impl reims_vgpu_vulkan::core::platform::resource::Library<MetalPlatform> for MetalLibrary {
+     /// The names copied out of the `NSArray<NSString *>` in its order; nil is empty.
+     fn function_names(&self) -> Vec<String> {
+@@ -589,11 +671,26 @@ impl reims_vgpu_vulkan::core::platform::resource::Library<MetalPlatform> for Met
+         on: OnFault,
+         function_name: &str,
+     ) -> RaiseResult<Option<<MetalPlatform as Platform>::Function>> {
++        let key = FunctionCacheKey {
++            lib_ptr: Retained::as_ptr(self.as_retained()) as usize,
++            kind: 0,
++            name: function_name.to_owned(),
++            constants: Vec::new(),
++            options: 0,
++            specialized_name: None,
++        };
++        if let Some(cached) = function_cache_get(&key) {
++            return Ok(Some(cached));
++        }
+         let (l, name) = (self.get(), msg::new_string(function_name));
+-        msg::send("newFunctionWithName:", Policy::On(on), || {
++        let made = msg::send("newFunctionWithName:", Policy::On(on), || {
+             l.newFunctionWithName(&name)
+         })
+-        .map(created)
++        .map(created)?;
++        if let Some(func) = &made {
++            function_cache_insert(key, self, func);
++        }
++        Ok(made)
+     }
+ 
+     /// Metal's `newFunctionWithName:constantValues:error:`, each constant set by its index. A
+@@ -604,11 +701,25 @@ impl reims_vgpu_vulkan::core::platform::resource::Library<MetalPlatform> for Met
+         function_name: &str,
+         constants: &[reims_vgpu_vulkan::core::platform::resource::FunctionConstant],
+     ) -> RaiseResult<Option<<MetalPlatform as Platform>::Function>> {
++        let Some(ckey) = constants_key(constants) else {
++            return Ok(None);
++        };
++        let key = FunctionCacheKey {
++            lib_ptr: Retained::as_ptr(self.as_retained()) as usize,
++            kind: 1,
++            name: function_name.to_owned(),
++            constants: ckey,
++            options: 0,
++            specialized_name: None,
++        };
++        if let Some(cached) = function_cache_get(&key) {
++            return Ok(Some(cached));
++        }
+         let (l, name) = (self.get(), msg::new_string(function_name));
+         let Some(values) = constant_values(constants) else {
+             return Ok(None);
+         };
+-        msg::send(
++        let made = msg::send(
+             "newFunctionWithName:constantValues:error:",
+             Policy::Caught,
+             || {
+@@ -616,7 +727,11 @@ impl reims_vgpu_vulkan::core::platform::resource::Library<MetalPlatform> for Met
+                     .ok()
+             },
+         )
+-        .map(created)
++        .map(created)?;
++        if let Some(func) = &made {
++            function_cache_insert(key, self, func);
++        }
++        Ok(made)
+     }
+ 
+     /// Metal's `newFunctionWithDescriptor:error:` over a descriptor of the name, the options, the
+@@ -630,6 +745,20 @@ impl reims_vgpu_vulkan::core::platform::resource::Library<MetalPlatform> for Met
+         options: u64,
+         specialized_name: Option<&str>,
+     ) -> RaiseResult<Option<<MetalPlatform as Platform>::Function>> {
++        let Some(ckey) = constants_key(constants) else {
++            return Ok(None);
++        };
++        let key = FunctionCacheKey {
++            lib_ptr: Retained::as_ptr(self.as_retained()) as usize,
++            kind: 2,
++            name: function_name.to_owned(),
++            constants: ckey,
++            options,
++            specialized_name: specialized_name.map(str::to_owned),
++        };
++        if let Some(cached) = function_cache_get(&key) {
++            return Ok(Some(cached));
++        }
+         let (l, name) = (self.get(), msg::new_string(function_name));
+         let d = msg::get(
+             "functionDescriptor",
+@@ -651,10 +780,14 @@ impl reims_vgpu_vulkan::core::platform::resource::Library<MetalPlatform> for Met
+                 d.setSpecializedName(Some(&specialized))
+             });
+         }
+-        msg::send("newFunctionWithDescriptor:error:", Policy::Caught, || {
++        let made = msg::send("newFunctionWithDescriptor:error:", Policy::Caught, || {
+             l.newFunctionWithDescriptor_error(&d).ok()
+         })
+-        .map(created)
++        .map(created)?;
++        if let Some(func) = &made {
++            function_cache_insert(key, self, func);
++        }
++        Ok(made)
+     }
+ }
+ 
+diff --git a/crates/reims-vgpu/src/graphics/metal_window.rs b/crates/reims-vgpu/src/graphics/metal_window.rs
+index 6290af3ff712efcf95be46791ab4cdba38d14f4a..1a1a746472e829aeecd6a927566f5bb7abeb0a6c 100644
+--- a/crates/reims-vgpu/src/graphics/metal_window.rs
++++ b/crates/reims-vgpu/src/graphics/metal_window.rs
+@@ -43,7 +43,7 @@ pub(super) fn sink(
+     shown: &Arc<Shown>,
+     presented: &Arc<Presented<MetalPlatform>>,
+ ) -> Option<Arc<dyn FrameSink>> {
+-    let draw = ScanoutDraw::new(platform, region, shown, presented)?;
++    let draw = ScanoutDraw::new(platform, region, shown, presented)?.with_prefer_blit();
+     Some(Arc::new(MetalScanoutSink {
+         draw: Arc::new(draw),
+     }))
+diff --git a/crates/reims-vgpu/src/graphics/sink.rs b/crates/reims-vgpu/src/graphics/sink.rs
+index f26c7b8db48f3008aea7274eeb67de5ef9a3e010..7f7899bc5bea8d39c374258d6ccf92a57a9e7590 100644
+--- a/crates/reims-vgpu/src/graphics/sink.rs
++++ b/crates/reims-vgpu/src/graphics/sink.rs
+@@ -316,6 +316,9 @@ pub(crate) struct ScanoutDraw<P: Platform> {
+     /// made at their first use.
+     overlay: Mutex<CursorPass<P>>,
+     /// For the tests: every colour takes the pass, with no table.
++    /// Use a hardware blit (`CopyTextureRegion`) when the presented surface matches the drawable's
++    /// format and dimensions 1:1 (macOS Metal only, avoiding render-pass and shader overhead).
++    prefer_blit: bool,
+     #[cfg(test)]
+     tables_off: AtomicBool,
+ }
+@@ -665,6 +668,14 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
+         })
+     }
+ 
++    /// Enables the 1:1 hardware texture-copy fast path for platforms where blitting into a
++    /// drawable texture is safe and faster than a full-screen render pass (macOS Metal).
++    #[cfg(all(target_os = "macos", feature = "metal"))]
++    pub(crate) fn with_prefer_blit(mut self) -> Self {
++        self.prefer_blit = true;
++        self
++    }
++
+     /// A draw as [`Self::new`]'s, for the host's reads of the display (`read`), on a queue the
+     /// platform may share with other command queues: no present waits on a read, so it holds no
+     /// GPU queue of its own for the device's life.
+@@ -725,6 +736,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
+             scanout_ramp: Kept::new(),
+             cursor: Mutex::new(CursorPass::cursor()),
+             overlay: Mutex::new(CursorPass::overlay()),
++            prefer_blit: false,
+             #[cfg(test)]
+             tables_off: AtomicBool::new(false),
+         }
+@@ -1928,13 +1940,49 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
+         region: PixelRect,
+         recorded: &mut Encoded,
+     ) -> Option<P::CommandBuffer> {
++        let (texture_width, texture_height) = (texture.width(), texture.height());
++        if self.prefer_blit
++            && texture_width > 0
++            && texture_height > 0
++            && surface.pixel_format() == texture.pixel_format()
++            && surface.texture_type() == 2
++            && surface.sample_count() == 1
++            && surface.width() == texture_width
++            && surface.height() == texture_height
++            && region.x == 0
++            && region.y == 0
++            && region.width == texture_width
++            && region.height == texture_height
++        {
++            let command_buffer = self.surface_command_buffer()?;
++            if let Some(blit) = no_catch(command_buffer.blit_encoder(OnFault::Die)) {
++                let blit = Open::new(blit, end_blit::<P>);
++                let copied = no_catch(blit.get().encode(
++                    OnFault::Die,
++                    BlitCmd::CopyTextureRegion {
++                        source_texture: surface,
++                        source_slice: 0,
++                        source_level: 0,
++                        source_origin: MtlOrigin::new(0, 0, 0),
++                        source_size: MtlSize::new(texture_width, texture_height, 1),
++                        destination_texture: texture,
++                        destination_slice: 0,
++                        destination_level: 0,
++                        destination_origin: MtlOrigin::new(0, 0, 0),
++                    },
++                ));
++                blit.end();
++                if copied.recorded() {
++                    return Some(command_buffer);
++                }
++            }
++        }
+         let converter = self.converter()?;
+         let pipeline = converter.pipelines.pipeline_for(PipelineKey {
+             format: texture.pixel_format(),
+             gamma: false,
+         })?;
+         let command_buffer = self.surface_command_buffer()?;
+-        let (texture_width, texture_height) = (texture.width(), texture.height());
+         let x = region.x.min(texture_width);
+         let y = region.y.min(texture_height);
+         let width = region.width.min(texture_width - x);

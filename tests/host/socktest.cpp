@@ -58,7 +58,7 @@ namespace path {
 const char* root() { return test_root.c_str(); }
 const char* shm_dir() { return "/unused"; }
 size_t root_len() { return 1; }
-int resolve(const char* guest, bool, char* host_out, char*, const char*, bool) {
+int resolve(const char* guest, bool, char* host_out, char*, const char*, bool, struct stat*, bool*) {
   snprintf(host_out, kMax, "%s", guest);
   return 0;
 }
@@ -75,6 +75,7 @@ void socket_waiting(int) {}
 void socket_ready(int) {}
 void socket_connecting(int) {}
 void fd_replaced(int) {}
+void wake_timers() {}
 }  // namespace kevent
 // bsd_net.cpp asks torch whether a socket fd is a writable /dev/idroid-torch descriptor, to
 // refuse SCM_RIGHTS of its opener-scoped write access (kernel/torch.cpp). This test is not of

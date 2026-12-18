@@ -44,6 +44,8 @@
 
 namespace idroid { extern char g_exe_path[1024]; }
 
+extern "C" __attribute__((visibility("hidden"))) uint8_t g_fast_has_necp = 0;
+
 namespace idroid::trap {
 bool net_lo_reconnect(int fd);
 bool net_ctl_fd(int fd);
@@ -105,6 +107,7 @@ struct CtlSocket {
 
 std::mutex g_ctl_lock;
 std::vector<CtlSocket> g_ctl_sockets;
+std::atomic<size_t> g_ctl_count{0};
 std::atomic<bool> g_has_nstat{false};
 
 void set_inert_ctl(int fd, bool v) {
@@ -129,6 +132,7 @@ void ctl_register(int fd, int peer) {
     }
   }
   g_ctl_sockets.push_back(CtlSocket{fd, peer, 0, {}, {}, {}});
+  g_ctl_count.store(g_ctl_sockets.size(), std::memory_order_release);
 }
 
 void ctl_connect(int fd, uint32_t ctl_id) {
@@ -148,6 +152,7 @@ void ctl_connect(int fd, uint32_t ctl_id) {
 }
 
 void ctl_close(int fd) {
+  if (g_ctl_count.load(std::memory_order_acquire) == 0) return;
   std::lock_guard<std::mutex> lock(g_ctl_lock);
   for (size_t i = 0; i < g_ctl_sockets.size(); ++i) {
     if (g_ctl_sockets[i].fd == fd) {
@@ -156,6 +161,7 @@ void ctl_close(int fd) {
       break;
     }
   }
+  g_ctl_count.store(g_ctl_sockets.size(), std::memory_order_release);
   bool any = false;
   for (const auto& s : g_ctl_sockets)
     if (s.ctl_id == kNstatCtlId) { any = true; break; }
@@ -994,6 +1000,7 @@ int control_to_host(uint64_t addr, uint32_t len, std::vector<uint8_t>& out) {
     for (uint32_t i = 0; i < count; ++i) {
       int fd;
       memcpy(&fd, p + at + kDarwinCmsgHeader + 4 * i, 4);
+      if (fd == kLogFd || memobj::is_internal_fd(fd)) return d::EBADF_;
       if (torch::is_writable_fd(fd)) return d::EPERM_;
       fds.push_back(fd);
     }
@@ -1596,19 +1603,25 @@ void refresh_route() {
 }
 
 Sys necp_open() {
-  std::lock_guard<std::mutex> lock(g_necp_lock);
-  int fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
-  if (fd < 0) return host(fd);
-  void* p = mmap(nullptr, sizeof(NecpState), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
-  if (p == MAP_FAILED) {
-    int error = errno;
-    close(fd);
-    return Sys::fail(d::err(error));
+  int fd = -1;
+  bool was_open = false;
+  {
+    std::lock_guard<std::mutex> lock(g_necp_lock);
+    fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+    if (fd < 0) return host(fd);
+    void* p = mmap(nullptr, sizeof(NecpState), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    if (p == MAP_FAILED) {
+      int error = errno;
+      close(fd);
+      return Sys::fail(d::err(error));
+    }
+    auto& desc = g_necp.emplace_back();
+    desc.state.reset(new (p) NecpState);
+    desc.fds.push_back({fd, true});
+    was_open = g_has_necp.exchange(true, std::memory_order_acq_rel);
+    __atomic_store_n(&g_fast_has_necp, 1, __ATOMIC_RELEASE);
   }
-  auto& desc = g_necp.emplace_back();
-  desc.state.reset(new (p) NecpState);
-  desc.fds.push_back({fd, true});
-  g_has_necp = true;
+  if (!was_open) kevent::wake_timers();
   return Sys::ok(static_cast<uint64_t>(fd));
 }
 
@@ -2008,6 +2021,8 @@ bool net_route_fd(int fd) {
 
 // A network-v4 file can outlive its publisher, e.g. a standalone guest
 // running against the app root. Check even when inotify is available.
+bool necp_has_route_watch() { return g_has_necp.load(std::memory_order_acquire); }
+
 void necp_route_tick() {
   if (!g_has_necp) return;
   std::lock_guard<std::mutex> lock(g_necp_lock);
@@ -2082,7 +2097,9 @@ void net_fd_closed(int fd) {
   if (desc->fds.empty()) {
     std::erase_if(g_necp, [](const auto& d) { return d.fds.empty(); });
     stop_unused_route_watch();
-    g_has_necp = !g_necp.empty();
+    const bool any = !g_necp.empty();
+    g_has_necp = any;
+    __atomic_store_n(&g_fast_has_necp, any ? 1 : 0, __ATOMIC_RELEASE);
   }
 }
 
@@ -2118,6 +2135,7 @@ void necp_reset(NecpReset how) {
       for (const auto& s : g_ctl_sockets)
         if (s.peer >= 0) close(s.peer);
       g_ctl_sockets.clear();
+      g_ctl_count.store(0, std::memory_order_release);
       g_has_nstat.store(false, std::memory_order_release);
     }
   }
@@ -2140,7 +2158,9 @@ void necp_reset(NecpReset how) {
     });
   }
   std::erase_if(g_necp, [](const auto& d) { return d.fds.empty(); });
-  g_has_necp = !g_necp.empty();
+  const bool any = !g_necp.empty();
+  g_has_necp = any;
+  __atomic_store_n(&g_fast_has_necp, any ? 1 : 0, __ATOMIC_RELEASE);
   if (how != NecpReset::Spawn && have_clients()) {
     start_route_watch();
     refresh_route();

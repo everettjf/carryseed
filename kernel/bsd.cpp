@@ -24,6 +24,7 @@
 #include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <new>
 #include <utility>
 #include <vector>
 
@@ -37,6 +38,7 @@
 #include "torch.h"
 #include "darwin.h"
 #include "loader.h"
+#include "lock.h"
 #include "log.h"
 #include "memobj.h"
 #include "path.h"
@@ -51,6 +53,9 @@
 #include "gen/trap_names.inc"
 
 namespace idroid { extern char g_exe_path[1024]; }
+extern "C" int idroid_guest_load32(const uint32_t* addr, uint32_t* out);
+extern "C" __attribute__((visibility("hidden"))) uint32_t g_fast_ulock_waiters = 0;
+
 namespace idroid::trap {
 
 Sys sysctl(Ctx& c, const uint64_t* a);
@@ -69,7 +74,6 @@ Sys net_ctl_write(int fd, const void* buf, size_t len);
 bool net_ioctl(int fd, uint32_t cmd, uint64_t arg, Sys* out);
 bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out);
 const char* mount_point(int32_t fsid);
-bool lookup_inode_path(int32_t fsid, uint64_t ino, char* out, size_t cap);
 bool misc_call(Ctx& c, int n, const uint64_t* a, Sys* out);
 Sys csops(Ctx& c, const uint64_t* a);
 
@@ -146,11 +150,13 @@ void disk_stat(struct stat* st, bool raw, uint32_t rdev) {
 }
 
 // Resolves (dirfd, path) to a host path.
-int at_path(int64_t dirfd, uint64_t p, bool follow, char* host_out) {
+int at_path(int64_t dirfd, uint64_t p, bool follow, char* host_out,
+            struct stat* st_out = nullptr, bool* have_st = nullptr) {
+  if (have_st) *have_st = false;
   const char* gpth = gstr(p);
   if (!gpth) return d::EFAULT_;
   if (gpth[0] == '/' || static_cast<int32_t>(dirfd) == d::AT_FDCWD_)
-    return path::resolve(gpth, follow, host_out);
+    return path::resolve(gpth, follow, host_out, nullptr, nullptr, false, st_out, have_st);
   char base[path::kMax];
   if (!fd_guest_path(static_cast<int>(dirfd), base)) return d::EBADF_;
   return path::resolve(gpth, follow, host_out, nullptr, base);
@@ -242,6 +248,20 @@ Sys do_open(int64_t dirfd, uint64_t p, int dflags, int mode) {
   if (!gpth) return Sys::fail(d::EFAULT_);
   char host_path[path::kMax];
   bool follow = !(dflags & (d::O_NOFOLLOW_ | d::O_SYMLINK_));
+  // 1-syscall fast path: when opening an existing non-symlink file whose parent directory is
+  // cached in t_dir_cache, call open(O_NOFOLLOW) directly without a preceding lstat().
+  if (follow && (gpth[0] == '/' || static_cast<int32_t>(dirfd) == d::AT_FDCWD_) &&
+      !(dflags & (d::O_CREAT_ | d::O_TRUNC_)) && path::fast_open_candidate(gpth, host_path)) {
+    int lflags = d::open_flags_to_linux(dflags, host_path);
+    if ((lflags & O_ACCMODE) != O_RDONLY && d::is_macos_sealed_host_path(host_path))
+      return Sys::fail(d::EROFS_);
+    int fd = open(host_path, lflags | O_NOFOLLOW, 0);
+    if (fd >= 0) {
+      ILOG(kPath, "open %s -> %d", host_path, fd);
+      return host(fd);
+    }
+    if (errno != ELOOP && errno != ENOENT && errno != ENOTDIR) return host(fd);
+  }
   if (int e = at_path(dirfd, p, follow, host_path)) return Sys::fail(e);
   int lflags = d::open_flags_to_linux(dflags, host_path);
   // Keep O_NOFOLLOW on host open(2) for "/.nofollow/" paths so a concurrent swap of the
@@ -259,57 +279,59 @@ Sys do_open(int64_t dirfd, uint64_t p, int dflags, int mode) {
   uint32_t want = static_cast<uint32_t>(mode) & 07777;
   bool narrow = (lflags & O_CREAT) && (want & 0600) != 0600;
   bool creating = (lflags & O_CREAT) && access(host_path, F_OK) != 0;
-  bool raw;
-  uint32_t rdev;
-  char image[path::kMax];
-  if (disk_node(host_path, &raw, &rdev, image)) {
-    int fd = open(image, (lflags & O_ACCMODE) | O_CLOEXEC);
-    ILOG(kPath, "open %s (disk image %s) -> %d", host_path, image, fd);
-    return fd < 0 && errno == ENOENT ? Sys::fail(d::ENXIO_) : host(fd);
-  }
-  if (!strcmp(host_path, "/dev/idroid-quick-actions")) return open_installer_fifo("quick-actions", lflags);
-  if (!strcmp(host_path, "/dev/idroid-open-app")) return open_installer_fifo("open-app", lflags);
-  // Android creates a fresh report for one confirmed check. Never open a guest-provided
-  // path, create the file here, or allow later writes to follow a replacement.
-  if (!strcmp(host_path, "/dev/idroid-network-report")) {
-    if (strcmp(g_exe_path, "/usr/libexec/idroid-installd") || (lflags & O_ACCMODE) != O_WRONLY)
-      return Sys::fail(d::EACCES_);
-    char file[path::kMax];
-    if (snprintf(file, sizeof file, "%s/../network-check.report", path::root()) >= static_cast<int>(sizeof file))
-      return Sys::fail(d::ENAMETOOLONG_);
-    int fd = open(file, O_WRONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
-    if (fd < 0) return host(fd);
-    struct stat st;
-    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid != getuid() || (st.st_mode & 0077) ||
-        st.st_nlink != 1 || st.st_size != 0) {
-      close(fd);
-      return Sys::fail(d::EACCES_);
+  if (__builtin_expect(host_path[0] == '/' && memcmp(host_path, "/dev/", 5) == 0, 0)) {
+    bool raw;
+    uint32_t rdev;
+    char image[path::kMax];
+    if (disk_node(host_path, &raw, &rdev, image)) {
+      int fd = open(image, (lflags & O_ACCMODE) | O_CLOEXEC);
+      ILOG(kPath, "open %s (disk image %s) -> %d", host_path, image, fd);
+      return fd < 0 && errno == ENOENT ? Sys::fail(d::ENXIO_) : host(fd);
     }
-    return host(fd);
+    if (!strcmp(host_path, "/dev/idroid-quick-actions")) return open_installer_fifo("quick-actions", lflags);
+    if (!strcmp(host_path, "/dev/idroid-open-app")) return open_installer_fifo("open-app", lflags);
+    // Android creates a fresh report for one confirmed check. Never open a guest-provided
+    // path, create the file here, or allow later writes to follow a replacement.
+    if (!strcmp(host_path, "/dev/idroid-network-report")) {
+      if (strcmp(g_exe_path, "/usr/libexec/idroid-installd") || (lflags & O_ACCMODE) != O_WRONLY)
+        return Sys::fail(d::EACCES_);
+      char file[path::kMax];
+      if (snprintf(file, sizeof file, "%s/../network-check.report", path::root()) >= static_cast<int>(sizeof file))
+        return Sys::fail(d::ENAMETOOLONG_);
+      int fd = open(file, O_WRONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
+      if (fd < 0) return host(fd);
+      struct stat st;
+      if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid != getuid() || (st.st_mode & 0077) ||
+          st.st_nlink != 1 || st.st_size != 0) {
+        close(fd);
+        return Sys::fail(d::EACCES_);
+      }
+      return host(fd);
+    }
+    if (!strcmp(host_path, "/dev/idroid-camera-stream")) return open_camera(lflags, 5);
+    if (!strcmp(host_path, "/dev/idroid-camera-front-stream")) return open_camera(lflags, 7);
+    if (!strcmp(host_path, "/dev/idroid-camera-ultrawide-stream")) return open_camera(lflags, 6);
+    if (!strcmp(host_path, "/dev/idroid-haptic")) return open_haptic(lflags);
+    if (!strcmp(host_path, hostlink::kAudioDevice)) {
+      // The speaker is the audio server's alone: the volume link's owner is whoever holds it,
+      // so nothing else may hold it first. On macOS 15+, CoreAudio hosts third-party HAL plug-ins
+      // out-of-process in com.apple.audio.Core-Audio-Driver-Service.helper.
+      static constexpr const char* kMacDriverHelper =
+          "/System/Library/Frameworks/CoreAudio.framework/Versions/A/XPCServices/"
+          "com.apple.audio.Core-Audio-Driver-Service.helper.xpc/Contents/MacOS/"
+          "com.apple.audio.Core-Audio-Driver-Service.helper";
+      bool allowed = identity::mac()
+                         ? (!strcmp(g_exe_path, "/usr/sbin/coreaudiod") || !strcmp(g_exe_path, kMacDriverHelper))
+                         : !strcmp(g_exe_path, "/usr/libexec/audiomxd");
+      if (!allowed) return Sys::fail(d::EPERM_);
+      return host(hostlink::audio_open(lflags & O_CLOEXEC));
+    }
+    if (!strcmp(host_path, hostlink::kVolumeDevice)) return host(hostlink::volume_open(lflags & O_CLOEXEC));
+    if (!strcmp(host_path, "/dev/fsevents")) return host(open("/dev/null", O_RDONLY | (lflags & O_CLOEXEC)));
+    if (!strcmp(host_path, torch::kDevice))
+      return host(torch::open_device(lflags & O_ACCMODE, (lflags & O_CLOEXEC) != 0,
+                                     (lflags & O_NONBLOCK) != 0));
   }
-  if (!strcmp(host_path, "/dev/idroid-camera-stream")) return open_camera(lflags, 5);
-  if (!strcmp(host_path, "/dev/idroid-camera-front-stream")) return open_camera(lflags, 7);
-  if (!strcmp(host_path, "/dev/idroid-camera-ultrawide-stream")) return open_camera(lflags, 6);
-  if (!strcmp(host_path, "/dev/idroid-haptic")) return open_haptic(lflags);
-  if (!strcmp(host_path, hostlink::kAudioDevice)) {
-    // The speaker is the audio server's alone: the volume link's owner is whoever holds it,
-    // so nothing else may hold it first. On macOS 15+, CoreAudio hosts third-party HAL plug-ins
-    // out-of-process in com.apple.audio.Core-Audio-Driver-Service.helper.
-    static constexpr const char* kMacDriverHelper =
-        "/System/Library/Frameworks/CoreAudio.framework/Versions/A/XPCServices/"
-        "com.apple.audio.Core-Audio-Driver-Service.helper.xpc/Contents/MacOS/"
-        "com.apple.audio.Core-Audio-Driver-Service.helper";
-    bool allowed = identity::mac()
-                       ? (!strcmp(g_exe_path, "/usr/sbin/coreaudiod") || !strcmp(g_exe_path, kMacDriverHelper))
-                       : !strcmp(g_exe_path, "/usr/libexec/audiomxd");
-    if (!allowed) return Sys::fail(d::EPERM_);
-    return host(hostlink::audio_open(lflags & O_CLOEXEC));
-  }
-  if (!strcmp(host_path, hostlink::kVolumeDevice)) return host(hostlink::volume_open(lflags & O_CLOEXEC));
-  if (!strcmp(host_path, "/dev/fsevents")) return host(open("/dev/null", O_RDONLY | (lflags & O_CLOEXEC)));
-  if (!strcmp(host_path, torch::kDevice))
-    return host(torch::open_device(lflags & O_ACCMODE, (lflags & O_CLOEXEC) != 0,
-                                   (lflags & O_NONBLOCK) != 0));
   int fd = open(host_path, lflags, narrow ? (want | 0600) : want);
   if (fd >= 0 && narrow) d::set_guest_mode(nullptr, fd, want);
   if (fd >= 0 && creating) d::set_owner(host_path, fd, proc::cred().euid, proc::cred().egid, true, true);
@@ -343,9 +365,14 @@ int access_guest(const char* host_path, int mode, bool use_effective) {
   return 0;
 }
 
-Sys do_stat(const char* host_path, bool follow, uint64_t out) {
+Sys do_stat(const char* host_path, bool follow, uint64_t out, const struct stat* cached_st = nullptr) {
   struct stat st;
-  int r = follow ? stat(host_path, &st) : lstat(host_path, &st);
+  int r = 0;
+  if (cached_st) {
+    st = *cached_st;
+  } else {
+    r = follow ? stat(host_path, &st) : lstat(host_path, &st);
+  }
   bool raw;
   uint32_t rdev;
   if (r != 0 && errno == ENOENT && disk_node(host_path, &raw, &rdev, nullptr)) {
@@ -365,9 +392,10 @@ Sys do_stat(const char* host_path, bool follow, uint64_t out) {
     return Sys::ok();
   }
   if (r != 0) return Sys::fail(d::err(errno));
-  d::apply_guest_mode(st, host_path, -1, follow);
+  uint32_t flags = 0;
+  d::apply_guest_mode(st, host_path, -1, follow, true, true, &flags);
   d::stat_from_linux(st, gp<d::stat64_>(out));
-  gp<d::stat64_>(out)->flags = d::get_guest_flags(host_path, -1, follow);
+  gp<d::stat64_>(out)->flags = flags;
   if (int32_t dev = volume_dev(host_path); dev >= 0) gp<d::stat64_>(out)->dev = dev;
   return Sys::ok();
 }
@@ -382,6 +410,8 @@ Sys do_mmap(const uint64_t* a) {
   int64_t off = static_cast<int64_t>(a[5]);
   if (len == 0) return Sys::fail(d::EINVAL_);
   bool anon = flags & d::MAP_ANON_;
+  if (!anon && memobj::is_internal_fd(fd)) return Sys::fail(d::EBADF_);
+  bool allocated = false;
   if (flags & d::MAP_FIXED_) {
     if ((addr & (vm::kPage - 1)) || !vm::range_in_guest(addr, len)) return Sys::fail(d::EINVAL_);
     vm::note_ro_cache_write(addr, len);
@@ -389,6 +419,7 @@ Sys do_mmap(const uint64_t* a) {
     bool heap = anon && vm::is_heap_tag(static_cast<uint32_t>(fd) >> 24);
     addr = vm::allocate(len, heap ? vm::kHeapRangeLo : (addr ? addr : vm::kAllocHint));
     if (!addr) return Sys::fail(d::ENOMEM_);
+    allocated = true;
   }
   // JavaScriptCore remaps MAP_JIT pages into a writable alias. A private
   // executable mapping would be copied by remap, leaving the code view empty.
@@ -425,7 +456,8 @@ Sys do_mmap(const uint64_t* a) {
     }
     mprotect(r, len, prot);
   }
-  vm::mark(addr, len, true);
+  if (!allocated) vm::mark(addr, len, true);
+  memobj::bump_maps_gen();
   ILOG(kVm, "mmap %#llx+%#llx prot %d flags %#x fd %d off %#llx", (unsigned long long)addr,
        (unsigned long long)len, prot, flags, fd, (unsigned long long)off);
   return Sys::ok(addr);
@@ -849,12 +881,10 @@ struct RwQueue {
 constexpr int kRwQueues = 512;
 constexpr int64_t kRwIdleSeconds = 10;  // XNU frees a queue nobody used for this long
 RwQueue g_rw_queues[kRwQueues];
-std::atomic<int> g_rw_lock{0};
+alignas(128) Lock g_rw_lock;
 
-void rw_table_lock() {
-  while (g_rw_lock.exchange(1, std::memory_order_acquire)) sched_yield();
-}
-void rw_table_unlock() { g_rw_lock.store(0, std::memory_order_release); }
+void rw_table_lock() { g_rw_lock.lock(); }
+void rw_table_unlock() { g_rw_lock.unlock(); }
 
 // The lock's queue, made if it has none. Null when every queue has waiters.
 RwQueue* rw_queue(uint64_t addr) {
@@ -1071,20 +1101,26 @@ struct UlockWaiters {
 };
 constexpr int kUlockSlots = 512;
 UlockWaiters g_ulock_waiters[kUlockSlots];
-std::atomic<int> g_ulock_waiters_lock{0};
+alignas(128) Lock g_ulock_waiters_lock;
 
 }  // namespace
 
 void reset_sync_after_fork() {
   memobj::reset_lock_after_fork();
-  for (auto& w : g_ulock_waiters) w = {0, 0};
-  g_ulock_waiters_lock.store(0);
-  for (auto& g : g_mutex_grants) {
-    g.addr.store(0);
-    g.grants.store(0);
+  // Skip already-zero slots to avoid dirtying ~120 KiB of untouched pages via COW faults on fork.
+  for (auto& w : g_ulock_waiters) {
+    if (w.addr || w.n) w = {0, 0};
   }
-  for (auto& q : g_rw_queues) q = RwQueue{};
-  g_rw_lock.store(0);
+  __atomic_store_n(&g_fast_ulock_waiters, 0, __ATOMIC_RELEASE);
+  new (&g_ulock_waiters_lock) Lock();
+  for (auto& g : g_mutex_grants) {
+    if (g.addr.load(std::memory_order_relaxed) != 0) g.addr.store(0, std::memory_order_relaxed);
+    if (g.grants.load(std::memory_order_relaxed) != 0) g.grants.store(0, std::memory_order_relaxed);
+  }
+  for (auto& q : g_rw_queues) {
+    if (q.addr != 0) q = RwQueue{};
+  }
+  new (&g_rw_lock) Lock();
 }
 
 namespace {
@@ -1110,40 +1146,51 @@ Sys psynch_mutexdrop(uint64_t m) {
   return Sys::ok(0);
 }
 
-void ulock_waiters_lock() {
-  while (g_ulock_waiters_lock.exchange(1, std::memory_order_acquire)) sched_yield();
-}
-void ulock_waiters_unlock() { g_ulock_waiters_lock.store(0, std::memory_order_release); }
-
 void ulock_waiter_enter(uint64_t addr) {
-  ulock_waiters_lock();
+  Hold h(g_ulock_waiters_lock);
   int free_slot = -1;
   for (int i = 0; i < kUlockSlots; ++i) {
     if (g_ulock_waiters[i].n > 0 && g_ulock_waiters[i].addr == addr) {
       ++g_ulock_waiters[i].n;
-      ulock_waiters_unlock();
+      __atomic_fetch_add(&g_fast_ulock_waiters, 1, __ATOMIC_RELEASE);
       return;
     }
     if (free_slot < 0 && g_ulock_waiters[i].n == 0) free_slot = i;
   }
-  if (free_slot >= 0) g_ulock_waiters[free_slot] = {addr, 1};
-  ulock_waiters_unlock();
+  if (free_slot >= 0) {
+    g_ulock_waiters[free_slot] = {addr, 1};
+    __atomic_fetch_add(&g_fast_ulock_waiters, 1, __ATOMIC_RELEASE);
+  }
 }
 
 // Leaves and returns the waiters that remain.
 int ulock_waiter_leave(uint64_t addr) {
-  ulock_waiters_lock();
+  Hold h(g_ulock_waiters_lock);
   int left = 0;
   for (auto& w : g_ulock_waiters)
     if (w.n > 0 && w.addr == addr) {
       left = --w.n;
+      __atomic_fetch_sub(&g_fast_ulock_waiters, 1, __ATOMIC_RELEASE);
       break;
     }
-  ulock_waiters_unlock();
   return left;
 }
 
+int ulock_waiter_count(uint64_t addr) {
+  if (__atomic_load_n(&g_fast_ulock_waiters, __ATOMIC_ACQUIRE) == 0) return 0;
+  Hold h(g_ulock_waiters_lock);
+  for (const auto& w : g_ulock_waiters)
+    if (w.n > 0 && w.addr == addr) return w.n;
+  return 0;
+}
+
 Sys do_ulock_wait(uint32_t op, uint64_t addr, uint64_t value, uint64_t timeout_ns) {
+  struct UlockSpin {
+    uint32_t budget_us = 0;
+    uint32_t cooldown = 0;
+    uint64_t last_wake = 0;
+  };
+  static thread_local UlockSpin t_spin;
   uint32_t type = op & 0xFF;
   bool shared = ulock_shared(type);
   if (!vm::range_in_guest(addr, ulock_64(type) ? 8 : 4)) return ulock_result(op, d::EFAULT_);
@@ -1151,6 +1198,48 @@ Sys do_ulock_wait(uint32_t op, uint64_t addr, uint64_t value, uint64_t timeout_n
     uint64_t cur;
     memcpy(&cur, gp<uint8_t>(addr), 8);
     if (cur != value) return ulock_result(op, 0);
+  } else if ((addr & 3) == 0 && (type == 1 || type == 2 || type == 3)) {
+    static const uint64_t freq = [] {
+      uint64_t f;
+      asm volatile("mrs %0, cntfrq_el0" : "=r"(f));
+      return f;
+    }();
+    uint64_t now;
+    asm volatile("mrs %0, cntvct_el0" : "=r"(now));
+    uint32_t us = 0;
+    if (t_spin.budget_us > 0) {
+      if (now - t_spin.last_wake < freq / 1000) us = t_spin.budget_us;
+      else t_spin.budget_us = 0;
+    } else if (t_spin.cooldown > 0) {
+      --t_spin.cooldown;
+    } else if (t_spin.last_wake != 0 && now - t_spin.last_wake < freq / 2000) {
+      us = 4;
+    }
+    if (us > 0) {
+      uint64_t limit = (freq * us) / 1000000ull;
+      if (timeout_ns > 0) {
+        uint64_t cap = (timeout_ns * freq) / 1000000000ull;
+        if (cap < limit) limit = cap;
+      }
+      const uint32_t want = static_cast<uint32_t>(value);
+      const auto* ptr = reinterpret_cast<const uint32_t*>(addr);
+      uint32_t cur = want;
+      uint64_t t = now;
+      while (t - now < limit) {
+        if (idroid_guest_load32(ptr, &cur) != 0) return ulock_result(op, d::EFAULT_);
+        if (cur != want) {
+          t_spin.last_wake = t;
+          t_spin.cooldown = 0;
+          t_spin.budget_us = t_spin.budget_us < 4 ? 4 : (t_spin.budget_us * 2 < 20 ? t_spin.budget_us * 2 : 20);
+          if (type == 2) return Sys::ok(static_cast<uint64_t>(ulock_waiter_count(addr)));
+          return ulock_result(op, 0);
+        }
+        asm volatile("yield");
+        asm volatile("mrs %0, cntvct_el0" : "=r"(t));
+      }
+      t_spin.budget_us = 0;
+      t_spin.cooldown = 3;
+    }
   }
   struct timespec ts, *tp = nullptr;
   if (timeout_ns) {
@@ -1169,6 +1258,7 @@ Sys do_ulock_wait(uint32_t op, uint64_t addr, uint64_t value, uint64_t timeout_n
   if (err == ETIMEDOUT) return ulock_result(op, d::ETIMEDOUT_);
   if (err == EINTR) return ulock_result(op, d::EINTR_);
   if (err && err != EAGAIN) return ulock_result(op, d::err(err));
+  asm volatile("mrs %0, cntvct_el0" : "=r"(t_spin.last_wake));
   return unfair ? Sys::ok(left) : ulock_result(op, 0);  // EAGAIN: the value changed
 }
 
@@ -1291,7 +1381,46 @@ Sys positioned_io(int fd, bool writing, uint64_t buf, size_t len, int64_t offset
   return transfer(fd, writing, host(r));
 }
 
+bool takes_internal_fd(int n, const uint64_t* a) {
+  auto is_int = [](uint64_t v) { return memobj::is_internal_fd(static_cast<int>(v)); };
+  switch (n) {
+    case B_read: case B_read_nocancel: case B_write: case B_write_nocancel:
+    case B_pread: case B_pread_nocancel: case B_pwrite: case B_pwrite_nocancel:
+    case B_preadv: case B_preadv_nocancel: case B_pwritev: case B_pwritev_nocancel:
+    case B_readv: case B_readv_nocancel: case B_writev: case B_writev_nocancel:
+    case B_guarded_write_np: case B_guarded_pwrite_np: case B_guarded_writev_np:
+    case B_guarded_close_np: case B_close: case B_close_nocancel:
+    case B_change_fdguard_np: case B_lseek: case B_ftruncate:
+    case B_fsync: case B_fsync_nocancel: case B_fchmod: case B_fchmod_extended:
+    case B_fchown: case B_fchflags: case B_ffsctl: case B_futimes: case B_fchdir:
+    case B_fcntl: case B_fcntl_nocancel: case B_ioctl: case B_flock:
+    case B_fstat64: case B_fstatfs64: case B_getdirentries64:
+    case B_fgetattrlist: case B_fsetattrlist:
+    case B_fgetxattr: case B_fsetxattr: case B_fremovexattr: case B_flistxattr:
+    case B_dup: case B_sem_close:
+    case B_openat: case B_openat_nocancel: case B_openat_dprotected_np:
+    case B_faccessat: case B_fchmodat: case B_fchownat: case B_fstatat:
+    case B_fstatat64: case B_unlinkat: case B_readlinkat: case B_mkdirat:
+    case B_recvfrom: case B_recvfrom_nocancel: case B_sendto: case B_sendto_nocancel:
+    case B_recvmsg: case B_recvmsg_nocancel: case B_sendmsg: case B_sendmsg_nocancel:
+    case B_bind: case B_connect: case B_connect_nocancel: case B_listen:
+    case B_accept: case B_accept_nocancel: case B_shutdown:
+    case B_getsockopt: case B_setsockopt: case B_getsockname: case B_getpeername:
+    case B_kevent: case B_kevent64: case B_kevent_qos:
+      return is_int(a[0]);
+    case B_dup2: case B_dup3:
+      return is_int(a[0]) || is_int(a[1]);
+    case B_symlinkat:
+      return is_int(a[1]);
+    case B_linkat: case B_renameat: case B_renameatx_np:
+      return is_int(a[0]) || is_int(a[2]);
+    default:
+      return false;
+  }
+}
+
 Sys bsd(Ctx& c, int n, const uint64_t* a) {
+  if (takes_internal_fd(n, a)) return Sys::fail(d::EBADF_);
   switch (n) {
     case B_exit: do_exit(static_cast<int>(a[0]));
     case B_read: case B_read_nocancel: {
@@ -1399,7 +1528,9 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
     case B_guarded_close_np:
     case B_close: case B_close_nocancel: {
       int fd = static_cast<int>(a[0]);
-      if (fd == kLogFd || fileport::is_endpoint(fd) || proc::is_image_fd(fd)) return Sys::fail(d::EBADF_);
+      if (fd == kLogFd || fileport::is_endpoint(fd) || proc::is_image_fd(fd) ||
+          memobj::is_internal_fd(fd))
+        return Sys::fail(d::EBADF_);
       if (fd >= 0) {
         if (int err = kevent::fd_closed(fd)) return Sys::fail(err);
         net_fd_closed(fd);
@@ -1446,7 +1577,9 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
     case B_dup: return duplicated(static_cast<int>(a[0]), dup(static_cast<int>(a[0])));
     case B_dup2: {
       int from = static_cast<int>(a[0]), to = static_cast<int>(a[1]), lo = -1;
-      if (to == kLogFd || fileport::is_endpoint(to) || proc::is_image_fd(to)) return Sys::fail(d::EBADF_);
+      if (to == kLogFd || fileport::is_endpoint(to) || proc::is_image_fd(to) ||
+          memobj::is_internal_fd(to))
+        return Sys::fail(d::EBADF_);
       if (from != to && to >= 0 && fcntl(from, F_GETFD) >= 0) {
         if (int err = kevent::fd_closed(to)) return Sys::fail(err);
         net_fd_closed(to);
@@ -1460,7 +1593,9 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       int from = static_cast<int>(a[0]), to = static_cast<int>(a[1]), flags = static_cast<int>(a[2]), lo = -1;
       if (flags & ~(d::O_CLOEXEC_ | d::O_CLOFORK_)) return Sys::fail(d::EINVAL_);
       if (from == to) return Sys::fail(d::EINVAL_);
-      if (to == kLogFd || fileport::is_endpoint(to) || proc::is_image_fd(to)) return Sys::fail(d::EBADF_);
+      if (to == kLogFd || fileport::is_endpoint(to) || proc::is_image_fd(to) ||
+          memobj::is_internal_fd(to))
+        return Sys::fail(d::EBADF_);
       if (to >= 0 && fcntl(from, F_GETFD) >= 0) {
         if (int err = kevent::fd_closed(to)) return Sys::fail(err);
         net_fd_closed(to);
@@ -1507,8 +1642,11 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       // file's ACL. No file here has one: its size comes back 0.
       char hp[path::kMax];
       bool follow = n == B_stat64 || n == B_stat64_extended;
-      if (int e = path::resolve(gstr(a[0]), follow, hp)) return Sys::fail(e);
-      Sys r = do_stat(hp, follow, a[1]);
+      struct stat cached_st;
+      bool have_st = false;
+      if (int e = path::resolve(gstr(a[0]), follow, hp, nullptr, nullptr, false, &cached_st, &have_st))
+        return Sys::fail(e);
+      Sys r = do_stat(hp, follow, a[1], have_st ? &cached_st : nullptr);
       if (!r.err && (n == B_stat64_extended || n == B_lstat64_extended) && a[3]) memset(gp<void>(a[3]), 0, 8);
       return r;
     }
@@ -1521,8 +1659,10 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
     case B_fstatat64: {
       char hp[path::kMax];
       bool follow = !(a[3] & d::AT_SYMLINK_NOFOLLOW_);
-      if (int e = at_path(static_cast<int64_t>(a[0]), a[1], follow, hp)) return Sys::fail(e);
-      return do_stat(hp, follow, a[2]);
+      struct stat cached_st;
+      bool have_st = false;
+      if (int e = at_path(static_cast<int64_t>(a[0]), a[1], follow, hp, &cached_st, &have_st)) return Sys::fail(e);
+      return do_stat(hp, follow, a[2], have_st ? &cached_st : nullptr);
     }
     case B_access: case B_faccessat: {
       char hp[path::kMax];
@@ -1727,7 +1867,9 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       int prot = linux_prot(a[2]);
       if (prot & PROT_WRITE) vm::note_ro_cache_write(addr, len);
       memobj::on_protect(addr, len, prot);
-      return host(mprotect(reinterpret_cast<void*>(addr), len, prot));
+      Sys r = host(mprotect(reinterpret_cast<void*>(addr), len, prot));
+      memobj::bump_maps_gen();
+      return r;
     }
     case B_mincore: {
       // mincore(addr, len, vec): a byte per (16 KiB) page: MINCORE_INCORE (1) when the page
@@ -1756,7 +1898,36 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       uint64_t written = 0;
       long host_page = sysconf(_SC_PAGESIZE);
       uint64_t per = vm::kPage / static_cast<uint64_t>(host_page);  // host pages in a guest page
-      for (uint64_t i = 0; i < pages; ++i) {
+      unsigned char hv_batch[256];
+      const uint64_t batch_cap = (per && per <= sizeof hv_batch) ? (sizeof hv_batch / per) : 0;
+      for (uint64_t i = 0; i < pages; ) {
+        // Fast path: try one batched Linux mincore() across contiguous mapped guest pages
+        // (up to 64 guest pages / 256 host 4 KiB pages per syscall). Falls back to per-page
+        // probing only when the batch hits an unmapped hole (ENOMEM) or out-of-guest range.
+        uint64_t run = 0;
+        if (batch_cap) {
+          uint64_t limit = std::min<uint64_t>(batch_cap, std::min<uint64_t>(pages - i, sizeof out - filled));
+          while (run < limit) {
+            uint64_t page = lo + (i + run) * vm::kPage;
+            if (!vm::range_in_guest(page, vm::kPage) || vm::is_free(page, vm::kPage)) break;
+            ++run;
+          }
+          if (run > 0 && ::mincore(reinterpret_cast<void*>(lo + i * vm::kPage),
+                                   static_cast<size_t>(run * vm::kPage), hv_batch) == 0) {
+            for (uint64_t r = 0; r < run; ++r) {
+              bool in = false;
+              for (uint64_t k = 0; k < per; ++k) in |= (hv_batch[r * per + k] & 1) != 0;
+              out[filled++] = in ? 1 : 0;
+            }
+            i += run;
+            if (filled == sizeof out || i == pages) {
+              if (!copy_out(a[2] + written, out, filled)) return Sys::fail(d::EFAULT_);
+              written += filled;
+              filled = 0;
+            }
+            continue;
+          }
+        }
         unsigned char hv[16] = {};
         bool in = false, mapped = false;
         // The allocator says whether the guest has anything there (the host has the whole of
@@ -1774,7 +1945,8 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
           }
         }
         out[filled++] = mapped ? (in ? 1 : 0) : 0x80;
-        if (filled == sizeof out || i + 1 == pages) {
+        ++i;
+        if (filled == sizeof out || i == pages) {
           if (!copy_out(a[2] + written, out, filled)) return Sys::fail(d::EFAULT_);
           written += filled;
           filled = 0;
@@ -2191,20 +2363,126 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       proc::on_exit(6);
       _exit(134);
     }
+    case B_openbyid_np: {
+      // openbyid_np(fsid_t *fsid, uint64_t *objid, int oflags) -> fd: open what the volume's
+      // (fsid, inode) names, with no path in the call at all. Foundation takes this after it
+      // has an inode and wants the file again - replacing one in place, and the Files app's zip
+      // of a folder, are written that way - so a call that fails here fails a rename that had
+      // nothing else wrong with it.
+      //
+      // XNU reads the two as the separate pointers the call declares, answers the descriptor as
+      // the call's own result, and leaves both inputs as the caller wrote them.
+      if (!vm::range_in_guest(a[0], 8) || !vm::range_in_guest(a[1], 8)) return Sys::fail(d::EFAULT_);
+      int32_t fsid;
+      uint64_t ino;
+      memcpy(&fsid, gp<uint8_t>(a[0]), 4);
+      memcpy(&ino, gp<uint8_t>(a[1]), 8);
+      int dflags = static_cast<int>(a[2]);
+      // O_EVTONLY opens a descriptor to be told of changes to; only its number is used
+      // afterwards (fstat, kevent, close), which a plain read-only descriptor answers.
+      dflags &= ~d::O_EVTONLY_;
+      // The flags are open(2)'s, with O_SYMLINK and O_NOFOLLOW_ANY already among them.
+      const int lflags = d::open_flags_to_linux(dflags);
+      // The descriptor is the call's result, and it is answered only if it is the file that was
+      // named: the volume it is on and its number in it. A cached path that has since been
+      // replaced (the same name, another file) would otherwise hand back the wrong one.
+      //
+      // Nothing that changes the file is asked of open: a path that has been replaced names
+      // another file by now, and O_TRUNC or O_CREAT on it would empty or make that other file
+      // before the identity below could say it is the wrong one. O_CREAT has nothing to make
+      // here in any case - an object number is a file that already exists - so it is dropped
+      // and the truncation is the descriptor's own, once the descriptor is known to be right.
+      const int destructive = lflags & (O_TRUNC | O_APPEND);
+      auto try_open = [&](const char* guest, int* err_out, bool* stale_out) -> int {
+        *stale_out = false;
+        char host[path::kMax];
+        if (int e = path::resolve(guest, true, host)) {
+          *err_out = e;
+          *stale_out = (e == d::ENOENT_ || e == d::ENOTDIR_);
+          return -1;
+        }
+        auto path_stale = [&]() {
+          struct stat st;
+          int rc = (lflags & O_NOFOLLOW) ? lstat(host, &st) : stat(host, &st);
+          if (rc != 0) return errno == ENOENT || errno == ENOTDIR;
+          return static_cast<uint64_t>(st.st_ino) != ino || volume_dev(host) != fsid;
+        };
+        if (((lflags & O_ACCMODE) != O_RDONLY || (lflags & (O_CREAT | O_TRUNC | O_APPEND))) &&
+            d::is_macos_sealed_host_path(host)) {
+          *err_out = d::EROFS_;
+          *stale_out = path_stale();
+          return -1;
+        }
+        int fd = open(host, (lflags & ~(O_CREAT | O_TRUNC)) | O_CLOEXEC, 0);
+        if (fd < 0) {
+          const int e = errno;
+          *err_out = d::err(e);
+          *stale_out = (e == ENOENT || e == ENOTDIR) || path_stale();
+          return -1;
+        }
+        // The number must be the file's, and the volume the one asked for. A volume this kernel
+        // does not mount is not answered: XNU's vnode_getfromid, given an id whose mount it
+        // cannot resolve, fails too (bsd/vfs/vfs_syscalls.c), and every id a caller can have
+        // come from a call that answers with one of this kernel's own (stat's st_dev,
+        // getattrlist's ATTR_CMN_FSID, statfs's f_fsid).
+        struct stat got;
+        if (fstat(fd, &got) != 0 || static_cast<uint64_t>(got.st_ino) != ino ||
+            volume_dev(host) != fsid) {
+          close(fd);
+          *err_out = d::ENOENT_;
+          *stale_out = true;
+          return -1;
+        }
+        return fd;
+      };
+      char guest[path::kMax], local[path::kMax];
+      int fd = -1;
+      int err = d::ENOENT_;
+      bool stale = true;
+      if (lookup_inode_path(fsid, ino, guest, sizeof guest)) {
+        fd = try_open(guest, &err, &stale);
+        if (fd < 0 && stale && lookup_local_inode_path(fsid, ino, local, sizeof local) &&
+            strcmp(local, guest) != 0) {
+          fd = try_open(local, &err, &stale);
+        }
+      }
+      if (fd < 0 && stale) {
+        if (find_inode_path(fsid, ino, guest, sizeof guest)) {
+          fd = try_open(guest, &err, &stale);
+        } else {
+          ILOG(kMissing, "openbyid_np dev %#x ino %llu: not seen", fsid, (unsigned long long)ino);
+          err = d::ENOENT_;
+        }
+      }
+      if (fd < 0) return Sys::fail(err);
+      if ((destructive & O_TRUNC) && ftruncate(fd, 0) != 0) {
+        const int e2 = errno;
+        close(fd);
+        return Sys::fail(d::err(e2));
+      }
+      if (destructive & O_APPEND) fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_APPEND);
+      return Sys::ok(static_cast<uint64_t>(fd));
+    }
     case B_fsgetpath:
     case B_fsgetpath_ext: {
       // fsgetpath(buf, size, fsid_t*, objid) / fsgetpath_ext(buf, size, fsid_t*, objid, flags)
       uint32_t fsid[2];
       memcpy(fsid, gp<uint8_t>(a[2]), 8);
-      char cached[path::kMax];
-      const char* known = loader::known_path(fsid[0], a[3]);
-      if (!known && lookup_inode_path(static_cast<int32_t>(fsid[0]), a[3], cached, sizeof cached)) {
+      const int32_t dev = static_cast<int32_t>(fsid[0]);
+      auto matches_live = [&](const char* candidate) {
         char hp[path::kMax];
         struct stat st;
-        if (path::resolve(cached, false, hp) == 0 && lstat(hp, &st) == 0 &&
-            volume_dev(hp) == static_cast<int32_t>(fsid[0]) &&
-            static_cast<uint64_t>(st.st_ino) == a[3]) {
+        return path::resolve(candidate, false, hp) == 0 && lstat(hp, &st) == 0 &&
+               volume_dev(hp) == dev && static_cast<uint64_t>(st.st_ino) == a[3];
+      };
+      char cached[path::kMax], local[path::kMax];
+      const char* known = loader::known_path(fsid[0], a[3]);
+      if (!known && lookup_inode_path(dev, a[3], cached, sizeof cached)) {
+        if (matches_live(cached)) {
           known = cached;
+        } else if (lookup_local_inode_path(dev, a[3], local, sizeof local) &&
+                   strcmp(local, cached) != 0 && matches_live(local)) {
+          known = local;
         }
       }
       // Object 2 is a volume's root directory (Foundation finds the volume of a file

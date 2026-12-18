@@ -101,7 +101,7 @@ int main(int argc, char** argv) {
   int i = 1;
   for (; i < argc && argv[i][0] == '-'; ++i) {
     if (!strcmp(argv[i], "--root") && i + 1 < argc) root = argv[++i];
-    else if (!strcmp(argv[i], "--log") && i + 1 < argc) g_log_mask |= parse_log(argv[++i]);
+    else if (!strcmp(argv[i], "--log") && i + 1 < argc) { g_log_mask |= parse_log(argv[++i]); log_sync_fast(); }
     else if (!strcmp(argv[i], "-e") && i + 1 < argc && nenv < 62) envs[nenv++] = argv[++i];
     else if (!strcmp(argv[i], "--guest-env") && i + 1 < argc && proc::g_nguest_env < 16)
       proc::g_guest_env[proc::g_nguest_env++] = argv[++i];
@@ -156,6 +156,7 @@ int main(int argc, char** argv) {
     else if (!strcmp(argv[i], "--gpu") && i + 1 < argc) gpu_host = argv[++i];
     else if (!strcmp(argv[i], "--gpu-not") && i + 1 < argc) gpu::keep_from(argv[++i]);
     else if (!strcmp(argv[i], "--scratch") && i + 1 < argc) scratch = argv[++i];
+    else if (!strcmp(argv[i], "--no-qos-nice")) threads::g_qos_nice = false;
     else if (!strcmp(argv[i], "--sileo")) sileo_enabled = true;
     else if (!strcmp(argv[i], "--tweaks")) proc::g_tweaks_enabled = true;
     else if (!strcmp(argv[i], "--roothide") && i + 1 < argc && argv[i + 1][0] == '/' &&
@@ -185,6 +186,7 @@ int main(int argc, char** argv) {
     logf("ikernel: open files per process: %llu, was %llu%s",
          static_cast<unsigned long long>(files.rlim_cur), static_cast<unsigned long long>(was.rlim_cur),
          files.rlim_cur <= fileport::kPrivate ? ": too few for fileports" : "");
+  threads::qos_nice_init();
   if (scratch) path::set_shm_parent(scratch);
   path::set_root(root);
   if (display) {
@@ -220,13 +222,14 @@ int main(int argc, char** argv) {
     }
   }
   shm::init();
+  path::init_cache();
+  trap::init_ino_cache();  // before the first fork: shared fsgetpath/openbyid inode cache
   iokit::init_panel_power();
   battery::init();  // before the first fork: every guest process reads the same report
-  iokit::init();
-  if (battery_socket && hostlink::serve_battery(battery_socket) && !battery::wait_for_report())
-    logf("ikernel: battery link: no initial reading");
-  torch::init();  // before the first fork: shared torch state and requests
+  torch::init();    // before the first fork: shared torch state and requests
+  const bool wait_battery = battery_socket && hostlink::serve_battery(battery_socket);
   if (torch_socket) hostlink::serve_torch(torch_socket);
+  iokit::init();
   // launchd is pid 1; other first programs (tests) get an ordinary pid, since pid 1
   // makes dyld point stdin/stdout/stderr at /dev/null.
   if (first_pid < 0) first_pid = strcmp(program, "/sbin/launchd") == 0 ? 1 : 100;
@@ -239,6 +242,8 @@ int main(int argc, char** argv) {
   // A GPU device recorded on a host: the accelerator Metal finds answers for it.
   if (gpu_host ? !gpu::use_host(gpu_host) : gpu_record && !gpu::use_record(gpu_record)) exit(2);
   vm::reserve_all();
+  if (wait_battery && !battery::wait_for_report())
+    logf("ikernel: battery link: no initial reading");
   install_signal_handlers();
   install_seccomp();
   char* gargv[64];

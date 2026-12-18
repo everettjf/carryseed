@@ -9,6 +9,7 @@
 #include <string>
 #include <string_view>
 #include <sys/file.h>
+#include <sys/mman.h>
 #include <sys/syscall.h>
 #include <sys/xattr.h>
 #include <cstdlib>
@@ -22,6 +23,70 @@
 
 namespace idroid::path {
 namespace {
+
+struct SharedFsGens {
+  alignas(64) std::atomic<uint64_t> fs_gen;
+  alignas(64) std::atomic<uint64_t> xattr_gen;
+};
+static_assert(sizeof(SharedFsGens) <= 4096);
+
+std::atomic<uint64_t>* g_fs_gen = nullptr;
+SharedFsGens* g_root_gens = nullptr;
+
+uint64_t bump_nonzero(std::atomic<uint64_t>& v) {
+  uint64_t n = v.fetch_add(1, std::memory_order_acq_rel) + 1;
+  if (n == 0) n = v.fetch_add(1, std::memory_order_acq_rel) + 1;
+  return n;
+}
+
+constexpr size_t kDirCacheSize = 32;  // power of 2 (~16 KiB per thread)
+constexpr size_t kDirCacheMaxPath = 256;
+
+struct DirCacheEntry {
+  uint64_t hash;
+  uint16_t key_len;
+  uint16_t val_len;
+  char key[kDirCacheMaxPath];
+  char val[kDirCacheMaxPath];
+};
+
+struct DirCache {
+  uint64_t gen = 0;
+  DirCacheEntry entries[kDirCacheSize]{};
+};
+
+thread_local DirCache t_dir_cache;
+
+inline uint64_t fnv1a_path(const char* s, size_t n) {
+  uint64_t h = 14695981039346656037ull;
+  for (size_t i = 0; i < n; ++i) {
+    h ^= static_cast<uint8_t>(s[i]);
+    h *= 1099511628211ull;
+  }
+  return h ? h : 1;
+}
+
+// Fast check for simple canonical-looking absolute paths (no //, no /./ or /../, no trailing /).
+// Allows dotfiles/dotdirs (e.g. /.cache, /.tmp). Returns index of the last '/' (> 0) if eligible.
+inline size_t fast_parent_slash(const char* guest, size_t plen) {
+  if (plen < 3 || plen >= kDirCacheMaxPath || guest[0] != '/' || guest[plen - 1] == '/') return 0;
+  size_t last_slash = 0;
+  for (size_t i = 0; i < plen; ++i) {
+    if (guest[i] == '/') {
+      last_slash = i;
+      const char next = guest[i + 1];
+      if (next == '/') return 0;
+      if (next == '.') {
+        const char n2 = guest[i + 2];
+        if (n2 == '\0' || n2 == '/') return 0;  // "/." or "/./"
+        if (n2 == '.' && (guest[i + 3] == '\0' || guest[i + 3] == '/')) return 0;  // "/.." or "/../"
+        // Also reject Darwin's "/.nofollow/" prefix on the fast path.
+        if (i == 0 && plen >= 11 && memcmp(guest, "/.nofollow/", 11) == 0) return 0;
+      }
+    }
+  }
+  return last_slash;
+}
 
 char g_root[kMax];
 char g_shm[kMax + 32];
@@ -89,6 +154,49 @@ void set_root(const char* r_in) {
   if (!g_shm[0]) snprintf(g_shm, sizeof g_shm, "%s/../.ikernel-shm", g_root);
 }
 
+void init_cache() {
+  SharedFsGens* mapped = nullptr;
+  if (g_root_len > 1) {
+    char p[kMax + 32];
+    int n = snprintf(p, sizeof p, "%s/../.ikernel-fsgen", g_root);
+    if (n > 0 && static_cast<size_t>(n) < sizeof p) {
+      int fd = open(p, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
+      if (fd >= 0) {
+        struct stat st{};
+        bool ok = fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_uid == getuid();
+        if (ok && st.st_size < 4096) {
+          char z = 0;
+          ok = pwrite(fd, &z, 1, 4095) == 1;
+        }
+        if (ok) {
+          void* m = mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+          if (m != MAP_FAILED) mapped = static_cast<SharedFsGens*>(m);
+        }
+        close(fd);
+      }
+    }
+  }
+  if (mapped) {
+    if (g_root_gens) munmap(g_root_gens, 4096);
+    g_root_gens = mapped;
+    bump_nonzero(mapped->fs_gen);
+    bump_nonzero(mapped->xattr_gen);
+    g_fs_gen = &mapped->fs_gen;
+    darwin::init_xattr_cache(&mapped->xattr_gen);
+    return;
+  }
+  if (g_root_gens) {
+    munmap(g_root_gens, 4096);
+    g_root_gens = nullptr;
+  }
+  g_fs_gen = nullptr;
+  darwin::init_xattr_cache(nullptr);
+}
+
+void invalidate_cache() {
+  if (g_fs_gen) bump_nonzero(*g_fs_gen);
+}
+
 const char* root() { return g_root; }
 size_t root_len() { return g_root_len; }
 
@@ -120,13 +228,86 @@ void fork_child() {
   t_cwd.clear();
 }
 
+bool fast_open_candidate(const char* guest, char* host_out) {
+  if (!g_fs_gen || !guest) return false;
+  const size_t plen = strlen(guest);
+  const size_t fast_slash = fast_parent_slash(guest, plen);
+  if (fast_slash == 0) return false;
+  const uint64_t cache_gen = g_fs_gen->load(std::memory_order_acquire);
+  if (t_dir_cache.gen != cache_gen) return false;
+  const uint64_t parent_hash = fnv1a_path(guest, fast_slash);
+  const DirCacheEntry& ent = t_dir_cache.entries[parent_hash & (kDirCacheSize - 1)];
+  if (ent.hash != parent_hash || ent.key_len != fast_slash || memcmp(ent.key, guest, fast_slash) != 0)
+    return false;
+  const size_t leaf_len = plen - fast_slash;
+  const size_t out_len = ent.val_len + leaf_len;
+  if (out_len >= kMax || g_root_len + out_len + 1 > kMax) return false;
+  if (ent.val_len >= 4 && memcmp(ent.val, "/dev", 4) == 0 &&
+      (ent.val_len == 4 || ent.val[4] == '/'))
+    return false;
+  memcpy(host_out, g_root, g_root_len);
+  memcpy(host_out + g_root_len, ent.val, ent.val_len);
+  memcpy(host_out + g_root_len + ent.val_len, guest + fast_slash, leaf_len + 1);
+  return true;
+}
+
 int resolve(const char* guest, bool follow_last, char* host_out, char* guest_out,
-            const char* base, bool no_link_anywhere) {
-  // pending: the rest of the path still to walk; out: the resolved guest prefix.
-  char pending[kMax], out[kMax], link[kMax], tmp[kMax];
+            const char* base, bool no_link_anywhere, struct ::stat* st_out, bool* have_st) {
+  if (have_st) *have_st = false;
   size_t plen = strlen(guest);
   if (plen >= kMax) return darwin::ENAMETOOLONG_;
   if (plen == 0) return darwin::ENOENT_;
+
+  // Fast path: reuse verified parent-directory resolution (invalidated across all processes
+  // on any symlink/rename/unlink/rmdir via g_fs_gen) so hot stat/open calls issue at most
+  // one lstat on the leaf instead of walking every ancestor component from '/'.
+  uint64_t cache_gen = 0;
+  size_t fast_slash = 0;
+  uint64_t parent_hash = 0;
+  if (g_fs_gen && !no_link_anywhere && (fast_slash = fast_parent_slash(guest, plen)) > 0) {
+    cache_gen = g_fs_gen->load(std::memory_order_acquire);
+    parent_hash = fnv1a_path(guest, fast_slash);
+    if (t_dir_cache.gen == cache_gen) {
+      const DirCacheEntry& ent = t_dir_cache.entries[parent_hash & (kDirCacheSize - 1)];
+      if (ent.hash == parent_hash && ent.key_len == fast_slash &&
+          memcmp(ent.key, guest, fast_slash) == 0) {
+        const size_t leaf_len = plen - fast_slash;  // includes leading '/'
+        const size_t out_len = ent.val_len + leaf_len;
+        if (out_len < kMax) {
+          char fast_out[kMax];
+          memcpy(fast_out, ent.val, ent.val_len);
+          memcpy(fast_out + ent.val_len, guest + fast_slash, leaf_len + 1);
+          const bool is_dev = strncmp(fast_out, "/dev/", 5) == 0;
+          if (!follow_last) {
+            if (guest_out) memcpy(guest_out, fast_out, out_len + 1);
+            if (is_dev) {
+              memcpy(host_out, fast_out, out_len + 1);
+              return 0;
+            }
+            if (!to_host(fast_out, host_out)) return darwin::ENAMETOOLONG_;
+            ILOG(kPath, "path %s -> %s", guest, host_out);
+            return 0;
+          }
+          if (!is_dev && to_host(fast_out, host_out)) {
+            struct stat st;
+            const int lr = lstat(host_out, &st);
+            if (lr != 0 || !S_ISLNK(st.st_mode)) {
+              if (lr == 0 && st_out && have_st) {
+                *st_out = st;
+                *have_st = true;
+              }
+              if (guest_out) memcpy(guest_out, fast_out, out_len + 1);
+              ILOG(kPath, "path %s -> %s", guest, host_out);
+              return 0;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // pending: the rest of the path still to walk; out: the resolved guest prefix.
+  char pending[kMax], out[kMax], link[kMax], tmp[kMax];
   memcpy(pending, guest, plen + 1);
   // "/.nofollow/" (XNU vfs_lookup.c lookup_check_for_resolve_prefix) strips the prefix
   // and sets CN_NOFOLLOW_ANY: any symlink encountered during traversal fails with ELOOP
@@ -150,6 +331,8 @@ int resolve(const char* guest, bool follow_last, char* host_out, char* guest_out
   }
   int links = 0;
   size_t pos = 0;
+  bool prev_is_dir = false;
+  bool before_leaf = fast_slash > 0;
   while (true) {
     while (pending[pos] == '/') ++pos;
     if (!pending[pos]) break;
@@ -159,6 +342,22 @@ int resolve(const char* guest, bool follow_last, char* host_out, char* guest_out
     bool last = true;
     for (size_t k = end; pending[k]; ++k)
       if (pending[k] != '/') { last = false; break; }
+    if (last && before_leaf) {
+      before_leaf = false;
+      if (prev_is_dir && !prefixed && olen > 1 && olen < kDirCacheMaxPath &&
+          g_fs_gen->load(std::memory_order_acquire) == cache_gen) {
+        if (t_dir_cache.gen != cache_gen) {
+          memset(t_dir_cache.entries, 0, sizeof t_dir_cache.entries);
+          t_dir_cache.gen = cache_gen;
+        }
+        DirCacheEntry& ent = t_dir_cache.entries[parent_hash & (kDirCacheSize - 1)];
+        ent.hash = parent_hash;
+        ent.key_len = static_cast<uint16_t>(fast_slash);
+        ent.val_len = static_cast<uint16_t>(olen);
+        memcpy(ent.key, guest, fast_slash);
+        memcpy(ent.val, out, olen);
+      }
+    }
     // "." and ".." are entries of a directory: what they follow has to be one. A file
     // before them is ENOTDIR, as XNU's namei answers, and one that is not there ENOENT.
     if ((n == 1 && pending[pos] == '.') || (n == 2 && pending[pos] == '.' && pending[pos + 1] == '.')) {
@@ -167,6 +366,7 @@ int resolve(const char* guest, bool follow_last, char* host_out, char* guest_out
       if (lstat(tmp, &st) != 0) return darwin::err(errno);
       if (!S_ISDIR(st.st_mode)) return darwin::ENOTDIR_;
       if (n == 2) pop(out, &olen);
+      prev_is_dir = true;
       pos = end;
       continue;
     }
@@ -178,6 +378,7 @@ int resolve(const char* guest, bool follow_last, char* host_out, char* guest_out
     if (!to_host(out, tmp)) return darwin::ENAMETOOLONG_;
     struct stat st;
     if (lstat(tmp, &st) != 0) {
+      prev_is_dir = false;
       // roothide's ".jbroot" where its packages left none (set_jbroot).
       if (errno != ENOENT || !dot_jbroot || !in_jbroot(out, saved)) continue;
       if (prefixed || no_link_anywhere || ++links > 32) return darwin::ELOOP_;
@@ -189,7 +390,11 @@ int resolve(const char* guest, bool follow_last, char* host_out, char* guest_out
       out[0] = '/'; out[1] = 0; olen = 1;
       continue;
     }
-    if (!S_ISLNK(st.st_mode)) continue;
+    if (!S_ISLNK(st.st_mode)) {
+      prev_is_dir = S_ISDIR(st.st_mode);
+      continue;
+    }
+    prev_is_dir = false;
     // A lookup that may not pass through a link at all stops at the first one it meets in
     // the middle of the path, the way XNU's namei answers FSOPT_NOFOLLOW_ANY. A path
     // under "/.nofollow/" (that prefix taken off above) passes through none: that is

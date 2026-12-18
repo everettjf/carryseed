@@ -64,8 +64,15 @@ func cbz64(from uint64, n uint32, to uint64) uint32 {
 // what must be there otherwise, and so is what sum is of: the way to check the firmware's
 // instructions without having them here). New ones go here; `fwprep cache -patch-only` adds them to
 // a prepared cache.
-var codePatches = iosCodePatches(0x26B408DB0, 0x268201ED8,
-	"d36fa96ef9ede171b9c3218e969583c166f11687fb90f9a8e857766d2bdaf722")
+var codePatches = append(iosCodePatches(0x26B408DB0, 0x268201ED8,
+	"d36fa96ef9ede171b9c3218e969583c166f11687fb90f9a8e857766d2bdaf722"),
+	// CMCapture (24B156): cameracaptured unconditionally calls FigCapturePreloadShaders on
+	// startup, whose background block invokes PrewarmThreadSafeSBPs to dlopen Apple-ISP
+	// VideoProcessor bundles and compile thousands of unused compute pipelines through
+	// gpu-host during boot. Skip the call (nop) while keeping the rest of the block so
+	// completion semaphores still finish cleanly; shaders Camera actually uses compile lazily.
+	codePatch{addr: 0x1B0929CE8, sum: "0c5825e6a2d28ff5a0950f788d54e955d6352bf5541c68fdc7a337a6100639c0",
+		words: []uint32{0xD503201F}})
 var padCodePatches = iosCodePatches(0x26B3CC990, 0x2681F0C18,
 	"ec641e99c1dc2ed71563919f0dfb6c69fd2c4314566ac24278bdadb1a71520c5")
 var airCodePatches = iosCodePatches(0x26B3B4610, 0x2681F8790,

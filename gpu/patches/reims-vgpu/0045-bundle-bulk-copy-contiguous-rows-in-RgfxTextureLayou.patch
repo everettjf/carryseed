@@ -1,0 +1,45 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ryan Nair <ryan@swiftbyte.app>
+Date: Thu, 17 Dec 2026 12:40:47 -0500
+Subject: [PATCH] bundle: bulk-copy contiguous rows in RgfxTextureLayout
+ copyRegion
+
+Signed-off-by: Ryan Nair <ryan@swiftbyte.app>
+---
+ guest/bundle/src/RgfxTexture.mm | 15 +++++++++++++--
+ 1 file changed, 13 insertions(+), 2 deletions(-)
+
+diff --git a/guest/bundle/src/RgfxTexture.mm b/guest/bundle/src/RgfxTexture.mm
+index b0b160bf4812227b19412cf631f9ed5df3987f86..beb51571672a5b3fb8d426f2385182d2711afe28 100644
+--- a/guest/bundle/src/RgfxTexture.mm
++++ b/guest/bundle/src/RgfxTexture.mm
+@@ -397,16 +397,27 @@ - (BOOL)copyRegion:(RgfxLayoutRegion)region
+ 	const uint64_t x0 = region.origin.x / _block.width, y0 = region.origin.y / _block.height;
+ 	const uint64_t blocksWide = (region.size.width + _block.width - 1) / _block.width;
+ 	const uint64_t blocksHigh = (region.size.height + _block.height - 1) / _block.height;
++	const uint64_t copyRowBytes = blocksWide * _block.bytes;
++	const bool contiguous = (x0 == 0 && copyRowBytes == rowBytes && bytesPerRow == rowBytes);
+ 	uint8_t *level0 = memory + [self offsetOfSlice:slice level:level];
+ 	for (NSUInteger z = 0; z < region.size.depth; z++) {
+ 		uint8_t *image = level0 + (region.origin.z + z) * rowBytes * rows;
++		if (contiguous) {
++			uint8_t *in = image + y0 * rowBytes;
++			uint8_t *out = linear + z * bytesPerImage;
++			if (toLinear)
++				std::memcpy(out, in, blocksHigh * rowBytes);
++			else
++				std::memcpy(in, out, blocksHigh * rowBytes);
++			continue;
++		}
+ 		for (uint64_t y = 0; y < blocksHigh; y++) {
+ 			uint8_t *in = image + (y0 + y) * rowBytes + x0 * _block.bytes;
+ 			uint8_t *out = linear + z * bytesPerImage + y * bytesPerRow;
+ 			if (toLinear)
+-				std::memcpy(out, in, blocksWide * _block.bytes);
++				std::memcpy(out, in, copyRowBytes);
+ 			else
+-				std::memcpy(in, out, blocksWide * _block.bytes);
++				std::memcpy(in, out, copyRowBytes);
+ 		}
+ 	}
+ 	return YES;

@@ -5,6 +5,7 @@
 
 #include <arpa/inet.h>
 #include <fcntl.h>
+#include <linux/vm_sockets.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <poll.h>
@@ -61,6 +62,7 @@ pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 pthread_cond_t g_cond = PTHREAD_COND_INITIALIZER;
 uint32_t g_changes = 0;  // changed() calls (under g_lock)
 uint32_t g_host_changes = 0;  // those of pictures the GPU's host shows itself (under g_lock)
+uint32_t g_host_picture_clients = 0;  // clients with host_shown == true (under g_lock)
 std::atomic<bool (*)(Picture*)> g_scanout_lock{nullptr};
 std::atomic<void (*)()> g_scanout_unlock{nullptr};
 bool g_power = true;
@@ -103,71 +105,87 @@ bool read_all(int fd, void* p, size_t n) {
 void* touch_main(void* arg) {
   PanelClient* client = static_cast<PanelClient*>(arg);
   const int fd = client->fd;
-  uint8_t pkt[20];
+  uint8_t buf[4096];
   size_t have = 0;
   uint64_t at = 0;  // when the client's touches happened, as it last said
-  while (true) {
-    ssize_t r = recv(fd, pkt + have, sizeof pkt - have, 0);
+  bool bad = false;
+  while (!bad) {
+    ssize_t r = recv(fd, buf + have, sizeof buf - have, 0);
     if (r < 0 && errno == EINTR) continue;
     if (r <= 0) break;
     have += static_cast<size_t>(r);
-    if (have < sizeof pkt) continue;
-    have = 0;
-    uint32_t magic, w[4];
-    memcpy(&magic, pkt, 4);
-    memcpy(w, pkt + 4, 16);
-    Input in{};
-    in.source = fd;
-    if (magic == kTouchMagic) {
-      in.kind = Input::kTouch;
-      in.a = w[0];
-      in.b = w[1];
-      memcpy(&in.x, &w[2], 4);
-      memcpy(&in.y, &w[3], 4);
-      in.time_ns = at;
-    } else if (magic == kPointerMagic) {
-      in.kind = Input::kPointer;
-      in.a = w[0];
-      in.b = w[1];
-      memcpy(&in.x, &w[2], 4);
-      memcpy(&in.y, &w[3], 4);
-      in.time_ns = at;
-    } else if (magic == kTimeMagic) {
-      memcpy(&at, &w[0], 8);
-      continue;
-    } else if (magic == kSensorMagic) {
-      in.kind = Input::kSensor;
-      in.a = w[0];
-      memcpy(&in.x, &w[1], 4);
-      memcpy(&in.y, &w[2], 4);
-      memcpy(&in.z, &w[3], 4);
-      in.time_ns = at;
-    } else if (magic == kDeviceMotionMagic) {
-      uint8_t rest[28];
-      if (!read_all(fd, rest, sizeof rest)) break;
-      in.kind = Input::kDeviceMotion;
-      memcpy(in.motion, w, 16);
-      memcpy(in.motion + 4, rest, 24);
-      in.time_ns = at;
-    } else if (magic == kKeyMagic) {
-      in.kind = Input::kKey;
-      in.a = w[0] << 16 | (w[1] & 0xffff);
-      in.b = w[2];
-    } else if (magic == kWheelMagic) {
-      in.kind = Input::kWheel;
-      memcpy(&in.y, &w[0], 4);
-      memcpy(&in.x, &w[1], 4);
-    } else if (magic == kNoPicturesMagic) {
-      pthread_mutex_lock(&g_lock);
-      client->host_shown = w[0] == 0;
-      client->asked = client->host_shown;
-      if (client->asked) pthread_cond_broadcast(&g_cond);
-      pthread_mutex_unlock(&g_lock);
-      continue;
-    } else {
-      break;
+    size_t pos = 0;
+    while (have - pos >= 20) {
+      uint32_t magic, w[4];
+      memcpy(&magic, buf + pos, 4);
+      memcpy(w, buf + pos + 4, 16);
+      if (magic == kDeviceMotionMagic) {
+        if (have - pos < 48) break;
+        Input in{};
+        in.source = fd;
+        in.kind = Input::kDeviceMotion;
+        memcpy(in.motion, w, 16);
+        memcpy(in.motion + 4, buf + pos + 20, 24);
+        in.time_ns = at;
+        pos += 48;
+        if (InputSink sink = g_sink.load()) sink(in);
+        continue;
+      }
+      pos += 20;
+      Input in{};
+      in.source = fd;
+      if (magic == kTouchMagic) {
+        in.kind = Input::kTouch;
+        in.a = w[0];
+        in.b = w[1];
+        memcpy(&in.x, &w[2], 4);
+        memcpy(&in.y, &w[3], 4);
+        in.time_ns = at;
+      } else if (magic == kPointerMagic) {
+        in.kind = Input::kPointer;
+        in.a = w[0];
+        in.b = w[1];
+        memcpy(&in.x, &w[2], 4);
+        memcpy(&in.y, &w[3], 4);
+        in.time_ns = at;
+      } else if (magic == kTimeMagic) {
+        memcpy(&at, &w[0], 8);
+        continue;
+      } else if (magic == kSensorMagic) {
+        in.kind = Input::kSensor;
+        in.a = w[0];
+        memcpy(&in.x, &w[1], 4);
+        memcpy(&in.y, &w[2], 4);
+        memcpy(&in.z, &w[3], 4);
+        in.time_ns = at;
+      } else if (magic == kKeyMagic) {
+        in.kind = Input::kKey;
+        in.a = w[0] << 16 | (w[1] & 0xffff);
+        in.b = w[2];
+      } else if (magic == kWheelMagic) {
+        in.kind = Input::kWheel;
+        memcpy(&in.y, &w[0], 4);
+        memcpy(&in.x, &w[1], 4);
+      } else if (magic == kNoPicturesMagic) {
+        pthread_mutex_lock(&g_lock);
+        const bool want = w[0] == 0;
+        if (want != client->host_shown) {
+          if (want) ++g_host_picture_clients;
+          else if (g_host_picture_clients > 0) --g_host_picture_clients;
+        }
+        client->host_shown = want;
+        client->asked = client->host_shown;
+        if (client->asked) pthread_cond_broadcast(&g_cond);
+        pthread_mutex_unlock(&g_lock);
+        continue;
+      } else {
+        bad = true;
+        break;
+      }
+      if (InputSink sink = g_sink.load()) sink(in);
     }
-    if (InputSink sink = g_sink.load()) sink(in);
+    if (pos > 0 && pos < have) memmove(buf, buf + pos, have - pos);
+    have -= pos;
   }
   Input ended{};
   ended.kind = Input::kDisconnected;
@@ -284,6 +302,7 @@ void* serve_client(void* arg) {
   int one = 1;
   setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
   pthread_mutex_lock(&g_lock);
+  ++g_host_picture_clients;
   uint32_t seen = g_changes - 1;  // the picture as it is counts as a change
   uint32_t seen_host = g_host_changes;
   pthread_mutex_unlock(&g_lock);
@@ -298,10 +317,15 @@ void* serve_client(void* arg) {
       if (sent_sensor_us[s] != g_sensor_us[s]) return s;
     return 0;
   };
+  auto has_picture = [&]() {
+    if (client.asked) return true;
+    return client.host_shown ? (g_changes != seen)
+                             : ((g_changes - seen) != (g_host_changes - seen_host));
+  };
   while (true) {
     uint32_t hdr[4] = {};
     pthread_mutex_lock(&g_lock);
-    while (!client.gone && g_changes == seen && !client.asked && sent_power == g_power && !sensor_changed())
+    while (!client.gone && !has_picture() && sent_power == g_power && !sensor_changed())
       pthread_cond_wait(&g_cond, &g_lock);
     bool gone = client.gone;
     bool power_changed = !gone && sent_power != g_power;
@@ -349,6 +373,9 @@ void* serve_client(void* arg) {
   }
   shutdown(fd, SHUT_RDWR);
   pthread_join(reader, nullptr);
+  pthread_mutex_lock(&g_lock);
+  if (client.host_shown && g_host_picture_clients > 0) --g_host_picture_clients;
+  pthread_mutex_unlock(&g_lock);
   close(fd);
   return nullptr;
 }
@@ -366,8 +393,22 @@ in_addr_t panel_bind_addr(const char** label) {
   return htonl(INADDR_LOOPBACK);
 }
 
+int open_vsock_listener(int port, int backlog) {
+  int fd = socket(AF_VSOCK, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+  if (fd < 0) return -1;
+  sockaddr_vm svm{};
+  svm.svm_family = AF_VSOCK;
+  svm.svm_cid = VMADDR_CID_ANY;
+  svm.svm_port = static_cast<unsigned int>(port);
+  if (bind(fd, reinterpret_cast<sockaddr*>(&svm), sizeof svm) != 0 || listen(fd, backlog) != 0) {
+    close(fd);
+    return -1;
+  }
+  return fd;
+}
+
 void* listen_main(void*) {
-  int ls = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+  int ls = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
   int one = 1;
   setsockopt(ls, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
   const char* bind_label = "127.0.0.1";
@@ -381,20 +422,31 @@ void* listen_main(void*) {
     if (ls >= 0) close(ls);
     return nullptr;
   }
-  logf("ikernel: panel link on %s:%d", bind_label, g_port);
+  int vs = open_vsock_listener(g_port, 4);
+  if (vs >= 0) logf("ikernel: panel link on %s:%d and vsock:%d", bind_label, g_port, g_port);
+  else logf("ikernel: panel link on %s:%d", bind_label, g_port);
   while (true) {
-    int fd = accept4(ls, nullptr, nullptr, SOCK_CLOEXEC);
-    if (fd < 0) {
+    pollfd fds[2] = {{ls, POLLIN, 0}, {vs, POLLIN, 0}};
+    if (poll(fds, vs >= 0 ? 2 : 1, -1) < 0) {
       if (errno == EINTR) continue;
       break;
     }
-    pthread_t thread;
-    if (create_host_thread(&thread, nullptr, serve_client, reinterpret_cast<void*>(static_cast<intptr_t>(fd))) != 0) {
-      close(fd);
-      continue;
+    for (int i = 0; i < (vs >= 0 ? 2 : 1); ++i) {
+      if (!(fds[i].revents & POLLIN)) continue;
+      int fd = accept4(fds[i].fd, nullptr, nullptr, SOCK_CLOEXEC);
+      if (fd < 0) continue;
+      int buf_sz = 256 * 1024;
+      setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &buf_sz, sizeof buf_sz);
+      setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &buf_sz, sizeof buf_sz);
+      pthread_t thread;
+      if (create_host_thread(&thread, nullptr, serve_client, reinterpret_cast<void*>(static_cast<intptr_t>(fd))) != 0) {
+        close(fd);
+        continue;
+      }
+      pthread_detach(thread);
     }
-    pthread_detach(thread);
   }
+  if (vs >= 0) close(vs);
   close(ls);
   return nullptr;
 }
@@ -603,6 +655,7 @@ constexpr uint32_t kAudioMagic = 0x55414449;  // 'IDAU'
 void* audio_main(void* arg) {
   const int in = static_cast<int>(reinterpret_cast<intptr_t>(arg));
   int ls = -1;
+  int vs = -1;
   if (g_port > 0) {
     ls = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
     int one = 1;
@@ -617,7 +670,9 @@ void* audio_main(void* arg) {
       if (ls >= 0) close(ls);
       ls = -1;
     } else {
-      logf("ikernel: audio link on %s:%d", bind_label, g_port + 1);
+      vs = open_vsock_listener(g_port + 1, 1);
+      if (vs >= 0) logf("ikernel: audio link on %s:%d and vsock:%d", bind_label, g_port + 1, g_port + 1);
+      else logf("ikernel: audio link on %s:%d", bind_label, g_port + 1);
     }
   }
   uint32_t format[4] = {};      // the driver's first record; format[0] == 0: not seen yet
@@ -648,10 +703,11 @@ void* audio_main(void* arg) {
         break;
       }
     }
-    pollfd fds[3] = {{in, POLLIN, 0},
+    pollfd fds[4] = {{in, POLLIN, 0},
                      {ls, POLLIN, 0},
-                     {client, static_cast<short>(POLLIN | (out.empty() ? 0 : POLLOUT)), 0}};
-    if (poll(fds, 3, -1) < 0) {
+                     {client, static_cast<short>(POLLIN | (out.empty() ? 0 : POLLOUT)), 0},
+                     {vs, POLLIN, 0}};
+    if (poll(fds, 4, -1) < 0) {
       if (errno == EINTR) continue;
       break;
     }
@@ -661,14 +717,18 @@ void* audio_main(void* arg) {
       ssize_t r = recv(client, &byte, 1, MSG_DONTWAIT);
       if (r == 0 || (r < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) drop_client();
     }
-    if (fds[1].revents & POLLIN) {
-      int fd = accept4(ls, nullptr, nullptr, SOCK_CLOEXEC);
-      if (fd >= 0) {  // the newcomer is the client
-        drop_client();
-        int one = 1;
-        setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
-        client = fd;
-        client_has_format = false;
+    for (int li : {1, 3}) {
+      if (fds[li].revents & POLLIN) {
+        int fd = accept4(fds[li].fd, nullptr, nullptr, SOCK_CLOEXEC);
+        if (fd >= 0) {  // the newcomer is the client
+          drop_client();
+          int one = 1;
+          setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+          int buf_sz = 256 * 1024;
+          setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &buf_sz, sizeof buf_sz);
+          client = fd;
+          client_has_format = false;
+        }
       }
     }
     if (fds[0].revents & (POLLIN | POLLHUP | POLLERR)) {
@@ -694,6 +754,7 @@ void* audio_main(void* arg) {
     }
   }
   drop_client();
+  if (vs >= 0) close(vs);
   if (ls >= 0) close(ls);
   close(in);
   return nullptr;
@@ -1216,7 +1277,7 @@ void changed(bool shown_by_host) {
   pthread_mutex_lock(&g_lock);
   ++g_changes;
   if (shown_by_host) ++g_host_changes;
-  pthread_cond_broadcast(&g_cond);
+  if (!shown_by_host || g_host_picture_clients > 0) pthread_cond_broadcast(&g_cond);
   pthread_mutex_unlock(&g_lock);
 }
 

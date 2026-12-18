@@ -33,6 +33,7 @@ class DisplayOut {
   explicit DisplayOut(void (*say)(const char* fmt, ...));
   ~DisplayOut();
   bool start(uint32_t width, uint32_t height, const std::string& socket_path);
+  static void prewarm();
   void* window() const;  // the CAMetalLayer
   uint32_t width() const { return width_; }
   uint32_t height() const { return height_; }

@@ -13,6 +13,10 @@ namespace idroid::kevent {
 trap::Sys kqueue_create();
 // Register the process's NECP notification source on the existing epoll thread.
 bool watch_network(int fd);
+// After publishing a child or registering an EVFILT_PROC, enable the local process watcher.
+void watch_processes();
+// Wake timer_main if running (without starting helper threads).
+void wake_timers();
 // A new stream socket: its read and write filters stay quiet until socket_ready (a connect,
 // connectx or listen through any descriptor for it) or socket_connecting. Argument
 // validation failures before connect leave it waiting. A child starts with none.
@@ -29,6 +33,8 @@ int fd_closed(int fd);
 void fd_replaced(int fd);
 trap::Sys workloop_ctl(const uint64_t* a);  // kqueue_workloop_ctl
 // In a new process: no knotes, kqueues or helper threads.
+void before_fork();
+void after_fork(bool child);
 void reset_after_fork();
 trap::Sys kevent(trap::Ctx& c, int which, const uint64_t* a);  // which: 363/369/374
 

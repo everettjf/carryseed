@@ -1,0 +1,1221 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ryan Nair <ryan@swiftbyte.app>
+Date: Thu, 17 Dec 2026 17:29:45 -0500
+Subject: [PATCH] metal,graphics: lock-free commit tracking, condvar wake,
+ async archive, and macOS QoS
+
+Eliminate hot-path mutexes, pipe/poll wakeups, and redundant work in the Metal/graphics stack:
+- Replace pipe+poll Wake with parking_lot Mutex+Condvar fast path when no doorbell fd is present.
+- Replace global COMMITS mutex/BTreeMap with lock-free alternating-epoch tracking on single-GPU systems and vectorize copyStridedBytes to 16-byte uint4 loads/stores.
+- Populate MTLBinaryArchive asynchronously on a UTILITY background thread (inside autoreleasepool + ObjC exception catch, clearing descriptor binaryArchives first) and convert pipeline/function caches to two-generation RwLock O(1) caches.
+- Set USER_INTERACTIVE/USER_INITIATED QoS on control, queue, refresh, render, and walk threads; remove 4 Hz idle condvar timeout in wait_idle(); reduce macOS present RETRY to 1 ms; cache last_scale in MetalPresenter.
+
+Signed-off-by: Ryan Nair <ryan@swiftbyte.app>
+---
+ crates/reims-vgpu-graphics/src/device.rs      |  49 ++-
+ crates/reims-vgpu-graphics/src/wake/unix.rs   |  94 ++++-
+ crates/reims-vgpu-metal/src/gpu/command.rs    |  69 +++-
+ crates/reims-vgpu-metal/src/gpu/device.rs     | 377 ++++++++++--------
+ crates/reims-vgpu-metal/src/gpu/resource.rs   |  43 +-
+ crates/reims-vgpu-metal/src/gpu/shaders.metal |  17 +-
+ crates/reims-vgpu-metal/src/os/threads.rs     |   7 +
+ .../src/native/macos/render.rs                |   5 +
+ crates/reims-vgpu-window/src/present.rs       |   3 +
+ .../reims-vgpu/src/graphics/metal_window.rs   |   8 +-
+ 10 files changed, 444 insertions(+), 228 deletions(-)
+
+diff --git a/crates/reims-vgpu-graphics/src/device.rs b/crates/reims-vgpu-graphics/src/device.rs
+index 9219f8a4c2e71963935047eae53ff10524af5b17..4d7defbc703e300e9c4fc8f6cdf81b29b30833d8 100644
+--- a/crates/reims-vgpu-graphics/src/device.rs
++++ b/crates/reims-vgpu-graphics/src/device.rs
+@@ -4401,6 +4401,10 @@ impl Shared {
+ 
+     /// The control thread (the module doc).
+     fn control_thread(&self) {
++        #[cfg(target_os = "macos")]
++        unsafe {
++            libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE, 0);
++        }
+         while !self.ending() {
+             if self.quiesced.load(Ordering::Acquire) {
+                 self.wake.sleep_for(None, Some(Duration::from_millis(20)));
+@@ -5633,6 +5637,10 @@ impl Shared {
+     }
+ 
+     fn queue_service_restored(&self, queue: &Arc<QueueShared>) {
++        #[cfg(target_os = "macos")]
++        unsafe {
++            libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE, 0);
++        }
+         let poster = self.queue_poster(queue);
+         self.queue_loop(queue, &poster);
+         self.close_handed(queue);
+@@ -5653,6 +5661,10 @@ impl Shared {
+     /// control thread's `consumer_idle` handshake, hands each message to the host, and sleeps on
+     /// the queue's own wake, woken by its doorbell or its end.
+     fn queue_service(&self, queue: &Arc<QueueShared>) {
++        #[cfg(target_os = "macos")]
++        unsafe {
++            libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE, 0);
++        }
+         let poster = self.queue_poster(queue);
+         // The host makes the queue's handle first, so a command buffer on it can name it.
+         self.host.stage3_message(&poster, &queue.create_message());
+@@ -6277,6 +6289,10 @@ impl Shared {
+     /// ([`Self::wait_unplugged`]); its refreshes start again a period after its wake, on a grid
+     /// of their own.
+     fn refresh_thread(&self, display: u32) {
++        #[cfg(target_os = "macos")]
++        unsafe {
++            libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE, 0);
++        }
+         let Some(shown) = self.displays.get(display as usize) else {
+             return;
+         };
+@@ -6342,8 +6358,8 @@ impl Shared {
+             && !(state.changed && id < self.displays_seen())
+     }
+ 
+-    /// Parks the refresh thread on its condvar (up to 250 ms at a time) while the display is
+-    /// completely idle, waking immediately on any present, scanout, vblank, or shutdown event.
++    /// Parks the refresh thread on its condvar while the display is completely idle, waking
++    /// immediately on any present, scanout, vblank, stop, or shutdown event.
+     fn wait_idle(&self, id: u32, display: &Display) -> bool {
+         let mut state = display.state.lock();
+         if self.ending()
+@@ -6356,9 +6372,7 @@ impl Shared {
+         {
+             return false;
+         }
+-        let _ = display
+-            .woken
+-            .wait_for(&mut state, Duration::from_millis(250));
++        display.woken.wait(&mut state);
+         display.woke();
+         true
+     }
+@@ -6410,22 +6424,23 @@ impl Shared {
+         let seen = id < self.displays_seen();
+         // Read under the display's lock, which a plug or an unplug changes it under.
+         let connected = &display.connected;
+-        let check_modes = display.state.lock().told.is_some();
+-        let modes = check_modes.then(|| self.offered_modes(display));
+         let (scanout, vblank, changed) = {
+-            let mut display = display.state.lock();
+-            display.refreshes = display.refreshes.wrapping_add(1);
+-            if let Some(modes) = modes
+-                && display.told.as_ref().is_some_and(|told| *told != modes)
+-            {
+-                display.told = Some(modes);
+-                display.changed = true;
++            let mut state = display.state.lock();
++            if state.told.is_some() {
++                drop(state);
++                let modes = self.offered_modes(display);
++                state = display.state.lock();
++                if state.told.as_ref().is_some_and(|told| *told != modes) {
++                    state.told = Some(modes);
++                    state.changed = true;
++                }
+             }
++            state.refreshes = state.refreshes.wrapping_add(1);
+             let plugged = connected.load(Ordering::Acquire);
+             (
+-                display.scanout,
+-                (display.vblank && seen && plugged).then_some(display.refreshes),
+-                display.changed && seen,
++                state.scanout,
++                (state.vblank && seen && plugged).then_some(state.refreshes),
++                state.changed && seen,
+             )
+         };
+         if scanout.is_some() {
+diff --git a/crates/reims-vgpu-graphics/src/wake/unix.rs b/crates/reims-vgpu-graphics/src/wake/unix.rs
+index 55e90e70f39e7968dbe1984f4d4f00e0b6b6348b..849270bf3da83520ea9c53dc46aae17fb9f85ec6 100644
+--- a/crates/reims-vgpu-graphics/src/wake/unix.rs
++++ b/crates/reims-vgpu-graphics/src/wake/unix.rs
+@@ -2,22 +2,33 @@
+ //! the host's doorbell file, polled together. A read of each after it wakes takes what woke it.
+ 
+ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
++use std::sync::atomic::{AtomicBool, Ordering};
++#[cfg(test)]
++use std::sync::atomic::AtomicU64;
++
++use parking_lot::{Condvar, Mutex};
+ 
+ /// The host's doorbell as the device keeps it: a file it owns a copy of.
+ pub(crate) type Doorbell = OwnedFd;
+ /// The host's doorbell as the host hands it ([`crate::Device::set_doorbell`]) and as the device
+ /// hands a queue's bell to the host ([`crate::Host::route_doorbell`]): a file descriptor.
+ pub type RawDoorbell = RawFd;
+-#[cfg(test)]
+-use std::sync::atomic::{AtomicU64, Ordering};
+ 
+-/// The device's own wake: a pipe, both ends non-blocking and closed on exec.
++/// The device's own wake: a condvar fast path when no host doorbell fd is polled (macOS `gpu-host`
++/// and any host without `ioeventfd`), plus a non-blocking pipe fallback when polling alongside a
++/// doorbell fd or in unit tests.
+ #[derive(Debug)]
+ pub(crate) struct Wake {
+-    /// The end the control thread polls.
++    /// The end the control thread polls when a doorbell fd is present.
+     read: OwnedFd,
+-    /// The end a wake writes.
++    /// The end a wake writes when a thread is polling the pipe.
+     write: OwnedFd,
++    /// Pending wake state for the zero-syscall condvar path.
++    pending: Mutex<bool>,
++    /// Condvar paired with `pending`.
++    cond: Condvar,
++    /// True while a thread is sleeping in `poll(pipe, doorbell)`.
++    pipe_waiting: AtomicBool,
+     /// Moved on once just before [`Self::sleep`]'s poll and once as it returns, so odd while the
+     /// thread is in it, and changed by each sleep ([`Self::parked`]).
+     #[cfg(test)]
+@@ -25,7 +36,7 @@ pub(crate) struct Wake {
+ }
+ 
+ impl Wake {
+-    /// A new pipe, or `None` where the host refuses one.
++    /// A new wake, or `None` where the host refuses a pipe.
+     pub(crate) fn new() -> Option<Wake> {
+         let mut fds = [0 as RawFd; 2];
+         // SAFETY: `fds` holds the two descriptors `pipe` writes.
+@@ -40,6 +51,9 @@ impl Wake {
+         Some(Wake {
+             read,
+             write,
++            pending: Mutex::new(false),
++            cond: Condvar::new(),
++            pipe_waiting: AtomicBool::new(false),
+             #[cfg(test)]
+             sleeps: AtomicU64::new(0),
+         })
+@@ -81,12 +95,30 @@ impl Wake {
+         self.read.as_raw_fd()
+     }
+ 
+-    /// Wakes the control thread. A pipe already full has a wake pending, so a write it refuses
+-    /// loses nothing.
++    /// Wakes the control or queue service thread.
+     pub(crate) fn wake(&self) {
+-        let byte = 1u8;
+-        // SAFETY: one byte from a local, to a descriptor the struct owns.
+-        let _ = unsafe { libc::write(self.write.as_raw_fd(), (&raw const byte).cast(), 1) };
++        #[cfg(not(test))]
++        {
++            let mut p = self.pending.lock();
++            let was = *p;
++            *p = true;
++            drop(p);
++            if !was {
++                self.cond.notify_one();
++            }
++            if self.pipe_waiting.load(Ordering::SeqCst) {
++                let byte = 1u8;
++                // SAFETY: one byte from a local, to a descriptor the struct owns.
++                let _ = unsafe { libc::write(self.write.as_raw_fd(), (&raw const byte).cast(), 1) };
++            }
++            return;
++        }
++        #[cfg(test)]
++        {
++            let byte = 1u8;
++            // SAFETY: one byte from a local, to a descriptor the struct owns.
++            let _ = unsafe { libc::write(self.write.as_raw_fd(), (&raw const byte).cast(), 1) };
++        }
+     }
+ 
+     /// Sleeps until a wake, or until `doorbell` (the host's file, where it gave one) is
+@@ -95,13 +127,43 @@ impl Wake {
+         self.sleep_for(doorbell, None);
+     }
+ 
+-    /// [`Self::sleep`], for `timeout` at most where one is given (rounded up to a millisecond):
+-    /// what ended it.
++    /// [`Self::sleep`], for `timeout` at most where one is given: what ended it.
+     pub(crate) fn sleep_for(
+         &self,
+         doorbell: Option<RawFd>,
+         timeout: Option<std::time::Duration>,
+     ) -> super::Woke {
++        #[cfg(not(test))]
++        if doorbell.is_none() {
++            let mut p = self.pending.lock();
++            if !*p {
++                match timeout {
++                    Some(t) => {
++                        let _ = self.cond.wait_for(&mut p, t);
++                    }
++                    None => self.cond.wait(&mut p),
++                }
++            }
++            let wake = std::mem::replace(&mut *p, false);
++            return super::Woke { wake, bells: 0 };
++        }
++
++        #[cfg(not(test))]
++        {
++            self.pipe_waiting.store(true, Ordering::SeqCst);
++            let mut p = self.pending.lock();
++            if *p {
++                *p = false;
++                drop(p);
++                self.pipe_waiting.store(false, Ordering::SeqCst);
++                return super::Woke {
++                    wake: true,
++                    bells: 0,
++                };
++            }
++            drop(p);
++        }
++
+         let timeout_ms = timeout.map_or(-1, |t| {
+             libc::c_int::try_from(t.as_nanos().div_ceil(1_000_000)).unwrap_or(libc::c_int::MAX)
+         });
+@@ -124,6 +186,8 @@ impl Wake {
+         // Before the drain: until it, a wake that ended the poll is still pending.
+         #[cfg(test)]
+         self.sleeps.fetch_add(1, Ordering::SeqCst);
++        #[cfg(not(test))]
++        self.pipe_waiting.store(false, Ordering::SeqCst);
+         let mut woke = super::Woke::default();
+         if n <= 0 {
+             return woke;
+@@ -131,6 +195,10 @@ impl Wake {
+         let [own, bell] = fds;
+         if own.revents & libc::POLLIN != 0 {
+             drain(own.fd);
++            #[cfg(not(test))]
++            {
++                *self.pending.lock() = false;
++            }
+             woke.wake = true;
+         }
+         if bell.fd >= 0 && bell.revents & libc::POLLIN != 0 {
+diff --git a/crates/reims-vgpu-metal/src/gpu/command.rs b/crates/reims-vgpu-metal/src/gpu/command.rs
+index e42bb0aa60662804efc77748ce92acf03d0fcbd2..415db3271202947265707ba7aa35b9a581f627f5 100644
+--- a/crates/reims-vgpu-metal/src/gpu/command.rs
++++ b/crates/reims-vgpu-metal/src/gpu/command.rs
+@@ -3,7 +3,7 @@
+ 
+ use std::collections::BTreeMap;
+ use std::ptr::NonNull;
+-use std::sync::atomic::{AtomicU64, Ordering};
++use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+ 
+ use block2::RcBlock;
+ use objc2::runtime::ProtocolObject;
+@@ -47,6 +47,24 @@ static PROGRESS: Condvar = Condvar::new();
+ /// Fast-path single-GPU registry ID (0 = none yet, u64::MAX = multiple GPUs): avoids two ObjC
+ /// calls (`device` + `registryID`, each inside `objc2::exception::catch`) on every `commit()`.
+ static SINGLE_DEVICE_ID: AtomicU64 = AtomicU64::new(0);
++/// Alternating epoch counters for lock-free single-GPU commit tracking when no waiter is active.
++/// Bit 63 of the retirement token marks a fast-epoch commit (epoch index in bit 0).
++const FAST_EPOCH_TAG: u64 = 1u64 << 63;
++static ACTIVE_EPOCH: AtomicUsize = AtomicUsize::new(0);
++static EPOCH_IN_FLIGHT: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
++static COMMITS_WAITERS: AtomicUsize = AtomicUsize::new(0);
++
++/// Fast lookup of the single-GPU registry ID, falling back to `registryID()` when multiple GPUs
++/// have been observed or none has been recorded yet.
++#[inline]
++pub(super) fn single_device_id(device: &objc2::runtime::ProtocolObject<dyn objc2_metal::MTLDevice>) -> u64 {
++    let cached = SINGLE_DEVICE_ID.load(Ordering::Relaxed);
++    if cached != 0 && cached != u64::MAX {
++        cached
++    } else {
++        device.registryID()
++    }
++}
+ 
+ /// Record a device registry ID when a command queue is created on it.
+ pub(super) fn note_device_id(id: u64) {
+@@ -72,8 +90,14 @@ pub(super) fn note_device_id(id: u64) {
+     }
+ }
+ 
+-/// Assign a serial before handing the command buffer to Metal.
++/// Assign a serial or fast-epoch token before handing the command buffer to Metal.
+ fn submitted(device: u64) -> u64 {
++    let single = SINGLE_DEVICE_ID.load(Ordering::Relaxed);
++    if single != 0 && single != u64::MAX && single == device {
++        let ep = ACTIVE_EPOCH.load(Ordering::Acquire) & 1;
++        EPOCH_IN_FLIGHT[ep].fetch_add(1, Ordering::AcqRel);
++        return FAST_EPOCH_TAG | (ep as u64);
++    }
+     let mut commits = COMMITS.lock();
+     commits.serial += 1;
+     let serial = commits.serial;
+@@ -85,19 +109,37 @@ fn submitted(device: u64) -> u64 {
+ pub(super) fn wait_idle(device: u64) {
+     let mut commits = COMMITS.lock();
+     let through = commits.serial;
++    let watch_ep = if SINGLE_DEVICE_ID.load(Ordering::Relaxed) == device {
++        let old = ACTIVE_EPOCH.fetch_add(1, Ordering::AcqRel) & 1;
++        Some(old)
++    } else {
++        None
++    };
+     commits.waiters += 1;
++    COMMITS_WAITERS.fetch_add(1, Ordering::AcqRel);
+     while commits
+         .pending
+         .range(..=through)
+         .any(|(_, &id)| id == device)
++        || watch_ep.is_some_and(|ep| EPOCH_IN_FLIGHT[ep].load(Ordering::Acquire) > 0)
+     {
+         PROGRESS.wait(&mut commits);
+     }
++    COMMITS_WAITERS.fetch_sub(1, Ordering::AcqRel);
+     commits.waiters -= 1;
+ }
+ 
+ /// Retire a refused commit or the final completed handler.
+ fn retired(serial: u64) {
++    if (serial & FAST_EPOCH_TAG) != 0 {
++        let ep = (serial & 1) as usize;
++        EPOCH_IN_FLIGHT[ep].fetch_sub(1, Ordering::AcqRel);
++        if COMMITS_WAITERS.load(Ordering::Acquire) > 0 {
++            let _guard = COMMITS.lock();
++            PROGRESS.notify_all();
++        }
++        return;
++    }
+     let mut commits = COMMITS.lock();
+     commits.pending.remove(&serial);
+     if commits.waiters > 0 {
+@@ -114,13 +156,20 @@ pub(super) fn settle(
+     let clock = crate::os::clock::MetalClock;
+     let mut commits = COMMITS.lock();
+     let through = commits.serial;
++    let watch_ep = if SINGLE_DEVICE_ID.load(Ordering::Relaxed) == device {
++        let old = ACTIVE_EPOCH.fetch_add(1, Ordering::AcqRel) & 1;
++        Some(old)
++    } else {
++        None
++    };
+     let start = clock.now_mono();
+     let ceiling = start.saturating_add(bounds.ceiling);
+     let notice = start.saturating_add(bounds.notice);
+     let mut last = start;
+     let mut told = false;
+     let mut quiet = std::time::Duration::ZERO;
+-    let waited = commits.pending.values().filter(|&&id| id == device).count();
++    let ep_init = watch_ep.map_or(0, |ep| EPOCH_IN_FLIGHT[ep].load(Ordering::Acquire));
++    let waited = commits.pending.values().filter(|&&id| id == device).count() + ep_init;
+     let mut before = waited;
+     loop {
+         let mut pending = commits
+@@ -128,16 +177,18 @@ pub(super) fn settle(
+             .range(..=through)
+             .filter(|&(_, &id)| id == device);
+         let oldest = pending.next().map(|(&n, _)| n);
+-        let left = usize::from(oldest.is_some()) + pending.count();
++        let ep_left = watch_ep.map_or(0, |ep| EPOCH_IN_FLIGHT[ep].load(Ordering::Acquire));
++        let left = usize::from(oldest.is_some()) + pending.count() + ep_left;
+         let now = clock.now_mono();
+         if left < before {
+             quiet = quiet.max(now.saturating_duration_since(last));
+             last = now;
+             before = left;
+         }
+-        let Some(oldest) = oldest else {
++        if left == 0 {
+             return Ok(Settled { waited, quiet });
+-        };
++        }
++        let oldest_id = oldest.unwrap_or(0);
+         if !told && now >= notice {
+             told = true;
+             drop(commits);
+@@ -149,7 +200,7 @@ pub(super) fn settle(
+         if now >= end.min(ceiling) {
+             let bound = if ceiling < end { "ceiling" } else { "quiet" };
+             return Err(format!(
+-                "Metal settle passed {bound} bound with {left} pending, oldest commit {oldest}"
++                "Metal settle passed {bound} bound with {left} pending, oldest commit {oldest_id}"
+             ));
+         }
+         let until = if told {
+@@ -158,7 +209,9 @@ pub(super) fn settle(
+             end.min(ceiling).min(notice)
+         };
+         commits.waiters += 1;
++        COMMITS_WAITERS.fetch_add(1, Ordering::AcqRel);
+         let _ = clock.wait_until(&PROGRESS, &mut commits, Deadline::Mono(until));
++        COMMITS_WAITERS.fetch_sub(1, Ordering::AcqRel);
+         commits.waiters -= 1;
+     }
+ }
+@@ -377,7 +430,7 @@ impl reims_vgpu_vulkan::core::platform::command::CommandBuffer<MetalPlatform>
+                 };
+                 let ptr = NonNull::from(&params).cast::<std::ffi::c_void>();
+                 e.setBytes_length_atIndex(ptr, std::mem::size_of::<StridedCopyParams>(), 2);
+-                let cols = (row_bytes as usize).div_ceil(4);
++                let cols = (row_bytes as usize).div_ceil(16);
+                 let grid = MTLSize {
+                     width: cols,
+                     height: rows as usize,
+diff --git a/crates/reims-vgpu-metal/src/gpu/device.rs b/crates/reims-vgpu-metal/src/gpu/device.rs
+index b2b2f5170f0c109b0de541c1d2c0930f9aec5844..4e6ebfe96bb86a6c9e9f57a7f1fcac184e1ba6de 100644
+--- a/crates/reims-vgpu-metal/src/gpu/device.rs
++++ b/crates/reims-vgpu-metal/src/gpu/device.rs
+@@ -14,12 +14,13 @@
+ //! - **Our shader library** is the one creator whose result is kept: its source is compiled once
+ //!   per device ([`super::shaders`]).
+ 
+-use std::collections::HashMap;
++use std::collections::{HashMap, HashSet};
+ use std::ffi::c_void;
++use std::hash::{DefaultHasher, Hash, Hasher};
+ use std::path::PathBuf;
+ use std::ptr::null_mut;
+ use std::sync::atomic::{AtomicBool, Ordering};
+-use std::sync::{Arc, Condvar, LazyLock, OnceLock};
++use std::sync::{Arc, Condvar, LazyLock, OnceLock, RwLock};
+ use std::time::{Duration, Instant};
+ 
+ use block2::{Block, RcBlock};
+@@ -201,23 +202,38 @@ struct RenderPipelineCacheEntry {
+     _vertex: MetalFunction,
+     _fragment: Option<MetalFunction>,
+     pipeline: MetalRenderPipeline,
+-    last_use: u64,
+ }
+ 
+ struct RenderPipelineCache {
+-    entries: HashMap<RenderPipelineCacheKey, RenderPipelineCacheEntry>,
+-    tick: u64,
++    current: HashMap<RenderPipelineCacheKey, RenderPipelineCacheEntry>,
++    prev: HashMap<RenderPipelineCacheKey, RenderPipelineCacheEntry>,
+ }
+ 
+-const RENDER_PIPELINE_CACHE_MAX_ENTRIES: usize = 2048;
++const RENDER_PIPELINE_CACHE_GEN_MAX: usize = 1024;
+ 
+-static RENDER_PIPELINE_CACHE: LazyLock<std::sync::Mutex<RenderPipelineCache>> =
+-    LazyLock::new(|| {
+-        std::sync::Mutex::new(RenderPipelineCache {
+-            entries: HashMap::new(),
+-            tick: 0,
+-        })
+-    });
++static RENDER_PIPELINE_CACHE: LazyLock<RwLock<RenderPipelineCache>> = LazyLock::new(|| {
++    RwLock::new(RenderPipelineCache {
++        current: HashMap::new(),
++        prev: HashMap::new(),
++    })
++});
++
++impl RenderPipelineCache {
++    fn get(&self, key: &RenderPipelineCacheKey) -> Option<MetalRenderPipeline> {
++        let entry = self.current.get(key).or_else(|| self.prev.get(key))?;
++        Some(Obj::from_retained(entry.pipeline.as_retained().clone()))
++    }
++
++    fn insert(&mut self, key: RenderPipelineCacheKey, entry: RenderPipelineCacheEntry) {
++        if self.current.contains_key(&key) {
++            return;
++        }
++        if self.current.len() >= RENDER_PIPELINE_CACHE_GEN_MAX {
++            self.prev = std::mem::take(&mut self.current);
++        }
++        self.current.insert(key, entry);
++    }
++}
+ 
+ #[derive(Clone, PartialEq, Eq, Hash)]
+ struct ComputePipelineCacheKey {
+@@ -235,23 +251,44 @@ struct ComputePipelineCacheKey {
+ struct ComputePipelineCacheEntry {
+     _func: MetalFunction,
+     pipeline: MetalComputePipeline,
+-    last_use: u64,
+ }
+ 
+ struct ComputePipelineCache {
+-    entries: HashMap<ComputePipelineCacheKey, ComputePipelineCacheEntry>,
+-    tick: u64,
++    current: HashMap<ComputePipelineCacheKey, ComputePipelineCacheEntry>,
++    prev: HashMap<ComputePipelineCacheKey, ComputePipelineCacheEntry>,
+ }
+ 
+-const COMPUTE_PIPELINE_CACHE_MAX_ENTRIES: usize = 1024;
++const COMPUTE_PIPELINE_CACHE_GEN_MAX: usize = 512;
+ 
+-static COMPUTE_PIPELINE_CACHE: LazyLock<std::sync::Mutex<ComputePipelineCache>> =
+-    LazyLock::new(|| {
+-        std::sync::Mutex::new(ComputePipelineCache {
+-            entries: HashMap::new(),
+-            tick: 0,
+-        })
+-    });
++static COMPUTE_PIPELINE_CACHE: LazyLock<RwLock<ComputePipelineCache>> = LazyLock::new(|| {
++    RwLock::new(ComputePipelineCache {
++        current: HashMap::new(),
++        prev: HashMap::new(),
++    })
++});
++
++impl ComputePipelineCache {
++    fn get(&self, key: &ComputePipelineCacheKey) -> Option<MetalComputePipeline> {
++        let entry = self.current.get(key).or_else(|| self.prev.get(key))?;
++        Some(Obj::from_retained(entry.pipeline.as_retained().clone()))
++    }
++
++    fn insert(&mut self, key: ComputePipelineCacheKey, entry: ComputePipelineCacheEntry) {
++        if self.current.contains_key(&key) {
++            return;
++        }
++        if self.current.len() >= COMPUTE_PIPELINE_CACHE_GEN_MAX {
++            self.prev = std::mem::take(&mut self.current);
++        }
++        self.current.insert(key, entry);
++    }
++}
++
++fn hash_key<T: Hash>(value: &T) -> u64 {
++    let mut h = DefaultHasher::new();
++    value.hash(&mut h);
++    h.finish()
++}
+ 
+ fn sha256_bytes(data: &[u8]) -> Option<[u8; 32]> {
+     let len = u32::try_from(data.len()).ok()?;
+@@ -649,7 +686,7 @@ impl GpuDevice<MetalPlatform> for MetalDevice {
+     ) -> Result<Option<MetalComputePipeline>, NsErrorText> {
+         let d = self.get();
+         let cache_key = compute_function.map(|f| ComputePipelineCacheKey {
+-            device_id: d.registryID(),
++            device_id: super::command::single_device_id(d),
+             func_ptr: Retained::as_ptr(f.as_retained()) as usize,
+             threadgroup_size_is_multiple_of_execution_width: false,
+             max_total_threads_per_threadgroup: 0,
+@@ -660,12 +697,9 @@ impl GpuDevice<MetalPlatform> for MetalDevice {
+             simple: true,
+         });
+         if let Some(key) = &cache_key {
+-            if let Ok(mut cache) = COMPUTE_PIPELINE_CACHE.lock() {
+-                cache.tick = cache.tick.wrapping_add(1);
+-                let tick = cache.tick;
+-                if let Some(entry) = cache.entries.get_mut(key) {
+-                    entry.last_use = tick;
+-                    return Ok(Some(Obj::from_retained(entry.pipeline.as_retained().clone())));
++            if let Ok(cache) = COMPUTE_PIPELINE_CACHE.read() {
++                if let Some(pipe) = cache.get(key) {
++                    return Ok(Some(pipe));
+                 }
+             }
+         }
+@@ -678,30 +712,14 @@ impl GpuDevice<MetalPlatform> for MetalDevice {
+             },
+         );
+         if let (Some(key), Some(func), Ok(Some(pipe))) = (cache_key, compute_function, &res) {
+-            if let Ok(mut cache) = COMPUTE_PIPELINE_CACHE.lock() {
+-                if !cache.entries.contains_key(&key) {
+-                    while cache.entries.len() >= COMPUTE_PIPELINE_CACHE_MAX_ENTRIES {
+-                        let Some(oldest) = cache
+-                            .entries
+-                            .iter()
+-                            .min_by_key(|(_, e)| e.last_use)
+-                            .map(|(k, _)| k.clone())
+-                        else {
+-                            break;
+-                        };
+-                        cache.entries.remove(&oldest);
+-                    }
+-                    cache.tick = cache.tick.wrapping_add(1);
+-                    let tick = cache.tick;
+-                    cache.entries.insert(
+-                        key,
+-                        ComputePipelineCacheEntry {
+-                            _func: Obj::from_retained(func.as_retained().clone()),
+-                            pipeline: Obj::from_retained(pipe.as_retained().clone()),
+-                            last_use: tick,
+-                        },
+-                    );
+-                }
++            if let Ok(mut cache) = COMPUTE_PIPELINE_CACHE.write() {
++                cache.insert(
++                    key,
++                    ComputePipelineCacheEntry {
++                        _func: Obj::from_retained(func.as_retained().clone()),
++                        pipeline: Obj::from_retained(pipe.as_retained().clone()),
++                    },
++                );
+             }
+         }
+         res
+@@ -730,7 +748,7 @@ impl GpuDevice<MetalPlatform> for MetalDevice {
+     fn new_library(&self, data: &[u8]) -> RaiseResult<Result<Option<MetalLibrary>, NsErrorText>> {
+         let d = self.get();
+         let cache_key = if !data.is_empty() && data.len() <= LIBRARY_CACHE_MAX_ITEM_BYTES {
+-            sha256_bytes(data).map(|digest| (d.registryID(), data.len(), digest))
++            sha256_bytes(data).map(|digest| (super::command::single_device_id(d), data.len(), digest))
+         } else {
+             None
+         };
+@@ -1032,7 +1050,7 @@ impl GpuDevice<MetalPlatform> for MetalDevice {
+     ) -> Result<Option<MetalRenderPipeline>, NsErrorText> {
+         let cache_key = if desc.vertex_linked.is_empty() && desc.fragment_linked.is_empty() {
+             Some(RenderPipelineCacheKey {
+-                device_id: self.get().registryID(),
++                device_id: super::command::single_device_id(self.get()),
+                 vertex_ptr: Retained::as_ptr(desc.vertex.as_retained()) as usize,
+                 fragment_ptr: desc
+                     .fragment
+@@ -1057,46 +1075,28 @@ impl GpuDevice<MetalPlatform> for MetalDevice {
+             None
+         };
+         if let Some(key) = &cache_key {
+-            if let Ok(mut cache) = RENDER_PIPELINE_CACHE.lock() {
+-                cache.tick = cache.tick.wrapping_add(1);
+-                let tick = cache.tick;
+-                if let Some(entry) = cache.entries.get_mut(key) {
+-                    entry.last_use = tick;
+-                    return Ok(Some(Obj::from_retained(entry.pipeline.as_retained().clone())));
++            if let Ok(cache) = RENDER_PIPELINE_CACHE.read() {
++                if let Some(pipe) = cache.get(key) {
++                    return Ok(Some(pipe));
+                 }
+             }
+         }
++        let archive_hash = cache_key.as_ref().map(hash_key);
+         let d = crate::platform::class_new(objc2_metal::MTLRenderPipelineDescriptor::new);
+         desc::apply_full_render_pipeline(desc, &d);
+-        let res = render_pipeline_state_with_descriptor(self, &d);
++        let res = render_pipeline_state_with_descriptor_hashed(self, &d, archive_hash);
+         if let (Some(key), Ok(Some(pipe))) = (cache_key, &res) {
+-            if let Ok(mut cache) = RENDER_PIPELINE_CACHE.lock() {
+-                if !cache.entries.contains_key(&key) {
+-                    while cache.entries.len() >= RENDER_PIPELINE_CACHE_MAX_ENTRIES {
+-                        let Some(oldest) = cache
+-                            .entries
+-                            .iter()
+-                            .min_by_key(|(_, e)| e.last_use)
+-                            .map(|(k, _)| k.clone())
+-                        else {
+-                            break;
+-                        };
+-                        cache.entries.remove(&oldest);
+-                    }
+-                    cache.tick = cache.tick.wrapping_add(1);
+-                    let tick = cache.tick;
+-                    cache.entries.insert(
+-                        key,
+-                        RenderPipelineCacheEntry {
+-                            _vertex: Obj::from_retained(desc.vertex.as_retained().clone()),
+-                            _fragment: desc
+-                                .fragment
+-                                .map(|f| Obj::from_retained(f.as_retained().clone())),
+-                            pipeline: Obj::from_retained(pipe.as_retained().clone()),
+-                            last_use: tick,
+-                        },
+-                    );
+-                }
++            if let Ok(mut cache) = RENDER_PIPELINE_CACHE.write() {
++                cache.insert(
++                    key,
++                    RenderPipelineCacheEntry {
++                        _vertex: Obj::from_retained(desc.vertex.as_retained().clone()),
++                        _fragment: desc
++                            .fragment
++                            .map(|f| Obj::from_retained(f.as_retained().clone())),
++                        pipeline: Obj::from_retained(pipe.as_retained().clone()),
++                    },
++                );
+             }
+         }
+         res
+@@ -1130,12 +1130,7 @@ impl GpuDevice<MetalPlatform> for MetalDevice {
+         );
+         if let (Ok(Some(_)), Some(c)) = (&res, cache) {
+             if t0.elapsed() >= BINARY_ARCHIVE_MISS_THRESHOLD {
+-                if c.archive
+-                    .addMeshRenderPipelineFunctionsWithDescriptor_error(d.get())
+-                    .is_ok()
+-                {
+-                    c.mark_dirty();
+-                }
++                c.enqueue(PendingArchiveAdd::Mesh(Obj::from_retained(d.as_retained().clone())), None);
+             }
+         }
+         res
+@@ -1157,7 +1152,7 @@ impl GpuDevice<MetalPlatform> for MetalDevice {
+         }
+         let cache_key = if desc.linked.is_empty() && desc.libraries.is_empty() {
+             Some(ComputePipelineCacheKey {
+-                device_id: self.get().registryID(),
++                device_id: super::command::single_device_id(self.get()),
+                 func_ptr: Retained::as_ptr(desc.function.as_retained()) as usize,
+                 threadgroup_size_is_multiple_of_execution_width: desc
+                     .threadgroup_size_is_multiple_of_execution_width,
+@@ -1172,15 +1167,13 @@ impl GpuDevice<MetalPlatform> for MetalDevice {
+             None
+         };
+         if let Some(key) = &cache_key {
+-            if let Ok(mut cache) = COMPUTE_PIPELINE_CACHE.lock() {
+-                cache.tick = cache.tick.wrapping_add(1);
+-                let tick = cache.tick;
+-                if let Some(entry) = cache.entries.get_mut(key) {
+-                    entry.last_use = tick;
+-                    return Ok(Some(Obj::from_retained(entry.pipeline.as_retained().clone())));
++            if let Ok(cache) = COMPUTE_PIPELINE_CACHE.read() {
++                if let Some(pipe) = cache.get(key) {
++                    return Ok(Some(pipe));
+                 }
+             }
+         }
++        let archive_hash = cache_key.as_ref().map(hash_key);
+         let d = crate::platform::class_new(objc2_metal::MTLComputePipelineDescriptor::new);
+         desc::apply_full_compute_pipeline(desc, &d);
+         let cache = binary_archive_for(self);
+@@ -1205,39 +1198,21 @@ impl GpuDevice<MetalPlatform> for MetalDevice {
+         );
+         if let (Ok(Some(_)), Some(c)) = (&res, cache) {
+             if t0.elapsed() >= BINARY_ARCHIVE_MISS_THRESHOLD {
+-                if c.archive
+-                    .addComputePipelineFunctionsWithDescriptor_error(d.get())
+-                    .is_ok()
+-                {
+-                    c.mark_dirty();
+-                }
++                c.enqueue(
++                    PendingArchiveAdd::Compute(Obj::from_retained(d.as_retained().clone())),
++                    archive_hash,
++                );
+             }
+         }
+         if let (Some(key), Ok(Some(pipe))) = (cache_key, &res) {
+-            if let Ok(mut cache) = COMPUTE_PIPELINE_CACHE.lock() {
+-                if !cache.entries.contains_key(&key) {
+-                    while cache.entries.len() >= COMPUTE_PIPELINE_CACHE_MAX_ENTRIES {
+-                        let Some(oldest) = cache
+-                            .entries
+-                            .iter()
+-                            .min_by_key(|(_, e)| e.last_use)
+-                            .map(|(k, _)| k.clone())
+-                        else {
+-                            break;
+-                        };
+-                        cache.entries.remove(&oldest);
+-                    }
+-                    cache.tick = cache.tick.wrapping_add(1);
+-                    let tick = cache.tick;
+-                    cache.entries.insert(
+-                        key,
+-                        ComputePipelineCacheEntry {
+-                            _func: Obj::from_retained(desc.function.as_retained().clone()),
+-                            pipeline: Obj::from_retained(pipe.as_retained().clone()),
+-                            last_use: tick,
+-                        },
+-                    );
+-                }
++            if let Ok(mut cache) = COMPUTE_PIPELINE_CACHE.write() {
++                cache.insert(
++                    key,
++                    ComputePipelineCacheEntry {
++                        _func: Obj::from_retained(desc.function.as_retained().clone()),
++                        pipeline: Obj::from_retained(pipe.as_retained().clone()),
++                    },
++                );
+             }
+         }
+         res
+@@ -1310,6 +1285,14 @@ fn icb_with_descriptor(
+ fn render_pipeline_state_with_descriptor(
+     device: &MetalDevice,
+     descriptor: &MetalRenderPipelineDescriptor,
++) -> Result<Option<MetalRenderPipeline>, NsErrorText> {
++    render_pipeline_state_with_descriptor_hashed(device, descriptor, None)
++}
++
++fn render_pipeline_state_with_descriptor_hashed(
++    device: &MetalDevice,
++    descriptor: &MetalRenderPipelineDescriptor,
++    archive_hash: Option<u64>,
+ ) -> Result<Option<MetalRenderPipeline>, NsErrorText> {
+     let cache = binary_archive_for(device);
+     if let Some(c) = cache {
+@@ -1328,12 +1311,10 @@ fn render_pipeline_state_with_descriptor(
+     );
+     if let (Ok(Some(_)), Some(c)) = (&res, cache) {
+         if t0.elapsed() >= BINARY_ARCHIVE_MISS_THRESHOLD {
+-            if c.archive
+-                .addRenderPipelineFunctionsWithDescriptor_error(descriptor.get())
+-                .is_ok()
+-            {
+-                c.mark_dirty();
+-            }
++            c.enqueue(
++                PendingArchiveAdd::Render(Obj::from_retained(descriptor.as_retained().clone())),
++                archive_hash,
++            );
+         }
+     }
+     res
+@@ -1342,6 +1323,18 @@ fn render_pipeline_state_with_descriptor(
+ /// Compile times above this threshold indicate an actual AGX shader compile (cache miss) rather
+ /// than an in-archive hit, so we record the pipeline in the persistent binary archive.
+ const BINARY_ARCHIVE_MISS_THRESHOLD: Duration = Duration::from_micros(400);
++const BINARY_ARCHIVE_MAX_PENDING: usize = 256;
++
++enum PendingArchiveAdd {
++    Render(MetalRenderPipelineDescriptor),
++    Compute(Obj<objc2_metal::MTLComputePipelineDescriptor>),
++    Mesh(Obj<objc2_metal::MTLMeshRenderPipelineDescriptor>),
++}
++
++struct BinaryArchiveQueue {
++    pending: Vec<PendingArchiveAdd>,
++    seen: HashSet<u64>,
++}
+ 
+ /// Process-wide persistent `MTLBinaryArchive` backed by `CARRYSEED_METAL_ARCHIVE`.
+ struct BinaryArchiveCache {
+@@ -1350,7 +1343,7 @@ struct BinaryArchiveCache {
+     path: PathBuf,
+     dirty: AtomicBool,
+     save_lock: std::sync::Mutex<()>,
+-    wake_lock: std::sync::Mutex<bool>,
++    queue_lock: std::sync::Mutex<BinaryArchiveQueue>,
+     wake_cv: Condvar,
+ }
+ 
+@@ -1391,7 +1384,10 @@ impl BinaryArchiveCache {
+             path,
+             dirty: AtomicBool::new(false),
+             save_lock: std::sync::Mutex::new(()),
+-            wake_lock: std::sync::Mutex::new(false),
++            queue_lock: std::sync::Mutex::new(BinaryArchiveQueue {
++                pending: Vec::new(),
++                seen: HashSet::new(),
++            }),
+             wake_cv: Condvar::new(),
+         });
+         let bg = Arc::clone(&cache);
+@@ -1401,36 +1397,96 @@ impl BinaryArchiveCache {
+         Some(cache)
+     }
+ 
+-    fn mark_dirty(&self) {
+-        if !self.dirty.swap(true, Ordering::Release) {
+-            if let Ok(mut pending) = self.wake_lock.lock() {
+-                *pending = true;
+-                self.wake_cv.notify_one();
++    /// Enqueues a pipeline descriptor for asynchronous binary-archive addition off the guest's
++    /// critical path, deduplicating repeated misses by `hash` so archive hits >400 us never
++    /// re-add or trigger unnecessary disk rewrites.
++    fn enqueue(&self, item: PendingArchiveAdd, hash: Option<u64>) {
++        let Ok(mut q) = self.queue_lock.lock() else {
++            return;
++        };
++        if let Some(h) = hash {
++            if !q.seen.insert(h) {
++                return;
+             }
+         }
++        if q.pending.len() >= BINARY_ARCHIVE_MAX_PENDING {
++            return;
++        }
++        let was_empty = q.pending.is_empty();
++        q.pending.push(item);
++        drop(q);
++        if was_empty {
++            self.wake_cv.notify_one();
++        }
++    }
++
++    fn drain_pending(&self) {
++        let items = {
++            let Ok(mut q) = self.queue_lock.lock() else {
++                return;
++            };
++            std::mem::take(&mut q.pending)
++        };
++        if items.is_empty() {
++            return;
++        }
++        objc2::rc::autoreleasepool(|_| {
++            for item in items {
++                let archive = self.archive.get();
++                let res = objc2::exception::catch(std::panic::AssertUnwindSafe(|| match &item {
++                    PendingArchiveAdd::Render(d) => {
++                        d.setBinaryArchives(None);
++                        archive
++                            .addRenderPipelineFunctionsWithDescriptor_error(d.get())
++                            .is_ok()
++                    }
++                    PendingArchiveAdd::Compute(d) => {
++                        d.setBinaryArchives(None);
++                        archive
++                            .addComputePipelineFunctionsWithDescriptor_error(d.get())
++                            .is_ok()
++                    }
++                    PendingArchiveAdd::Mesh(d) => {
++                        d.setBinaryArchives(None);
++                        archive
++                            .addMeshRenderPipelineFunctionsWithDescriptor_error(d.get())
++                            .is_ok()
++                    }
++                }));
++                if matches!(res, Ok(true)) {
++                    self.dirty.store(true, Ordering::Release);
++                }
++            }
++        });
+     }
+ 
+     fn save_loop(&self) {
++        #[cfg(target_os = "macos")]
++        unsafe {
++            libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0);
++        }
+         loop {
+             {
+-                let Ok(mut pending) = self.wake_lock.lock() else {
++                let Ok(mut q) = self.queue_lock.lock() else {
+                     return;
+                 };
+-                while !*pending {
+-                    let Ok(guard) = self.wake_cv.wait(pending) else {
++                while q.pending.is_empty() && !self.dirty.load(Ordering::Acquire) {
++                    let Ok(guard) = self.wake_cv.wait(q) else {
+                         return;
+                     };
+-                    pending = guard;
++                    q = guard;
+                 }
+-                *pending = false;
+             }
++            self.drain_pending();
+             // Debounce burst of first-time compiles during boot/app launch before writing to disk.
+-            std::thread::sleep(Duration::from_secs(3));
++            std::thread::sleep(Duration::from_secs(8));
++            self.drain_pending();
+             self.flush();
+         }
+     }
+ 
+     fn flush(&self) {
++        self.drain_pending();
+         if !self.dirty.swap(false, Ordering::AcqRel) {
+             return;
+         }
+@@ -1441,9 +1497,18 @@ impl BinaryArchiveCache {
+         let Some(tmp_str) = tmp.to_str() else {
+             return;
+         };
+-        let ns_tmp = NSString::from_str(tmp_str);
+-        let url = NSURL::fileURLWithPath(&ns_tmp);
+-        if self.archive.serializeToURL_error(&url).is_ok() {
++        let ok = objc2::rc::autoreleasepool(|_| {
++            let ns_tmp = NSString::from_str(tmp_str);
++            let url = NSURL::fileURLWithPath(&ns_tmp);
++            let archive = self.archive.get();
++            matches!(
++                objc2::exception::catch(std::panic::AssertUnwindSafe(|| {
++                    archive.serializeToURL_error(&url).is_ok()
++                })),
++                Ok(true)
++            )
++        });
++        if ok {
+             if std::fs::rename(&tmp, &self.path).is_err() {
+                 let _ = std::fs::remove_file(&tmp);
+             }
+diff --git a/crates/reims-vgpu-metal/src/gpu/resource.rs b/crates/reims-vgpu-metal/src/gpu/resource.rs
+index c69cdc62b14f203ca3662b52c9d505adb462b49f..e7fd5b335357e655673a5b1a6efb8109608b09ae 100644
+--- a/crates/reims-vgpu-metal/src/gpu/resource.rs
++++ b/crates/reims-vgpu-metal/src/gpu/resource.rs
+@@ -586,58 +586,43 @@ struct FunctionCacheKey {
+ struct FunctionCacheEntry {
+     _lib: MetalLibrary,
+     func: MetalFunction,
+-    last_use: u64,
+ }
+ 
+ struct FunctionCache {
+-    entries: HashMap<FunctionCacheKey, FunctionCacheEntry>,
+-    tick: u64,
++    current: HashMap<FunctionCacheKey, FunctionCacheEntry>,
++    prev: HashMap<FunctionCacheKey, FunctionCacheEntry>,
+ }
+ 
+-const FUNCTION_CACHE_MAX_ENTRIES: usize = 2048;
++const FUNCTION_CACHE_GEN_MAX: usize = 1024;
+ 
+-static FUNCTION_CACHE: LazyLock<std::sync::Mutex<FunctionCache>> = LazyLock::new(|| {
+-    std::sync::Mutex::new(FunctionCache {
+-        entries: HashMap::new(),
+-        tick: 0,
++static FUNCTION_CACHE: LazyLock<std::sync::RwLock<FunctionCache>> = LazyLock::new(|| {
++    std::sync::RwLock::new(FunctionCache {
++        current: HashMap::new(),
++        prev: HashMap::new(),
+     })
+ });
+ 
+ fn function_cache_get(key: &FunctionCacheKey) -> Option<MetalFunction> {
+-    let mut cache = FUNCTION_CACHE.lock().ok()?;
+-    cache.tick = cache.tick.wrapping_add(1);
+-    let tick = cache.tick;
+-    let entry = cache.entries.get_mut(key)?;
+-    entry.last_use = tick;
++    let cache = FUNCTION_CACHE.read().ok()?;
++    let entry = cache.current.get(key).or_else(|| cache.prev.get(key))?;
+     Some(Obj::from_retained(entry.func.as_retained().clone()))
+ }
+ 
+ fn function_cache_insert(key: FunctionCacheKey, lib: &MetalLibrary, func: &MetalFunction) {
+-    let Ok(mut cache) = FUNCTION_CACHE.lock() else {
++    let Ok(mut cache) = FUNCTION_CACHE.write() else {
+         return;
+     };
+-    if cache.entries.contains_key(&key) {
++    if cache.current.contains_key(&key) {
+         return;
+     }
+-    while cache.entries.len() >= FUNCTION_CACHE_MAX_ENTRIES {
+-        let Some(oldest) = cache
+-            .entries
+-            .iter()
+-            .min_by_key(|(_, e)| e.last_use)
+-            .map(|(k, _)| k.clone())
+-        else {
+-            break;
+-        };
+-        cache.entries.remove(&oldest);
++    if cache.current.len() >= FUNCTION_CACHE_GEN_MAX {
++        cache.prev = std::mem::take(&mut cache.current);
+     }
+-    cache.tick = cache.tick.wrapping_add(1);
+-    let tick = cache.tick;
+-    cache.entries.insert(
++    cache.current.insert(
+         key,
+         FunctionCacheEntry {
+             _lib: Obj::from_retained(lib.as_retained().clone()),
+             func: Obj::from_retained(func.as_retained().clone()),
+-            last_use: tick,
+         },
+     );
+ }
+diff --git a/crates/reims-vgpu-metal/src/gpu/shaders.metal b/crates/reims-vgpu-metal/src/gpu/shaders.metal
+index afbe43c867da1b9614e613299382b48ed0fe9426..f6e3ee30c6717a8f4694a3a10e6fee6192bee694 100644
+--- a/crates/reims-vgpu-metal/src/gpu/shaders.metal
++++ b/crates/reims-vgpu-metal/src/gpu/shaders.metal
+@@ -242,16 +242,25 @@ kernel void copyStridedBytes(device const uchar *src [[buffer(0)]],
+     if (gid.y >= p.rows) {
+         return;
+     }
+-    uint byte_x = gid.x * 4u;
++    uint byte_x = gid.x * 16u;
+     if (byte_x >= p.row_bytes) {
+         return;
+     }
+     uint64_t s = p.src_offset + uint64_t(gid.y) * p.src_stride + uint64_t(byte_x);
+     uint64_t d = p.dst_offset + uint64_t(gid.y) * p.dst_stride + uint64_t(byte_x);
+-    if (byte_x + 4u <= p.row_bytes && ((s | d) & 3ull) == 0ull) {
+-        *(device uint *)(dst + d) = *(device const uint *)(src + s);
++    uint rem = min(16u, p.row_bytes - byte_x);
++    if (rem == 16u && ((s | d) & 15ull) == 0ull) {
++        *(device uint4 *)(dst + d) = *(device const uint4 *)(src + s);
++    } else if (((s | d) & 3ull) == 0ull) {
++        uint n4 = rem >> 2;
++        for (uint i = 0; i < n4; ++i) {
++            *(device uint *)(dst + d + uint64_t(i * 4u)) =
++                *(device const uint *)(src + s + uint64_t(i * 4u));
++        }
++        for (uint i = n4 * 4u; i < rem; ++i) {
++            dst[d + i] = src[s + i];
++        }
+     } else {
+-        uint rem = min(4u, p.row_bytes - byte_x);
+         for (uint i = 0; i < rem; ++i) {
+             dst[d + i] = src[s + i];
+         }
+diff --git a/crates/reims-vgpu-metal/src/os/threads.rs b/crates/reims-vgpu-metal/src/os/threads.rs
+index f6b4281537dbe78d1ae82eab104f6d068fb20baa..e26837806b41a8e519247d69ed108838ba00138a 100644
+--- a/crates/reims-vgpu-metal/src/os/threads.rs
++++ b/crates/reims-vgpu-metal/src/os/threads.rs
+@@ -110,6 +110,13 @@ impl Threads for MetalThreads {
+     fn timer_clock(&self) -> Option<Arc<dyn TimerClock>> {
+         Some(Arc::new(MetalClock::new()))
+     }
++
++    fn give_walk_hints(&self) {
++        // SAFETY: sets QoS class on the calling pthread; macOS ignores errors harmlessly.
++        unsafe {
++            libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_USER_INITIATED, 0);
++        }
++    }
+ }
+ 
+ #[cfg(test)]
+diff --git a/crates/reims-vgpu-window/src/native/macos/render.rs b/crates/reims-vgpu-window/src/native/macos/render.rs
+index 13aef78602de6ea2b40a020ae604b93bb71a046b..b644e2c405cef9cb2c07ec0301f9994915391da2 100644
+--- a/crates/reims-vgpu-window/src/native/macos/render.rs
++++ b/crates/reims-vgpu-window/src/native/macos/render.rs
+@@ -322,6 +322,11 @@ pub(crate) fn start(window: Arc<Window>) {
+ /// The render thread's body: draws until the window's end, then lets its presenter go, and hands
+ /// its reference to the layer to the main thread.
+ fn run(window: &Window) {
++    // SAFETY: elevates the display present thread onto Apple Silicon P-cores and avoids
++    // timer coalescing leeway when pacing presents.
++    unsafe {
++        libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE, 0);
++    }
+     let surface = window.surface();
+     let mut layer: Option<LayerRef> = None;
+     let mut presenting = Presenting::new(window.port());
+diff --git a/crates/reims-vgpu-window/src/present.rs b/crates/reims-vgpu-window/src/present.rs
+index c6e1caeac9b98ada731361e1c41b620c7059c8ee..26c4133a7e9ce49be41d9c6666148d99643ed11a 100644
+--- a/crates/reims-vgpu-window/src/present.rs
++++ b/crates/reims-vgpu-window/src/present.rs
+@@ -38,6 +38,9 @@ use crate::told;
+ /// waited for one, up to 33 ms, and drawn as soon as the presentation engine gave one back
+ /// (`reims_vgpu_vulkan::swapchain`): where the engine has every image queued or shown, the draws
+ /// follow the screen's pace, not this one.
++#[cfg(target_os = "macos")]
++pub(crate) const RETRY: Duration = Duration::from_millis(1);
++#[cfg(not(target_os = "macos"))]
+ pub(crate) const RETRY: Duration = Duration::from_millis(8);
+ 
+ /// How many presenters in a row the render thread makes again after one ends, with no frame
+diff --git a/crates/reims-vgpu/src/graphics/metal_window.rs b/crates/reims-vgpu/src/graphics/metal_window.rs
+index 1a1a746472e829aeecd6a927566f5bb7abeb0a6c..32dbffbe8abd02a98cc9f6d1308eb936f78517aa 100644
+--- a/crates/reims-vgpu/src/graphics/metal_window.rs
++++ b/crates/reims-vgpu/src/graphics/metal_window.rs
+@@ -74,6 +74,7 @@ impl FrameSink for MetalScanoutSink {
+             layer,
+             set_up: false,
+             last_size: (0, 0),
++            last_scale: 0.0,
+         }))
+     }
+ }
+@@ -88,6 +89,8 @@ struct MetalPresenter {
+     set_up: bool,
+     /// Last drawable size set on the layer, avoiding redundant per-frame `setDrawableSize:`.
+     last_size: (u64, u64),
++    /// Last display scale reported to `self.draw.drawn(...)`.
++    last_scale: f64,
+ }
+ 
+ // SAFETY: the presenter is used on the window's render thread alone, after its make there; Core
+@@ -122,8 +125,11 @@ impl Presenter for MetalPresenter {
+     ) -> Drawn {
+         entry::run(|_| {
+             self.set_up();
+-            self.draw.drawn(drawable, scale);
+             let layer = &self.layer;
++            if drawable != self.last_size || scale != self.last_scale {
++                self.draw.drawn(drawable, scale);
++                self.last_scale = scale;
++            }
+             if drawable != self.last_size {
+                 #[allow(clippy::cast_precision_loss)]
+                 let size = CGSize::new(drawable.0 as f64, drawable.1 as f64);

@@ -9,6 +9,10 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 add_compile_options(-Wall -Wextra -Wno-unused-parameter -fno-exceptions -fno-rtti
                     -fno-stack-protector -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0)
+# Linux VM on Apple Silicon (M1+): single-instruction LSE atomics, dotprod, rcpc, and -O3.
+if(NOT ANDROID AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
+  add_compile_options(-O3 -march=armv8.4-a)
+endif()
 
 add_executable(ikernel
   kernel/main.cpp

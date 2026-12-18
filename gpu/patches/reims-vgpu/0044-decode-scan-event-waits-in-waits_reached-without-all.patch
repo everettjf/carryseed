@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ryan Nair <ryan@swiftbyte.app>
+Date: Thu, 17 Dec 2026 12:09:30 -0500
+Subject: [PATCH] decode: scan event waits in waits_reached without allocating
+
+Signed-off-by: Ryan Nair <ryan@swiftbyte.app>
+---
+ .../reims-vgpu/src/graphics/decode/cmdbuf.rs  | 29 ++++++++++++++-----
+ 1 file changed, 21 insertions(+), 8 deletions(-)
+
+diff --git a/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs b/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs
+index 88ac7d9602b0ae84dfe446dc1ae630213a17fcfd..91d254d098ee8bdc798ce8fa65f99b615d87cf0b 100644
+--- a/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs
++++ b/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs
+@@ -2003,14 +2003,27 @@ impl<P: Platform> GraphicsDecoder<P> {
+     /// iDroid: whether every event wait of the op stream `ops` is for a value its event holds
+     /// already: each a shared event's, whose value is read here. An event of the queue's own
+     /// (its value is the GPU's alone) or one the host refused counts as not reached.
+-    fn waits_reached(&self, ops: &[u8]) -> bool {
+-        event_ops(ops)
+-            .into_iter()
+-            .filter(|(signal, _)| !signal)
+-            .all(|(_, op)| match self.named(op.event_obj_id) {
+-                Some(ObjHandle::SharedEvent(e)) => e.signaled_value() >= op.value,
+-                _ => false,
+-            })
++    fn waits_reached(&self, mut ops: &[u8]) -> bool {
++        while let Some(h) = read::<RgfxOpHeader>(ops) {
++            let len = h.len as usize;
++            if len < RGFX_OP_BODY_OFFSET as usize || !len.is_multiple_of(8) || len > ops.len() {
++                break;
++            }
++            if h.tag == RGFX_OP_WAIT_EVENT
++                && let Ok((op, _)) =
++                    RgfxOpEvent::read_from_prefix(&ops[RGFX_OP_BODY_OFFSET as usize..len])
++            {
++                let reached = match self.named(op.event_obj_id) {
++                    Some(ObjHandle::SharedEvent(e)) => e.signaled_value() >= op.value,
++                    _ => false,
++                };
++                if !reached {
++                    return false;
++                }
++            }
++            ops = &ops[len..];
++        }
++        true
+     }
+ 
+     /// Holds the command buffer `m`, whose stream is `take`, at its begin until the decodes it

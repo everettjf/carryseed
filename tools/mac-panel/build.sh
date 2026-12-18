@@ -8,7 +8,7 @@ output_dir="$repo_dir/build/mac-panel"
 mkdir -p "$output_dir"
 module_cache=$(mktemp -d "$source_dir/.module-cache.XXXXXXXX")
 trap 'rm -rf "$module_cache"' EXIT
-swiftc -O -target arm64-apple-macos27 -framework AVFoundation -module-cache-path "$module_cache" \
+swiftc -O -whole-module-optimization -target arm64-apple-macos27 -framework AVFoundation -module-cache-path "$module_cache" \
     "$source_dir/Models.swift" "$source_dir/Devices.swift" "$source_dir/HomeWindow.swift" \
     "$source_dir/GuestVM.swift" "$source_dir/MapPicker.swift" "$source_dir/MotionSensors.swift" "$source_dir/SeedView.swift" \
     "$source_dir/CameraLink.swift" "$source_dir/ControlService.swift" "$source_dir/main.swift" -o "$output_dir/mac-panel"

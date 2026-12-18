@@ -1,0 +1,153 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ryan Nair <ryan@swiftbyte.app>
+Date: Thu, 17 Dec 2026 15:12:20 -0500
+Subject: [PATCH] metal, graphics: MTLLibrary SHA-256 deduplication cache and
+ vsync lead tuning
+
+Signed-off-by: Ryan Nair <ryan@swiftbyte.app>
+---
+ crates/reims-vgpu-graphics/src/device.rs  |  6 +-
+ crates/reims-vgpu-metal/src/gpu/device.rs | 97 ++++++++++++++++++++++-
+ 2 files changed, 97 insertions(+), 6 deletions(-)
+
+diff --git a/crates/reims-vgpu-graphics/src/device.rs b/crates/reims-vgpu-graphics/src/device.rs
+index e3a1642ab8320ccdb8c128f21b289708bffa478a..ff5648cc3861d7ec156c75ac405ec6632e8bf5aa 100644
+--- a/crates/reims-vgpu-graphics/src/device.rs
++++ b/crates/reims-vgpu-graphics/src/device.rs
+@@ -6969,9 +6969,9 @@ fn host_vsync_next_tick(now: u64, guest_period: u64) -> Option<u64> {
+         let host_p = HOST_VSYNC_PERIOD_NS.load(Ordering::Relaxed);
+         if host_p > 0 { host_p } else { 16_666_667 }
+     };
+-    // Lead the compositor's presentation target by 1.5 ms so guest commit/present lands in the
+-    // current frame's scanout window rather than missing it by a fraction of a millisecond.
+-    let lead = (period / 5).min(1_500_000);
++    // Lead the compositor's presentation target so guest render + commit + host blit lands right
++    // before WindowServer's scanout deadline instead of missing by 1-2 ms and slipping a frame.
++    let lead = (period * 2 / 5).min(3_500_000);
+     let anchor = target.saturating_sub(lead);
+     let tick = if anchor > now {
+         let steps_back = (anchor - now - 1) / period;
+diff --git a/crates/reims-vgpu-metal/src/gpu/device.rs b/crates/reims-vgpu-metal/src/gpu/device.rs
+index 0230d9dec0481273bd88ca99a20a82494950789c..752fd0802cc812aceedaa8bcf9fb249518cd90b1 100644
+--- a/crates/reims-vgpu-metal/src/gpu/device.rs
++++ b/crates/reims-vgpu-metal/src/gpu/device.rs
+@@ -91,6 +91,47 @@ unsafe extern "C" {
+         queue: *const c_void,
+         destructor: dispatch_block_t,
+     ) -> *mut DispatchData;
++
++    /// CommonCrypto SHA-256 (re-exported in macOS libSystem, hardware SHA2 accelerated).
++    fn CC_SHA256(data: *const c_void, len: u32, md: *mut u8) -> *mut u8;
++}
++
++/// Content-addressed deduplication cache for guest AIR `MTLLibrary` objects. Multiple iOS
++/// processes load identical CoreAnimation, RenderBox, UIKit, and CoreImage metallibs; sharing
++/// the immutable `MTLLibrary` skips duplicate Metal IR parsing/validation and reduces `gpu-host`
++/// memory footprint and internal driver function-cache misses.
++struct LibraryCacheEntry {
++    lib: MetalLibrary,
++    bytes: usize,
++    last_use: u64,
++}
++
++struct LibraryCache {
++    entries: HashMap<(u64, usize, [u8; 32]), LibraryCacheEntry>,
++    total_bytes: usize,
++    tick: u64,
++}
++
++const LIBRARY_CACHE_MAX_ENTRIES: usize = 256;
++const LIBRARY_CACHE_MAX_BYTES: usize = 128 * 1024 * 1024;
++const LIBRARY_CACHE_MAX_ITEM_BYTES: usize = 16 * 1024 * 1024;
++
++static LIBRARY_CACHE: LazyLock<std::sync::Mutex<LibraryCache>> = LazyLock::new(|| {
++    std::sync::Mutex::new(LibraryCache {
++        entries: HashMap::new(),
++        total_bytes: 0,
++        tick: 0,
++    })
++});
++
++fn sha256_bytes(data: &[u8]) -> Option<[u8; 32]> {
++    let len = u32::try_from(data.len()).ok()?;
++    let mut digest = [0u8; 32];
++    // SAFETY: `data.as_ptr()` is valid for `len` bytes and `digest` is 32 writable bytes.
++    unsafe {
++        CC_SHA256(data.as_ptr().cast::<c_void>(), len, digest.as_mut_ptr());
++    }
++    Some(digest)
+ }
+ 
+ /// `dispatch_data_create(buffer, size, nullptr, ^{ … })`: the data holds `buffer` as it is (no
+@@ -508,18 +549,68 @@ impl GpuDevice<MetalPlatform> for MetalDevice {
+     /// ([`ir_ns_data`], [`ir_dispatch_data`]). The data's own reference is autoreleased into the
+     /// caller's pool.
+     fn new_library(&self, data: &[u8]) -> RaiseResult<Result<Option<MetalLibrary>, NsErrorText>> {
++        let d = self.get();
++        let cache_key = if !data.is_empty() && data.len() <= LIBRARY_CACHE_MAX_ITEM_BYTES {
++            sha256_bytes(data).map(|digest| (d.registryID(), data.len(), digest))
++        } else {
++            None
++        };
++        if let Some(key) = cache_key {
++            if let Ok(mut cache) = LIBRARY_CACHE.lock() {
++                cache.tick = cache.tick.wrapping_add(1);
++                let tick = cache.tick;
++                if let Some(entry) = cache.entries.get_mut(&key) {
++                    entry.last_use = tick;
++                    return Ok(Ok(Some(Obj::from_retained(
++                        entry.lib.as_retained().clone(),
++                    ))));
++                }
++            }
++        }
+         let ir = DispatchRetained::into_raw(ir_dispatch_data(ir_ns_data(data)));
+         // SAFETY: a dispatch object is an Objective-C object; its +1 goes to the current pool.
+         unsafe { objc2::ffi::objc_autorelease(ir.as_ptr().cast::<AnyObject>()) };
+         // SAFETY: the pool keeps the data alive past this call, which is inside its scope.
+         let ir: &DispatchData = unsafe { ir.as_ref() };
+-        let d = self.get();
+         // SAFETY: `create_or_error`'s out-parameter.
+-        create_or_error(
++        let made = create_or_error(
+             Policy::Caught,
+             "newLibraryWithData:error:",
+             |error| unsafe { DeviceSpi::newLibraryWithData_error(d, ir, error) },
+-        )
++        )?;
++        if let (Some(key), Ok(Some(lib))) = (cache_key, &made) {
++            if let Ok(mut cache) = LIBRARY_CACHE.lock() {
++                if !cache.entries.contains_key(&key) {
++                    while cache.entries.len() >= LIBRARY_CACHE_MAX_ENTRIES
++                        || cache.total_bytes.saturating_add(data.len()) > LIBRARY_CACHE_MAX_BYTES
++                    {
++                        let Some(oldest) = cache
++                            .entries
++                            .iter()
++                            .min_by_key(|(_, e)| e.last_use)
++                            .map(|(k, _)| *k)
++                        else {
++                            break;
++                        };
++                        if let Some(removed) = cache.entries.remove(&oldest) {
++                            cache.total_bytes = cache.total_bytes.saturating_sub(removed.bytes);
++                        }
++                    }
++                    cache.tick = cache.tick.wrapping_add(1);
++                    let tick = cache.tick;
++                    cache.total_bytes = cache.total_bytes.saturating_add(data.len());
++                    cache.entries.insert(
++                        key,
++                        LibraryCacheEntry {
++                            lib: Obj::from_retained(lib.as_retained().clone()),
++                            bytes: data.len(),
++                            last_use: tick,
++                        },
++                    );
++                }
++            }
++        }
++        Ok(made)
+     }
+ 
+     /// Metal's own assertion ends the process for a third layer on the reference host.

@@ -1,0 +1,519 @@
+From 893c4348e357d93f70c4472830ab70a51f9d9c6f Mon Sep 17 00:00:00 2001
+From: Ryan Nair <ryan@swiftbyte.app>
+Date: Thu, 17 Dec 2026 17:29:47 -0500
+Subject: [PATCH] macos: lock-free HVF SPI signaling, zero-alloc
+ epoll/iovec/net, direct raw fsync, and TSI-gated vsock DGRAM
+
+Reduce VM exit, lock, allocation, and syscall overhead on macOS Apple Silicon:
+- Publish HvfGicV3::fast_set_spi via OnceLock so InterruptTransport::try_signal bypasses the VM-wide IrqChipDevice mutex on macOS arm64.
+- Raise macOS Epoll::wait stack_kevs to 128 (matching EventManager::EVENT_BUFFER_SIZE), replace virtio-net per-loop Vec with a stack array, and drain up to 512 bytes in non-blocking EventFd::read.
+- Fast-path raw-image VIRTIO_BLK_T_FLUSH directly with libc::fsync and add single-buffer + stack-iovec paths in VolatileSlice read/write_vectored_at_volatile.
+- Gate VIRTIO_VSOCK_F_DGRAM and TimesyncThread on tsi_enabled(), remove bogus TSI DGRAM connect replies in UnixProxy (fixing unexpected dgram pkt: 3), drop proxy_map before process_proxy_update, and downgrade proxy removal logs to debug.
+
+Signed-off-by: Ryan Nair <ryan@swiftbyte.app>
+---
+ src/devices/src/legacy/hvfgicv3.rs           | 10 ++-
+ src/devices/src/virtio/block/worker.rs       | 18 +++--
+ src/devices/src/virtio/file_traits.rs        | 74 ++++++++++++++------
+ src/devices/src/virtio/mmio.rs               | 12 ++++
+ src/devices/src/virtio/net/worker.rs         |  4 +-
+ src/devices/src/virtio/vsock/device.rs       | 11 +--
+ src/devices/src/virtio/vsock/muxer.rs        | 11 ++-
+ src/devices/src/virtio/vsock/muxer_thread.rs |  4 +-
+ src/devices/src/virtio/vsock/unix.rs         | 48 ++++---------
+ src/utils/src/macos/epoll.rs                 |  2 +-
+ src/utils/src/macos/eventfd.rs               | 41 +++++++++--
+ 11 files changed, 157 insertions(+), 78 deletions(-)
+
+diff --git a/src/devices/src/legacy/hvfgicv3.rs b/src/devices/src/legacy/hvfgicv3.rs
+index c831bba1..1cf76a28 100644
+--- a/src/devices/src/legacy/hvfgicv3.rs
++++ b/src/devices/src/legacy/hvfgicv3.rs
+@@ -2,7 +2,7 @@
+ // SPDX-License-Identifier: Apache-2.0
+ 
+ use std::io;
+-use std::sync::LazyLock;
++use std::sync::{LazyLock, OnceLock};
+ 
+ use crate::bus::BusDevice;
+ use crate::legacy::gic::GICDevice;
+@@ -48,7 +48,13 @@ static HVF: LazyLock<libloading::Library> = LazyLock::new(|| unsafe {
+     .unwrap()
+ });
+ 
++static FAST_SET_SPI: OnceLock<unsafe extern "C" fn(u32, bool) -> hv_return_t> = OnceLock::new();
++
+ impl HvfGicV3 {
++    #[inline]
++    pub fn fast_set_spi(irq_line: u32) -> Option<hv_return_t> {
++        FAST_SET_SPI.get().map(|f| unsafe { f(irq_line, true) })
++    }
+     pub fn new(vcpu_count: u64) -> Result<Self, Error> {
+         let bindings = unsafe {
+             HvfGicBindings {
+@@ -110,6 +116,8 @@ impl HvfGicV3 {
+             return Err(Error::VmCreate);
+         }
+ 
++        let _ = FAST_SET_SPI.set(*bindings.hv_gic_set_spi);
++
+         Ok(Self {
+             bindings,
+             properties: [dist_addr, dist_size, redists_addr, redists_size],
+diff --git a/src/devices/src/virtio/block/worker.rs b/src/devices/src/virtio/block/worker.rs
+index 9771fade..4b5da7ee 100644
+--- a/src/devices/src/virtio/block/worker.rs
++++ b/src/devices/src/virtio/block/worker.rs
+@@ -284,10 +284,20 @@ impl Shared {
+             }
+             VIRTIO_BLK_T_FLUSH => match self.disk.cache_type() {
+                 CacheType::Writeback => {
+-                    let diskfile = self.disk.file.lock().unwrap();
+-                    diskfile.flush().map_err(RequestError::FlushingToDisk)?;
+-                    diskfile.sync().map_err(RequestError::FlushingToDisk)?;
+-                    Ok(0)
++                    if let Some(raw) = &self.disk.raw {
++                        let ret = unsafe { libc::fsync(raw.as_raw_fd()) };
++                        if ret < 0 {
++                            return Err(RequestError::FlushingToDisk(
++                                std::io::Error::last_os_error(),
++                            ));
++                        }
++                        Ok(0)
++                    } else {
++                        let diskfile = self.disk.file.lock().unwrap();
++                        diskfile.flush().map_err(RequestError::FlushingToDisk)?;
++                        diskfile.sync().map_err(RequestError::FlushingToDisk)?;
++                        Ok(0)
++                    }
+                 }
+                 CacheType::Unsafe => Ok(0),
+             },
+diff --git a/src/devices/src/virtio/file_traits.rs b/src/devices/src/virtio/file_traits.rs
+index aa6f3505..7b485531 100644
+--- a/src/devices/src/virtio/file_traits.rs
++++ b/src/devices/src/virtio/file_traits.rs
+@@ -331,24 +331,41 @@ macro_rules! volatile_impl {
+                 bufs: &[VolatileSlice],
+                 offset: u64,
+             ) -> Result<usize> {
+-                let iovecs: Vec<libc::iovec> = bufs
+-                    .iter()
+-                    .map(|s| libc::iovec {
+-                        iov_base: s.ptr_guard_mut().as_ptr() as *mut c_void,
+-                        iov_len: s.len() as size_t,
+-                    })
+-                    .collect();
+-
+-                if iovecs.is_empty() {
++                if bufs.is_empty() {
+                     return Ok(0);
+                 }
++                if bufs.len() == 1 {
++                    return self.read_at_volatile(bufs[0], offset);
++                }
++
++                let mut stack_iov = [libc::iovec {
++                    iov_base: std::ptr::null_mut(),
++                    iov_len: 0,
++                }; 16];
++                let mut heap_iov: Vec<libc::iovec>;
++                let iovecs: &[libc::iovec] = if bufs.len() <= stack_iov.len() {
++                    for (dst, s) in stack_iov.iter_mut().zip(bufs.iter()) {
++                        dst.iov_base = s.ptr_guard_mut().as_ptr() as *mut c_void;
++                        dst.iov_len = s.len() as size_t;
++                    }
++                    &stack_iov[..bufs.len()]
++                } else {
++                    heap_iov = bufs
++                        .iter()
++                        .map(|s| libc::iovec {
++                            iov_base: s.ptr_guard_mut().as_ptr() as *mut c_void,
++                            iov_len: s.len() as size_t,
++                        })
++                        .collect();
++                    &heap_iov
++                };
+ 
+                 // Safe because only bytes inside the buffers are accessed and the kernel is
+                 // expected to handle arbitrary memory for I/O.
+                 let ret = unsafe {
+                     preadv64(
+                         self.as_raw_fd(),
+-                        &iovecs[0],
++                        iovecs.as_ptr(),
+                         iovecs.len() as c_int,
+                         offset as off64_t,
+                     )
+@@ -384,24 +401,41 @@ macro_rules! volatile_impl {
+                 bufs: &[VolatileSlice],
+                 offset: u64,
+             ) -> Result<usize> {
+-                let iovecs: Vec<libc::iovec> = bufs
+-                    .iter()
+-                    .map(|s| libc::iovec {
+-                        iov_base: s.ptr_guard_mut().as_ptr() as *mut c_void,
+-                        iov_len: s.len() as size_t,
+-                    })
+-                    .collect();
+-
+-                if iovecs.is_empty() {
++                if bufs.is_empty() {
+                     return Ok(0);
+                 }
++                if bufs.len() == 1 {
++                    return self.write_at_volatile(bufs[0], offset);
++                }
++
++                let mut stack_iov = [libc::iovec {
++                    iov_base: std::ptr::null_mut(),
++                    iov_len: 0,
++                }; 16];
++                let mut heap_iov: Vec<libc::iovec>;
++                let iovecs: &[libc::iovec] = if bufs.len() <= stack_iov.len() {
++                    for (dst, s) in stack_iov.iter_mut().zip(bufs.iter()) {
++                        dst.iov_base = s.ptr_guard_mut().as_ptr() as *mut c_void;
++                        dst.iov_len = s.len() as size_t;
++                    }
++                    &stack_iov[..bufs.len()]
++                } else {
++                    heap_iov = bufs
++                        .iter()
++                        .map(|s| libc::iovec {
++                            iov_base: s.ptr_guard_mut().as_ptr() as *mut c_void,
++                            iov_len: s.len() as size_t,
++                        })
++                        .collect();
++                    &heap_iov
++                };
+ 
+                 // Safe because only bytes inside the buffers are accessed and the kernel is
+                 // expected to handle arbitrary memory for I/O.
+                 let ret = unsafe {
+                     pwritev64(
+                         self.as_raw_fd(),
+-                        &iovecs[0],
++                        iovecs.as_ptr(),
+                         iovecs.len() as c_int,
+                         offset as off64_t,
+                     )
+diff --git a/src/devices/src/virtio/mmio.rs b/src/devices/src/virtio/mmio.rs
+index 319af15c..7677c2d6 100644
+--- a/src/devices/src/virtio/mmio.rs
++++ b/src/devices/src/virtio/mmio.rs
+@@ -132,6 +132,18 @@ impl InterruptTransport {
+ 
+     fn try_signal(&self, status: u32) -> Result<(), crate::Error> {
+         self.status().fetch_or(status as usize, Ordering::SeqCst);
++        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
++        if let Some(irq_line) = self.0.irq_line {
++            if let Some(ret) = crate::legacy::HvfGicV3::fast_set_spi(irq_line) {
++                return if ret == 0 {
++                    Ok(())
++                } else {
++                    Err(crate::Error::FailedSignalingUsedQueue(
++                        std::io::Error::other("HVF returned error when setting SPI"),
++                    ))
++                };
++            }
++        }
+         self.intc()
+             .lock()
+             .unwrap()
+diff --git a/src/devices/src/virtio/net/worker.rs b/src/devices/src/virtio/net/worker.rs
+index 460e1fcc..ff7f3a64 100644
+--- a/src/devices/src/virtio/net/worker.rs
++++ b/src/devices/src/virtio/net/worker.rs
+@@ -134,9 +134,9 @@ impl NetWorker {
+             ),
+         );
+ 
++        let mut epoll_events = [EpollEvent::new(EventSet::empty(), 0); 32];
+         loop {
+-            let mut epoll_events = vec![EpollEvent::new(EventSet::empty(), 0); 32];
+-            match epoll.wait(epoll_events.len(), -1, epoll_events.as_mut_slice()) {
++            match epoll.wait(epoll_events.len(), -1, &mut epoll_events) {
+                 Ok(ev_cnt) => {
+                     for event in &epoll_events[0..ev_cnt] {
+                         let source = event.fd();
+diff --git a/src/devices/src/virtio/vsock/device.rs b/src/devices/src/virtio/vsock/device.rs
+index a61043b4..8b52da38 100644
+--- a/src/devices/src/virtio/vsock/device.rs
++++ b/src/devices/src/virtio/vsock/device.rs
+@@ -31,9 +31,8 @@ pub(crate) const EVQ_INDEX: usize = 2;
+ /// - VIRTIO_F_VERSION_1: the device conforms to at least version 1.0 of the VirtIO spec.
+ /// - VIRTIO_F_IN_ORDER: the device returns used buffers in the same order that the driver makes
+ ///   them available.
+-pub(crate) const AVAIL_FEATURES: u64 = (1 << uapi::VIRTIO_F_VERSION_1 as u64)
+-    | (1 << uapi::VIRTIO_F_IN_ORDER as u64)
+-    | (1 << uapi::VIRTIO_VSOCK_F_DGRAM);
++pub(crate) const AVAIL_FEATURES: u64 =
++    (1 << uapi::VIRTIO_F_VERSION_1 as u64) | (1 << uapi::VIRTIO_F_IN_ORDER as u64);
+ 
+ pub struct Vsock {
+     cid: u64,
+@@ -56,13 +55,17 @@ impl Vsock {
+         unix_ipc_port_map: Option<HashMap<u32, (PathBuf, bool)>>,
+         tsi_flags: TsiFlags,
+     ) -> super::Result<Vsock> {
++        let mut avail_features = AVAIL_FEATURES;
++        if tsi_flags.tsi_enabled() {
++            avail_features |= 1 << uapi::VIRTIO_VSOCK_F_DGRAM;
++        }
+         Ok(Vsock {
+             cid,
+             muxer: VsockMuxer::new(cid, host_port_map, unix_ipc_port_map, tsi_flags),
+             queue_rx: None,
+             queue_tx: None,
+             queue_events: Vec::new(),
+-            avail_features: AVAIL_FEATURES,
++            avail_features,
+             acked_features: 0,
+             activate_evt: EventFd::new(utils::eventfd::EFD_NONBLOCK)
+                 .map_err(super::VsockError::EventFd)?,
+diff --git a/src/devices/src/virtio/vsock/muxer.rs b/src/devices/src/virtio/vsock/muxer.rs
+index 0f5926e1..95a9c2d7 100644
+--- a/src/devices/src/virtio/vsock/muxer.rs
++++ b/src/devices/src/virtio/vsock/muxer.rs
+@@ -161,7 +161,7 @@ impl VsockMuxer {
+         self.interrupt = Some(interrupt.clone());
+ 
+         #[cfg(target_os = "macos")]
+-        {
++        if self.tsi_flags.tsi_enabled() {
+             let timesync =
+                 TimesyncThread::new(self.cid, mem.clone(), queue.clone(), interrupt.clone());
+             timesync.run();
+@@ -557,7 +557,9 @@ impl VsockMuxer {
+         let mut proxy_map = self.proxy_map.write().unwrap();
+ 
+         if let Some(proxy) = proxy_map.get(&id) {
+-            if let Some(update) = proxy.lock().unwrap().confirm_connect(pkt) {
++            let update = proxy.lock().unwrap().confirm_connect(pkt);
++            drop(proxy_map);
++            if let Some(update) = update {
+                 self.process_proxy_update(id, update);
+             }
+         } else if let Some(ref mut ipc_map) = &mut self.unix_ipc_port_map {
+@@ -601,7 +603,10 @@ impl VsockMuxer {
+                 };
+                 let update = unix.connect(pkt, tsi);
+                 unix.confirm_connect(pkt);
+-                proxy_map.insert(id, Mutex::new(Box::new(unix)));
++                if unix.status() != super::proxy::ProxyStatus::Closed {
++                    proxy_map.insert(id, Mutex::new(Box::new(unix)));
++                }
++                drop(proxy_map);
+                 self.process_proxy_update(id, update);
+             }
+         }
+diff --git a/src/devices/src/virtio/vsock/muxer_thread.rs b/src/devices/src/virtio/vsock/muxer_thread.rs
+index d10a48a7..c871f557 100644
+--- a/src/devices/src/virtio/vsock/muxer_thread.rs
++++ b/src/devices/src/virtio/vsock/muxer_thread.rs
+@@ -126,11 +126,11 @@ impl MuxerThread {
+         match update.remove_proxy {
+             ProxyRemoval::Keep => {}
+             ProxyRemoval::Immediate => {
+-                warn!("immediately removing proxy: {id}");
++                debug!("immediately removing proxy: {id}");
+                 self.proxy_map.write().unwrap().remove(&id);
+             }
+             ProxyRemoval::Deferred => {
+-                warn!("deferring proxy removal: {id}");
++                debug!("deferring proxy removal: {id}");
+                 if self.reaper_sender.send(id).is_err() {
+                     self.proxy_map.write().unwrap().remove(&id);
+                 }
+diff --git a/src/devices/src/virtio/vsock/unix.rs b/src/devices/src/virtio/vsock/unix.rs
+index cc17a60d..20567d40 100644
+--- a/src/devices/src/virtio/vsock/unix.rs
++++ b/src/devices/src/virtio/vsock/unix.rs
+@@ -234,21 +234,6 @@ impl UnixProxy {
+         }
+     }
+ 
+-    fn push_connect_rsp(&self, result: i32) {
+-        debug!(
+-            "push_connect_rsp: id: {}, control_port: {}, result: {}",
+-            self.id, self.control_port, result
+-        );
+-
+-        // This response goes to the control port (DGRAM).
+-        let rx = MuxerRx::ConnResponse {
+-            local_port: 1025,
+-            peer_port: self.control_port,
+-            result,
+-        };
+-        push_packet(self.cid, rx, &self.rxq, &self.queue, &self.mem);
+-    }
+-
+     fn push_reset(&self) {
+         debug!(
+             "push_reset: id: {}, peer_port: {}, local_port: {}",
+@@ -427,40 +412,39 @@ impl Proxy for UnixProxy {
+ 
+         let addr = UnixAddr::new(&self.path).unwrap();
+ 
+-        let result = match connect(self.fd.as_raw_fd(), &addr) {
++        match connect(self.fd.as_raw_fd(), &addr) {
+             Ok(()) => {
+                 debug!("connect: Connected");
+                 self.status = ProxyStatus::Connected;
+-                0
+             }
+             Err(nix::errno::Errno::EINPROGRESS) => {
+                 debug!("connect: Connecting");
+                 self.status = ProxyStatus::Connecting;
+-                0
+             }
+             Err(e) => {
+                 debug!("Error connecting: {e}");
+-                #[cfg(target_os = "macos")]
+-                let errno = -linux_errno_raw(Errno::last_raw());
+-                #[cfg(target_os = "linux")]
+-                let errno = -Errno::last_raw();
+-                errno
+             }
+-        };
++        }
+ 
+         if self.status == ProxyStatus::Connecting {
+             update.polling = Some((self.id, self.fd.as_raw_fd(), EventSet::IN | EventSet::OUT));
++            update.signal_queue = true;
++        } else if self.status == ProxyStatus::Connected {
++            update.polling = Some((self.id, self.fd.as_raw_fd(), EventSet::IN));
++            update.signal_queue = true;
+         } else {
+-            if self.status == ProxyStatus::Connected {
+-                update.polling = Some((self.id, self.fd.as_raw_fd(), EventSet::IN));
+-            }
+-            self.push_connect_rsp(result);
++            self.status = ProxyStatus::Closed;
++            self.push_reset();
++            update.signal_queue = true;
+         }
+ 
+         update
+     }
+ 
+     fn confirm_connect(&mut self, pkt: &VsockPacket) -> Option<ProxyUpdate> {
++        if self.status == ProxyStatus::Closed {
++            return None;
++        }
+         debug!(
+             "confirm_connect: local_port={} peer_port={}, src_port={}, dst_port={}",
+             pkt.dst_port(),
+@@ -682,11 +666,7 @@ impl Proxy for UnixProxy {
+         {
+             debug!("process_event: HANG_UP");
+ 
+-            if self.status == ProxyStatus::Connecting {
+-                self.push_connect_rsp(-libc::ECONNREFUSED);
+-            } else {
+-                self.push_reset();
+-            }
++            self.push_reset();
+ 
+             self.status = ProxyStatus::Closed;
+             update.polling = Some((self.id, self.fd.as_raw_fd(), EventSet::empty()));
+@@ -698,8 +678,6 @@ impl Proxy for UnixProxy {
+ 
+         if self.status == ProxyStatus::Connecting && evset.contains(EventSet::OUT) {
+             self.status = ProxyStatus::Connected;
+-            self.push_connect_rsp(0);
+-            update.signal_queue = true;
+             update.polling = Some((self.id, self.as_raw_fd(), self.interests()));
+             return update;
+         }
+diff --git a/src/utils/src/macos/epoll.rs b/src/utils/src/macos/epoll.rs
+index d91e0ef6..ab394659 100644
+--- a/src/utils/src/macos/epoll.rs
++++ b/src/utils/src/macos/epoll.rs
+@@ -285,7 +285,7 @@ impl Epoll {
+             None => ptr::null(),
+         };
+ 
+-        let mut stack_kevs = [Kevent::default(); 64];
++        let mut stack_kevs = [Kevent::default(); 128];
+         let mut heap_kevs: Vec<Kevent>;
+         let kevs: &mut [Kevent] = if cap <= stack_kevs.len() {
+             &mut stack_kevs[..cap]
+diff --git a/src/utils/src/macos/eventfd.rs b/src/utils/src/macos/eventfd.rs
+index d3e4a25b..81420747 100644
+--- a/src/utils/src/macos/eventfd.rs
++++ b/src/utils/src/macos/eventfd.rs
+@@ -32,18 +32,25 @@ fn set_nonblock(fd: &OwnedFd) -> result::Result<(), io::Error> {
+ pub struct EventFd {
+     read_fd: OwnedFd,
+     write_fd: OwnedFd,
++    drain_all: bool,
+ }
+ 
+ impl EventFd {
+     pub fn new(flag: i32) -> result::Result<EventFd, io::Error> {
+         let (read_fd, write_fd) = pipe()?;
+ 
+-        if flag & EFD_NONBLOCK != 0 {
++        let nonblock = flag & EFD_NONBLOCK != 0;
++        let semaphore = flag & EFD_SEMAPHORE != 0;
++        if nonblock {
+             set_nonblock(&read_fd)?;
+             set_nonblock(&write_fd)?;
+         }
+ 
+-        Ok(EventFd { read_fd, write_fd })
++        Ok(EventFd {
++            read_fd,
++            write_fd,
++            drain_all: nonblock && !semaphore,
++        })
+     }
+ 
+     pub fn write(&self, v: u64) -> result::Result<(), io::Error> {
+@@ -56,15 +63,37 @@ impl EventFd {
+     }
+ 
+     pub fn read(&self) -> result::Result<u64, io::Error> {
+-        let mut buf: [u8; 8] = [0; 8];
+-        read(&self.read_fd, &mut buf)?;
+-        Ok(u64::from_le_bytes(buf))
++        if !self.drain_all {
++            let mut buf: [u8; 8] = [0; 8];
++            read(&self.read_fd, &mut buf)?;
++            return Ok(u64::from_le_bytes(buf));
++        }
++
++        let mut buf: [u8; 512] = [0; 512];
++        let n = read(&self.read_fd, &mut buf)?;
++        let first = if n >= 8 {
++            u64::from_le_bytes(buf[..8].try_into().unwrap())
++        } else {
++            0
++        };
++        if n == buf.len() {
++            while let Ok(m) = read(&self.read_fd, &mut buf) {
++                if m < buf.len() {
++                    break;
++                }
++            }
++        }
++        Ok(first)
+     }
+ 
+     pub fn try_clone(&self) -> result::Result<EventFd, io::Error> {
+         let read_fd = dup(&self.read_fd)?;
+         let write_fd = dup(&self.write_fd)?;
+-        Ok(EventFd { read_fd, write_fd })
++        Ok(EventFd {
++            read_fd,
++            write_fd,
++            drain_all: self.drain_all,
++        })
+     }
+ 
+     pub fn get_write_fd(&self) -> RawFd {
+-- 
+2.54.0 (Apple Git-157)
+

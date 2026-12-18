@@ -251,6 +251,45 @@ int main() {
     at("/private", jb1); rmdir(jb1);
   }
 
+  // When <root>/../.ikernel-fsgen cannot be opened/mapped (e.g. symlink), mutable path
+  // caching must stay disabled rather than falling back to process-private counters.
+  {
+    const char* tmp = getenv("TMPDIR");
+    if (!tmp || !*tmp) tmp = "/tmp";
+    char parent[256];
+    snprintf(parent, sizeof parent, "%s/pathtest-rootcache.XXXXXX", tmp);
+    if (mkdtemp(parent)) {
+      char rdir[300], fsgen[300], sub[320], real_a[340], real_b[340], lnk[340], out1[path::kMax];
+      snprintf(rdir, sizeof rdir, "%s/root", parent);
+      snprintf(fsgen, sizeof fsgen, "%s/.ikernel-fsgen", parent);
+      mkdir(rdir, 0700);
+      (void)symlink("/nonexistent-fsgen", fsgen);
+      path::set_root(rdir);
+      path::init_cache();
+      snprintf(sub, sizeof sub, "%s/d", rdir);
+      mkdir(sub, 0700);
+      snprintf(real_a, sizeof real_a, "%s/a", sub);
+      snprintf(real_b, sizeof real_b, "%s/b", sub);
+      snprintf(lnk, sizeof lnk, "%s/link", sub);
+      int fa = open(real_a, O_CREAT | O_RDWR, 0600); if (fa >= 0) close(fa);
+      int fb = open(real_b, O_CREAT | O_RDWR, 0600); if (fb >= 0) close(fb);
+      (void)symlink("a", lnk);
+      bool ok = path::resolve("/d/link", true, out1) == 0 && strcmp(out1, real_a) == 0;
+      unlink(lnk);
+      (void)symlink("b", lnk);
+      ok = ok && path::resolve("/d/link", true, out1) == 0 && strcmp(out1, real_b) == 0;
+      if (!ok) {
+        fprintf(stderr, "FAIL unmapped .ikernel-fsgen disables mutable path cache\n");
+        ++failures;
+      } else {
+        printf("ok unmapped .ikernel-fsgen disables mutable path cache\n");
+      }
+      unlink(lnk); unlink(real_a); unlink(real_b); rmdir(sub); rmdir(rdir);
+      unlink(fsgen); rmdir(parent);
+      path::set_root(root);
+    }
+  }
+
   // Clean up.
   at("/dir/file", p); unlink(p);
   at("/dir/sub", p); rmdir(p);
