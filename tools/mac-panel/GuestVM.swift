@@ -157,6 +157,10 @@ func connectUnix(_ path: String) -> Int32? {
     guard fd >= 0 else { return nil }
     var one: Int32 = 1
     _ = setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+    // macOS lets a Unix socket's writer only 8 KiB ahead of its reader: a camera frame (1.4 MB)
+    // into the VM took some 170 wakeups of libkrun's reader (spikes/mac-gpu/unix-sndbuf.c).
+    var sendBuffer: Int32 = 256 << 10
+    _ = setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &sendBuffer, socklen_t(MemoryLayout<Int32>.size))
     let connected = withUnsafePointer(to: &address) {
         $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
             connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) == 0
