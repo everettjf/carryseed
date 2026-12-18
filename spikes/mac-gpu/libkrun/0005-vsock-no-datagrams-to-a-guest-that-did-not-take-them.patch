@@ -1,0 +1,275 @@
+From f038d426c5727c5b08428a34f30cbb093df4f921 Mon Sep 17 00:00:00 2001
+From: Ryan Nair <ryan@swiftbyte.app>
+Date: Fri, 18 Dec 2026 13:37:38 -0500
+Subject: [PATCH 5/7] vsock: no datagrams to a guest that did not take them
+
+A guest stream connect to a port of the Unix socket map was answered with
+a TSI datagram (ConnResponse to the guest's port) besides the stream's own
+OP_RESPONSE. Linux's virtio-vsock does not take VIRTIO_VSOCK_F_DGRAM and
+answers each such packet with a reset, which the muxer logs as "unexpected
+dgram pkt: 3": an RX buffer, an interrupt and a TX packet wasted on every
+connection. UnixProxy only serves that map (TSI uses TsiStreamProxy), so it
+answers on the stream alone now:
+
+- connected or connecting: the muxer's OP_RESPONSE, as before;
+- refused (the host socket is missing or not listening): a reset to the
+  guest's port, no OP_RESPONSE, and the proxy is not kept. The guest's
+  connect() used to succeed on a proxy that was not connected;
+- hung up while connecting: a reset, which ends the guest's stream.
+
+The proxy took the guest's port only in confirm_connect(), so a reset sent
+from connect() went to port 0; UnixProxy::new now takes the peer port (its
+caller already passed it, as the unused control port).
+
+TimesyncThread wakes every 2 s and sends a datagram a minute: it starts only
+when the guest acked VIRTIO_VSOCK_F_DGRAM.
+
+Signed-off-by: Ryan Nair <ryan@swiftbyte.app>
+---
+ src/devices/src/virtio/vsock/device.rs |   1 +
+ src/devices/src/virtio/vsock/muxer.rs  |  12 ++-
+ src/devices/src/virtio/vsock/unix.rs   | 100 ++++++++++++++-----------
+ 3 files changed, 65 insertions(+), 48 deletions(-)
+
+diff --git a/src/devices/src/virtio/vsock/device.rs b/src/devices/src/virtio/vsock/device.rs
+index a61043b4..cbbe84a8 100644
+--- a/src/devices/src/virtio/vsock/device.rs
++++ b/src/devices/src/virtio/vsock/device.rs
+@@ -266,6 +266,7 @@ impl VirtioDevice for Vsock {
+             mem.clone(),
+             self.queue_rx.clone().unwrap(),
+             interrupt.clone(),
++            self.acked_features & (1 << uapi::VIRTIO_VSOCK_F_DGRAM) != 0,
+         );
+ 
+         self.device_state = DeviceState::Activated(mem, interrupt);
+diff --git a/src/devices/src/virtio/vsock/muxer.rs b/src/devices/src/virtio/vsock/muxer.rs
+index 0f5926e1..83bb2cbe 100644
+--- a/src/devices/src/virtio/vsock/muxer.rs
++++ b/src/devices/src/virtio/vsock/muxer.rs
+@@ -9,7 +9,7 @@ use super::defs::uapi;
+ use super::muxer_rxq::{rx_to_pkt, MuxerRxQ};
+ use super::muxer_thread::MuxerThread;
+ use super::packet::{TsiConnectReq, TsiGetnameRsp, VsockPacket};
+-use super::proxy::{Proxy, ProxyRemoval, ProxyUpdate};
++use super::proxy::{Proxy, ProxyRemoval, ProxyStatus, ProxyUpdate};
+ use super::reaper::ReaperThread;
+ #[cfg(target_os = "macos")]
+ use super::timesync::TimesyncThread;
+@@ -155,13 +155,16 @@ impl VsockMuxer {
+         mem: GuestMemoryMmap,
+         queue: Arc<Mutex<VirtQueue>>,
+         interrupt: InterruptTransport,
++        #[cfg_attr(not(target_os = "macos"), allow(unused_variables))] dgram: bool,
+     ) {
+         self.queue = Some(queue.clone());
+         self.mem = Some(mem.clone());
+         self.interrupt = Some(interrupt.clone());
+ 
++        // Time sync packets are datagrams: a guest that did not take VIRTIO_VSOCK_F_DGRAM
++        // (Linux's own virtio-vsock does not) only answers each with a reset.
+         #[cfg(target_os = "macos")]
+-        {
++        if dgram {
+             let timesync =
+                 TimesyncThread::new(self.cid, mem.clone(), queue.clone(), interrupt.clone());
+             timesync.run();
+@@ -601,7 +604,10 @@ impl VsockMuxer {
+                 };
+                 let update = unix.connect(pkt, tsi);
+                 unix.confirm_connect(pkt);
+-                proxy_map.insert(id, Mutex::new(Box::new(unix)));
++                // A refused connect has been answered with a reset: nothing is left to keep.
++                if unix.status() != ProxyStatus::Closed {
++                    proxy_map.insert(id, Mutex::new(Box::new(unix)));
++                }
+                 self.process_proxy_update(id, update);
+             }
+         }
+diff --git a/src/devices/src/virtio/vsock/unix.rs b/src/devices/src/virtio/vsock/unix.rs
+index 94ac2647..d5690a3c 100644
+--- a/src/devices/src/virtio/vsock/unix.rs
++++ b/src/devices/src/virtio/vsock/unix.rs
+@@ -40,7 +40,6 @@ pub struct UnixProxy {
+     path: PathBuf,
+     peer_port: u32,
+     local_port: u32,
+-    control_port: u32,
+     peer_shutdown: u32,
+     released: bool,
+     pending: VecDeque<u8>,
+@@ -96,7 +95,7 @@ impl UnixProxy {
+         id: u64,
+         cid: u64,
+         local_port: u32,
+-        control_port: u32,
++        peer_port: u32,
+         mem: GuestMemoryMmap,
+         queue: Arc<Mutex<VirtQueue>>,
+         rxq: Arc<Mutex<MuxerRxQ>>,
+@@ -115,8 +114,7 @@ impl UnixProxy {
+             id,
+             cid,
+             local_port,
+-            peer_port: 0,
+-            control_port,
++            peer_port,
+             peer_shutdown: 0,
+             released: false,
+             pending: VecDeque::new(),
+@@ -153,7 +151,6 @@ impl UnixProxy {
+             cid,
+             local_port,
+             peer_port,
+-            control_port: 0,
+             peer_shutdown: 0,
+             released: false,
+             pending: VecDeque::new(),
+@@ -217,21 +214,6 @@ impl UnixProxy {
+         }
+     }
+ 
+-    fn push_connect_rsp(&self, result: i32) {
+-        debug!(
+-            "push_connect_rsp: id: {}, control_port: {}, result: {}",
+-            self.id, self.control_port, result
+-        );
+-
+-        // This response goes to the control port (DGRAM).
+-        let rx = MuxerRx::ConnResponse {
+-            local_port: 1025,
+-            peer_port: self.control_port,
+-            result,
+-        };
+-        push_packet(self.cid, rx, &self.rxq, &self.queue, &self.mem);
+-    }
+-
+     fn push_reset(&self) {
+         debug!(
+             "push_reset: id: {}, peer_port: {}, local_port: {}",
+@@ -410,40 +392,34 @@ impl Proxy for UnixProxy {
+ 
+         let addr = UnixAddr::new(&self.path).unwrap();
+ 
+-        let result = match connect(self.fd.as_raw_fd(), &addr) {
++        // A guest's stream connect to a mapped port is answered on the stream itself: the
++        // muxer confirms it, or, when the host socket refuses, a reset ends it. (Datagram
++        // connect replies belong to TSI's control port; this proxy is not a TSI one.)
++        match connect(self.fd.as_raw_fd(), &addr) {
+             Ok(()) => {
+                 debug!("connect: Connected");
+                 self.status = ProxyStatus::Connected;
+-                0
++                update.polling = Some((self.id, self.fd.as_raw_fd(), EventSet::IN));
+             }
+             Err(nix::errno::Errno::EINPROGRESS) => {
+                 debug!("connect: Connecting");
+                 self.status = ProxyStatus::Connecting;
+-                0
++                update.polling = Some((self.id, self.fd.as_raw_fd(), EventSet::IN | EventSet::OUT));
+             }
+             Err(e) => {
+                 debug!("Error connecting: {e}");
+-                #[cfg(target_os = "macos")]
+-                let errno = -linux_errno_raw(Errno::last_raw());
+-                #[cfg(target_os = "linux")]
+-                let errno = -Errno::last_raw();
+-                errno
+-            }
+-        };
+-
+-        if self.status == ProxyStatus::Connecting {
+-            update.polling = Some((self.id, self.fd.as_raw_fd(), EventSet::IN | EventSet::OUT));
+-        } else {
+-            if self.status == ProxyStatus::Connected {
+-                update.polling = Some((self.id, self.fd.as_raw_fd(), EventSet::IN));
++                self.status = ProxyStatus::Closed;
++                self.push_reset();
+             }
+-            self.push_connect_rsp(result);
+         }
+ 
+         update
+     }
+ 
+     fn confirm_connect(&mut self, pkt: &VsockPacket) -> Option<ProxyUpdate> {
++        if self.status == ProxyStatus::Closed {
++            return None;
++        }
+         debug!(
+             "confirm_connect: local_port={} peer_port={}, src_port={}, dst_port={}",
+             pkt.dst_port(),
+@@ -665,12 +641,7 @@ impl Proxy for UnixProxy {
+         {
+             debug!("process_event: HANG_UP");
+ 
+-            if self.status == ProxyStatus::Connecting {
+-                self.push_connect_rsp(-libc::ECONNREFUSED);
+-            } else {
+-                self.push_reset();
+-            }
+-
++            self.push_reset();
+             self.status = ProxyStatus::Closed;
+             update.polling = Some((self.id, self.fd.as_raw_fd(), EventSet::empty()));
+             update.signal_queue = true;
+@@ -681,8 +652,6 @@ impl Proxy for UnixProxy {
+ 
+         if self.status == ProxyStatus::Connecting && evset.contains(EventSet::OUT) {
+             self.status = ProxyStatus::Connected;
+-            self.push_connect_rsp(0);
+-            update.signal_queue = true;
+             update.polling = Some((self.id, self.as_raw_fd(), self.interests()));
+             return update;
+         }
+@@ -895,6 +864,47 @@ mod tests {
+         (proxy, reader, pkt)
+     }
+ 
++    #[test]
++    fn refused_connect_resets_the_guest_stream() {
++        let mem = GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 0x20000)]).unwrap();
++        // No RX buffers: what the proxy answers waits in rxq, where the test can read it.
++        let queue = TestQueue::new(GuestAddress(0), &mem, 8).create_queue();
++        let packets = TestQueue::new(GuestAddress(0x1000), &mem, 8);
++        packets.dtable[0].set(0x2000, 0x1000, VIRTQ_DESC_F_WRITE, 0);
++        let head = DescriptorChain::checked_new(&mem, GuestAddress(0x1000), 8, 0).unwrap();
++        let mut pkt = VsockPacket::from_rx_virtq_head(&head).unwrap();
++        pkt.set_src_port(1234).set_dst_port(5555);
++        let rxq = Arc::new(Mutex::new(MuxerRxQ::new()));
++        let mut proxy = UnixProxy::new(
++            1,
++            3,
++            5555,
++            1234,
++            mem,
++            Arc::new(Mutex::new(queue)),
++            rxq.clone(),
++            PathBuf::from("/nonexistent/krun-vsock-test.sock"),
++        )
++        .unwrap();
++        let req = TsiConnectReq {
++            peer_port: 0,
++            addr: std::net::SocketAddrV4::new(std::net::Ipv4Addr::UNSPECIFIED, 0).into(),
++        };
++        let update = proxy.connect(&pkt, req);
++        assert!(update.polling.is_none());
++        assert_eq!(proxy.status, ProxyStatus::Closed);
++        assert!(proxy.confirm_connect(&pkt).is_none());
++        let mut rxq = rxq.lock().unwrap();
++        assert!(matches!(
++            rxq.pop(),
++            Some(MuxerRx::Reset {
++                local_port: 5555,
++                peer_port: 1234
++            })
++        ));
++        assert!(rxq.pop().is_none());
++    }
++
+     #[test]
+     fn backpressure_preserves_order_and_credit() {
+         let (mut proxy, mut reader, mut pkt) = socket_pair();
+-- 
+2.54.0 (Apple Git-157)
+
