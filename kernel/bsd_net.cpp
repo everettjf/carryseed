@@ -105,6 +105,7 @@ struct CtlSocket {
 
 std::mutex g_ctl_lock;
 std::vector<CtlSocket> g_ctl_sockets;
+std::atomic<size_t> g_ctl_count{0};
 std::atomic<bool> g_has_nstat{false};
 
 void set_inert_ctl(int fd, bool v) {
@@ -129,6 +130,7 @@ void ctl_register(int fd, int peer) {
     }
   }
   g_ctl_sockets.push_back(CtlSocket{fd, peer, 0, {}, {}, {}});
+  g_ctl_count.store(g_ctl_sockets.size(), std::memory_order_release);
 }
 
 void ctl_connect(int fd, uint32_t ctl_id) {
@@ -148,6 +150,7 @@ void ctl_connect(int fd, uint32_t ctl_id) {
 }
 
 void ctl_close(int fd) {
+  if (g_ctl_count.load(std::memory_order_acquire) == 0) return;
   std::lock_guard<std::mutex> lock(g_ctl_lock);
   for (size_t i = 0; i < g_ctl_sockets.size(); ++i) {
     if (g_ctl_sockets[i].fd == fd) {
@@ -156,6 +159,7 @@ void ctl_close(int fd) {
       break;
     }
   }
+  g_ctl_count.store(g_ctl_sockets.size(), std::memory_order_release);
   bool any = false;
   for (const auto& s : g_ctl_sockets)
     if (s.ctl_id == kNstatCtlId) { any = true; break; }
@@ -2125,6 +2129,7 @@ void necp_reset(NecpReset how) {
       for (const auto& s : g_ctl_sockets)
         if (s.peer >= 0) close(s.peer);
       g_ctl_sockets.clear();
+      g_ctl_count.store(0, std::memory_order_release);
       g_has_nstat.store(false, std::memory_order_release);
     }
   }

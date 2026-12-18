@@ -47,6 +47,9 @@ extern char g_exe_path[1024];
 }
 
 extern "C" __attribute__((visibility("hidden"))) int32_t g_fast_self_pid = 0;
+extern "C" __attribute__((visibility("hidden"))) const int32_t* g_fast_ppid_ptr = nullptr;
+extern "C" __attribute__((visibility("hidden"))) const void* g_fast_cred_ptr = nullptr;
+extern "C" __attribute__((visibility("hidden"))) uint8_t g_fast_cred_assumed = 0;
 
 namespace idroid::proc {
 const char* g_guest_env[16];
@@ -339,8 +342,15 @@ void init_first(int32_t pid) {
   p.persona = kNoPersona;
   p.asid = 100000;
   p.start_abstime = commpage::absolute_time();
+  static_assert(offsetof(Cred, ruid) == 0);
+  static_assert(offsetof(Cred, euid) == 4);
+  static_assert(offsetof(Cred, rgid) == 12);
+  static_assert(offsetof(Cred, egid) == 16);
   g_self = 0;
   g_fast_self_pid = pid;
+  g_fast_ppid_ptr = &p.ppid;
+  g_fast_cred_ptr = &p.cred;
+  g_fast_cred_assumed = 0;
 }
 
 int32_t self_pid() { return self().pid; }
@@ -379,6 +389,7 @@ int task_of_pid(int32_t pid) {
 }
 
 void exec_image(const char* path_in, const char* const* argv_in, const char* const* envp_in) {
+  g_fast_cred_assumed = 0;
   // Copy everything that may live in the old image first.
   char path_buf[1024];
   snprintf(path_buf, sizeof path_buf, "%s", path_in);
@@ -1232,6 +1243,9 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
   if (!setexec) {
     g_self = pslot;
     g_fast_self_pid = pid;
+    g_fast_ppid_ptr = &g->procs[pslot].ppid;
+    g_fast_cred_ptr = &g->procs[pslot].cred;
+    g_fast_cred_assumed = 0;
     {
       shm::Hold h(g->lock);
       g->procs[pslot].host_pid = getpid();
@@ -1386,6 +1400,9 @@ trap::Sys fork() {
   }
   g_self = pslot;
   g_fast_self_pid = pid;
+  g_fast_ppid_ptr = &g->procs[pslot].ppid;
+  g_fast_cred_ptr = &g->procs[pslot].cred;
+  g_fast_cred_assumed = 0;
   {
     shm::Hold h(g->lock);
     g->procs[pslot].host_pid = getpid();
@@ -1456,6 +1473,7 @@ int assume_identity(uint32_t uid, uint32_t gid) {
   if (assumed()) return d::EPERM_;
   t_cred = {uid, uid, uid, gid, gid, gid};
   t_assumed_by = self().pid;
+  g_fast_cred_assumed = 1;
   return 0;
 }
 
