@@ -622,6 +622,9 @@ void* timer_main(void*) {
         int i = g_timer_knotes[t];
         Knote& k = g_knotes[i];
         if (!k.used || k.kev.filter != EVFILT_TIMER || !k.deadline) continue;
+        // XNU sets a periodic timer's next period as its fire is delivered: one disabled stops at
+        // its first fire, which waits for the change that enables it (apply sets it anew).
+        if (!k.enabled && k.fired) continue;
         if (k.deadline <= now) {
           if (k.interval) {
             uint64_t missed = (now - k.deadline) / k.interval + 1;
@@ -632,6 +635,7 @@ void* timer_main(void*) {
             k.deadline = 0;
           }
           activate(i);
+          if (!k.enabled) continue;
         }
         if (k.deadline && k.deadline < next) next = k.deadline;
       }
@@ -1106,11 +1110,14 @@ int apply(int kq, const Kev& c) {
       k.kev.ext[0] = c.ext[0];
       k.kev.ext[1] = c.ext[1];
     }
-    if (c.filter == EVFILT_TIMER) {
-      k.kev.fflags = c.fflags;
-      k.kev.data = c.data;
-      timer_set(k);
-    }
+  }
+  // XNU (filt_timertouch): any change of a timer knote, EV_ENABLE and EV_DISABLE among them, sets
+  // the timer anew from the change's data and fflags and drops a fire not delivered yet.
+  if (c.filter == EVFILT_TIMER) {
+    k.kev.fflags = c.fflags;
+    k.kev.data = c.data;
+    k.active = false;
+    timer_set(k);
   }
   if (c.filter == EVFILT_USER) {
     uint32_t ctrl = c.fflags & 0xc0000000u, ff = c.fflags & 0x00ffffffu;
