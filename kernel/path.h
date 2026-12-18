@@ -92,10 +92,9 @@ inline bool has_nofollow_prefix(const char* guest) {
 }
 
 void set_root(const char* host_root);
-// Initializes the root-scoped shared path/xattr cache generation counters (<root>/../.ikernel-fsgen),
-// falling back to fallback_fs / fallback_xattr when the parent directory is unavailable.
-void init_cache(std::atomic<uint64_t>* fallback_fs = nullptr,
-                std::atomic<uint64_t>* fallback_xattr = nullptr);
+// Initializes the root-scoped shared path/xattr cache generation counters (<root>/../.ikernel-fsgen).
+// Disables mutable path/xattr caching if the shared generation file cannot be opened or mapped.
+void init_cache();
 // Invalidates all cached parent-directory resolutions across every guest process.
 void invalidate_cache();
 // roothide (--roothide): its jbroot as iOS sees it. A directory in it, or in its second

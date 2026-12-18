@@ -154,7 +154,7 @@ void set_root(const char* r_in) {
   if (!g_shm[0]) snprintf(g_shm, sizeof g_shm, "%s/../.ikernel-shm", g_root);
 }
 
-void init_cache(std::atomic<uint64_t>* fallback_fs, std::atomic<uint64_t>* fallback_xattr) {
+void init_cache() {
   SharedFsGens* mapped = nullptr;
   if (g_root_len > 1) {
     char p[kMax + 32];
@@ -185,10 +185,12 @@ void init_cache(std::atomic<uint64_t>* fallback_fs, std::atomic<uint64_t>* fallb
     darwin::init_xattr_cache(&mapped->xattr_gen);
     return;
   }
-  g_fs_gen = fallback_fs;
-  if (g_fs_gen) bump_nonzero(*g_fs_gen);
-  if (fallback_xattr) bump_nonzero(*fallback_xattr);
-  darwin::init_xattr_cache(fallback_xattr);
+  if (g_root_gens) {
+    munmap(g_root_gens, 4096);
+    g_root_gens = nullptr;
+  }
+  g_fs_gen = nullptr;
+  darwin::init_xattr_cache(nullptr);
 }
 
 void invalidate_cache() {

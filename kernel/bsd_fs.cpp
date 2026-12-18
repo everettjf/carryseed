@@ -1080,7 +1080,7 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       ILOG(kLoad, "rmdir %s by pid %d", hp, proc::self_pid());
       {
         int r = rmdir(hp);
-        if (r == 0) path::invalidate_cache();
+        if (r == 0) { path::invalidate_cache(); d::invalidate_xattr_cache(); }
         *out = host(r);
       }
       return true;
@@ -1092,7 +1092,7 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       if (rmd) ILOG(kLoad, "rmdir %s by pid %d", hp, proc::self_pid());
       {
         int r = rmd ? rmdir(hp) : path::unlink_file(hp);
-        if (r == 0) path::invalidate_cache();
+        if (r == 0) { path::invalidate_cache(); d::invalidate_xattr_cache(); }
         *out = host(r);
       }
       return true;
@@ -1108,7 +1108,7 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       if (fl & ~0x6u) ILOG(kMissing, "renameatx_np flags %#x", fl);
       {
         long r = lf ? syscall(SYS_renameat2, AT_FDCWD, hp, AT_FDCWD, hp2, lf) : rename(hp, hp2);
-        if (r == 0) path::invalidate_cache();
+        if (r == 0) { path::invalidate_cache(); d::invalidate_xattr_cache(); }
         *out = host(r);
       }
       return true;

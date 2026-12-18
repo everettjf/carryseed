@@ -407,6 +407,7 @@ Sys do_mmap(const uint64_t* a) {
   int64_t off = static_cast<int64_t>(a[5]);
   if (len == 0) return Sys::fail(d::EINVAL_);
   bool anon = flags & d::MAP_ANON_;
+  if (!anon && memobj::is_internal_fd(fd)) return Sys::fail(d::EBADF_);
   bool allocated = false;
   if (flags & d::MAP_FIXED_) {
     if ((addr & (vm::kPage - 1)) || !vm::range_in_guest(addr, len)) return Sys::fail(d::EINVAL_);
@@ -1314,7 +1315,46 @@ Sys positioned_io(int fd, bool writing, uint64_t buf, size_t len, int64_t offset
   return transfer(fd, writing, host(r));
 }
 
+bool takes_internal_fd(int n, const uint64_t* a) {
+  auto is_int = [](uint64_t v) { return memobj::is_internal_fd(static_cast<int>(v)); };
+  switch (n) {
+    case B_read: case B_read_nocancel: case B_write: case B_write_nocancel:
+    case B_pread: case B_pread_nocancel: case B_pwrite: case B_pwrite_nocancel:
+    case B_preadv: case B_preadv_nocancel: case B_pwritev: case B_pwritev_nocancel:
+    case B_readv: case B_readv_nocancel: case B_writev: case B_writev_nocancel:
+    case B_guarded_write_np: case B_guarded_pwrite_np: case B_guarded_writev_np:
+    case B_guarded_close_np: case B_close: case B_close_nocancel:
+    case B_change_fdguard_np: case B_lseek: case B_ftruncate:
+    case B_fsync: case B_fsync_nocancel: case B_fchmod: case B_fchmod_extended:
+    case B_fchown: case B_fchflags: case B_ffsctl: case B_futimes: case B_fchdir:
+    case B_fcntl: case B_fcntl_nocancel: case B_ioctl: case B_flock:
+    case B_fstat64: case B_fstatfs64: case B_getdirentries64:
+    case B_fgetattrlist: case B_fsetattrlist:
+    case B_fgetxattr: case B_fsetxattr: case B_fremovexattr: case B_flistxattr:
+    case B_dup: case B_sem_close:
+    case B_openat: case B_openat_nocancel: case B_openat_dprotected_np:
+    case B_faccessat: case B_fchmodat: case B_fchownat: case B_fstatat:
+    case B_fstatat64: case B_unlinkat: case B_readlinkat: case B_mkdirat:
+    case B_recvfrom: case B_recvfrom_nocancel: case B_sendto: case B_sendto_nocancel:
+    case B_recvmsg: case B_recvmsg_nocancel: case B_sendmsg: case B_sendmsg_nocancel:
+    case B_bind: case B_connect: case B_connect_nocancel: case B_listen:
+    case B_accept: case B_accept_nocancel: case B_shutdown:
+    case B_getsockopt: case B_setsockopt: case B_getsockname: case B_getpeername:
+    case B_kevent: case B_kevent64: case B_kevent_qos:
+      return is_int(a[0]);
+    case B_dup2: case B_dup3:
+      return is_int(a[0]) || is_int(a[1]);
+    case B_symlinkat:
+      return is_int(a[1]);
+    case B_linkat: case B_renameat: case B_renameatx_np:
+      return is_int(a[0]) || is_int(a[2]);
+    default:
+      return false;
+  }
+}
+
 Sys bsd(Ctx& c, int n, const uint64_t* a) {
+  if (takes_internal_fd(n, a)) return Sys::fail(d::EBADF_);
   switch (n) {
     case B_exit: do_exit(static_cast<int>(a[0]));
     case B_read: case B_read_nocancel: {

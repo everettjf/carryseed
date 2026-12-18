@@ -144,11 +144,10 @@ struct XattrMetaEntry {
 };
 constexpr size_t kXattrCacheSize = 128;
 thread_local XattrMetaEntry t_xattr_cache[kXattrCacheSize]{};
-std::atomic<uint64_t> g_local_xattr_gen{1};
-std::atomic<uint64_t>* g_xattr_gen = &g_local_xattr_gen;
+std::atomic<uint64_t>* g_xattr_gen = nullptr;
 
 inline uint64_t xattr_gen_load() {
-  return g_xattr_gen->load(std::memory_order_acquire);
+  return g_xattr_gen ? g_xattr_gen->load(std::memory_order_acquire) : 0;
 }
 
 inline size_t xattr_slot(uint64_t dev, uint64_t ino) {
@@ -159,10 +158,11 @@ inline size_t xattr_slot(uint64_t dev, uint64_t ino) {
 }
 
 void init_xattr_cache(std::atomic<uint64_t>* shared_gen) {
-  g_xattr_gen = shared_gen ? shared_gen : &g_local_xattr_gen;
+  g_xattr_gen = shared_gen;
 }
 
 void invalidate_xattr_cache() {
+  if (!g_xattr_gen) return;
   uint64_t n = g_xattr_gen->fetch_add(1, std::memory_order_acq_rel) + 1;
   if (n == 0) g_xattr_gen->fetch_add(1, std::memory_order_acq_rel);
 }
@@ -355,8 +355,9 @@ void apply_guest_mode(struct ::stat& st, const char* host_path, int fd, bool fol
     return;
   }
   const uint8_t is_link = S_ISLNK(st.st_mode) ? 4u : 0u;
-  // Use the per-thread (dev, ino, ctime, shared_gen) cache for regular files/dirs/symlinks when not macOS sealed.
-  if (!g_macos_ssv || host_path != nullptr) {
+  // Use the per-thread (dev, ino, ctime, shared_gen) cache for regular files/dirs/symlinks when
+  // root-scoped cross-process invalidation is active and not macOS sealed.
+  if (g_xattr_gen && (!g_macos_ssv || host_path != nullptr)) {
     const uint64_t gen = xattr_gen_load();
     XattrMetaEntry& ent = t_xattr_cache[xattr_slot(st.st_dev, st.st_ino)];
     const bool hit = ent.valid && ent.gen == gen && ent.dev == st.st_dev && ent.ino == st.st_ino &&
@@ -371,10 +372,35 @@ void apply_guest_mode(struct ::stat& st, const char* host_path, int fd, bool fol
       cur.ctim_sec = st.st_ctim.tv_sec;
       cur.ctim_nsec = st.st_ctim.tv_nsec;
       cur.bitflags = is_link;
+      // On fd < 0 misses, pin the inode with O_PATH and verify (st_dev, st_ino, st_ctim)
+      // before probing xattrs via /proc/self/fd/<pin>, so a concurrent rename cannot cache
+      // another file's metadata under st's inode identity.
+      int pin = -1;
+      char pin_path[64];
+      const char* probe_path = host_path;
+      bool probe_follow = follow;
+      bool cacheable = (fd >= 0);
+      if (fd < 0 && host_path) {
+        pin = open(host_path, O_PATH | O_CLOEXEC | (follow ? 0 : O_NOFOLLOW));
+        if (pin >= 0) {
+          struct ::stat pst{};
+          if (fstat(pin, &pst) == 0 && pst.st_dev == st.st_dev && pst.st_ino == st.st_ino &&
+              pst.st_ctim.tv_sec == st.st_ctim.tv_sec &&
+              pst.st_ctim.tv_nsec == st.st_ctim.tv_nsec) {
+            snprintf(pin_path, sizeof pin_path, "/proc/self/fd/%d", pin);
+            probe_path = pin_path;
+            probe_follow = true;
+            cacheable = true;
+          } else {
+            close(pin);
+            pin = -1;
+          }
+        }
+      }
       char list_buf[256];
       const ssize_t ln = fd >= 0 ? flistxattr(fd, list_buf, sizeof list_buf)
-                                 : (follow ? listxattr(host_path, list_buf, sizeof list_buf)
-                                           : llistxattr(host_path, list_buf, sizeof list_buf));
+                                 : (probe_follow ? listxattr(probe_path, list_buf, sizeof list_buf)
+                                                 : llistxattr(probe_path, list_buf, sizeof list_buf));
       bool check_owner = false, check_mode = false, check_flags = false;
       if (ln > 0) {
         const char* p = list_buf;
@@ -392,8 +418,8 @@ void apply_guest_mode(struct ::stat& st, const char* host_path, int fd, bool fol
       if (check_owner) {
         uint32_t own[2];
         ssize_t on = fd >= 0 ? fgetxattr(fd, kOwnerAttr, own, 8)
-                             : (follow ? getxattr(host_path, kOwnerAttr, own, 8)
-                                       : lgetxattr(host_path, kOwnerAttr, own, 8));
+                             : (probe_follow ? getxattr(probe_path, kOwnerAttr, own, 8)
+                                             : lgetxattr(probe_path, kOwnerAttr, own, 8));
         if (on == 8) {
           cur.uid = own[0];
           cur.gid = own[1];
@@ -403,8 +429,8 @@ void apply_guest_mode(struct ::stat& st, const char* host_path, int fd, bool fol
       if (check_mode && !is_link) {
         uint16_t v;
         ssize_t mn = fd >= 0 ? fgetxattr(fd, kModeAttr, &v, 2)
-                             : (follow ? getxattr(host_path, kModeAttr, &v, 2)
-                                       : lgetxattr(host_path, kModeAttr, &v, 2));
+                             : (probe_follow ? getxattr(probe_path, kModeAttr, &v, 2)
+                                             : lgetxattr(probe_path, kModeAttr, &v, 2));
         if (mn == 2) {
           cur.mode = v;
           cur.bitflags |= 2u;
@@ -413,12 +439,13 @@ void apply_guest_mode(struct ::stat& st, const char* host_path, int fd, bool fol
       if (check_flags) {
         uint32_t fl = 0;
         ssize_t fn = fd >= 0 ? fgetxattr(fd, kFlagsAttr, &fl, 4)
-                             : (follow ? getxattr(host_path, kFlagsAttr, &fl, 4)
-                                       : lgetxattr(host_path, kFlagsAttr, &fl, 4));
+                             : (probe_follow ? getxattr(probe_path, kFlagsAttr, &fl, 4)
+                                             : lgetxattr(probe_path, kFlagsAttr, &fl, 4));
         if (fn == 4) cur.flags = fl;
       }
-      // Only commit to cache if no concurrent metadata write happened during probing.
-      if (xattr_gen_load() == gen) {
+      if (pin >= 0) close(pin);
+      // Only commit to cache if the inode stayed pinned and no concurrent write invalidated gen.
+      if (cacheable && xattr_gen_load() == gen) {
         cur.valid = 1;
         cur.gen = gen;
         ent = cur;

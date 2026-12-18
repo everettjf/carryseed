@@ -13,6 +13,7 @@
 #include <sys/xattr.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <cerrno>
 #include <cstdarg>
 #include <cstdio>
@@ -149,6 +150,45 @@ int main() {
   check(darwin::set_owner(missing, -1, 0, 1, false) == darwin::ENOENT_, "set_owner ENOENT on missing path");
   check(darwin::set_owner(nullptr, 9999, 0, 1) == darwin::EBADF_, "set_owner EBADF on bad fd");
   check(darwin::set_guest_flags(missing, -1, 0x20, false) == darwin::ENOENT_, "set_guest_flags ENOENT on missing path");
+
+  // Directory swap between stat() and apply_guest_mode(): O_PATH pinning + (dev, ino, ctim)
+  // revalidation must prevent caching file B's xattrs under file A's inode.
+  {
+    std::atomic<uint64_t> xgen{1};
+    darwin::init_xattr_cache(&xgen);
+    char dirA[256], dirB[256], dirT[256], fA[300], fB[300];
+    snprintf(dirA, sizeof dirA, "%s/swapA", dir);
+    snprintf(dirB, sizeof dirB, "%s/swapB", dir);
+    snprintf(dirT, sizeof dirT, "%s/swapT", dir);
+    mkdir(dirA, 0700);
+    mkdir(dirB, 0700);
+    snprintf(fA, sizeof fA, "%s/item", dirA);
+    snprintf(fB, sizeof fB, "%s/item", dirB);
+    int a = open(fA, O_CREAT | O_RDWR, 0600);
+    int b = open(fB, O_CREAT | O_RDWR, 0600);
+    if (a >= 0) close(a);
+    if (b >= 0) close(b);
+    darwin::set_owner(fA, -1, 101, 101);
+    darwin::set_owner(fB, -1, 202, 202);
+    struct stat stA{};
+    check(stat(fA, &stA) == 0, "dir-swap: stat fA");
+    check(rename(dirA, dirT) == 0 && rename(dirB, dirA) == 0 && rename(dirT, dirB) == 0,
+          "dir-swap: swap directories A and B");
+    // Pass stA (inode A) with path fA (now pointing at inode B).
+    struct stat poisoned = stA;
+    darwin::apply_guest_mode(poisoned, fA, -1);
+    // Now stat inode A at its new path fB: cache must NOT return B's uid 202.
+    struct stat stA2{};
+    check(stat(fB, &stA2) == 0, "dir-swap: stat original inode A at fB");
+    darwin::apply_guest_mode(stA2, fB, -1);
+    check(stA2.st_uid == 101 && stA2.st_gid == 101,
+          "concurrent dir swap does not poison original inode's xattr cache");
+    unlink(fA);
+    unlink(fB);
+    rmdir(dirA);
+    rmdir(dirB);
+    darwin::init_xattr_cache(nullptr);
+  }
 
   unlink(reg);
   unlink(sock);
