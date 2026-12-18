@@ -389,7 +389,7 @@ int task_of_pid(int32_t pid) {
 }
 
 void exec_image(const char* path_in, const char* const* argv_in, const char* const* envp_in) {
-  g_fast_cred_assumed = 0;
+  g_fast_cred_assumed = assumed_identity() ? 1 : 0;
   // Copy everything that may live in the old image first.
   char path_buf[1024];
   snprintf(path_buf, sizeof path_buf, "%s", path_in);

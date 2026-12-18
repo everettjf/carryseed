@@ -8,6 +8,9 @@
 #include <unistd.h>
 
 #include "darwin.h"
+#include "fileport.h"
+#include "log.h"
+#include "memobj.h"
 #include "proc.h"
 #include "shm.h"
 #include "torch.h"
@@ -141,6 +144,9 @@ Sys submit(Ctx& c, int call, uint64_t addr, int sync, uint64_t generation, bool*
   if (op != kRead && op != kWrite && op != kNop) return Sys::fail(d::EINVAL_);
   if (!valid(cb.event)) return Sys::fail(d::EINVAL_);
   if (op != kNop) {
+    if (cb.fd < 0 || cb.fd == kLogFd || fileport::is_endpoint(cb.fd) || proc::is_image_fd(cb.fd) ||
+        memobj::is_internal_fd(cb.fd))
+      return Sys::fail(d::EBADF_);
     int flags = fcntl(cb.fd, F_GETFL);
     if (flags < 0 || (flags & O_ACCMODE) == (op == kRead ? O_WRONLY : O_RDONLY))
       return Sys::fail(d::EBADF_);
@@ -229,7 +235,10 @@ Sys aio_call(Ctx& c, int n, const uint64_t* a) {
       return suspend(a[0], static_cast<int>(a[1]), a[2]);
     case B_aio_cancel: {
       int fd = static_cast<int>(a[0]);
-      if (fd != kCancelAll && fcntl(fd, F_GETFD) < 0) return Sys::fail(d::EBADF_);
+      if (fd != kCancelAll &&
+          (fd < 0 || fd == kLogFd || fileport::is_endpoint(fd) || proc::is_image_fd(fd) ||
+           memobj::is_internal_fd(fd) || fcntl(fd, F_GETFD) < 0))
+        return Sys::fail(d::EBADF_);
       return Sys::ok(kAllDone);
     }
     case B_lio_listio:

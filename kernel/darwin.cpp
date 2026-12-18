@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "darwin.h"
+#include "private_fd.h"
 
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -372,16 +373,35 @@ void apply_guest_mode(struct ::stat& st, const char* host_path, int fd, bool fol
       cur.ctim_sec = st.st_ctim.tv_sec;
       cur.ctim_nsec = st.st_ctim.tv_nsec;
       cur.bitflags = is_link;
-      // On fd < 0 misses, pin the inode with O_PATH and verify (st_dev, st_ino, st_ctim)
-      // before probing xattrs via /proc/self/fd/<pin>, so a concurrent rename cannot cache
-      // another file's metadata under st's inode identity.
+      // Pin the inode via a private high descriptor (>= fileport::kPrivate) and verify
+      // (st_dev, st_ino, st_ctim) against `st` so neither a concurrent rename nor a concurrent
+      // dup2 can cache another inode's xattrs under `st`, and temporary pins never collide with
+      // guest low descriptors.
       int pin = -1;
+      bool pin_sync = false;
       char pin_path[64];
       const char* probe_path = host_path;
+      int probe_fd = fd;
       bool probe_follow = follow;
-      bool cacheable = (fd >= 0);
-      if (fd < 0 && host_path) {
-        pin = open(host_path, O_PATH | O_CLOEXEC | (follow ? 0 : O_NOFOLLOW));
+      bool cacheable = false;
+      if (fd >= 0) {
+        pin = private_fd::acquire_dup(fd, &pin_sync);
+        if (pin >= 0) {
+          struct ::stat pst{};
+          if (fstat(pin, &pst) == 0 && pst.st_dev == st.st_dev && pst.st_ino == st.st_ino &&
+              pst.st_ctim.tv_sec == st.st_ctim.tv_sec &&
+              pst.st_ctim.tv_nsec == st.st_ctim.tv_nsec) {
+            probe_fd = pin;
+            cacheable = true;
+          } else {
+            private_fd::release(pin, pin_sync);
+            pin = -1;
+            pin_sync = false;
+          }
+        }
+      } else if (host_path) {
+        pin = private_fd::acquire_path(host_path, O_PATH | O_CLOEXEC | (follow ? 0 : O_NOFOLLOW),
+                                       &pin_sync);
         if (pin >= 0) {
           struct ::stat pst{};
           if (fstat(pin, &pst) == 0 && pst.st_dev == st.st_dev && pst.st_ino == st.st_ino &&
@@ -389,18 +409,20 @@ void apply_guest_mode(struct ::stat& st, const char* host_path, int fd, bool fol
               pst.st_ctim.tv_nsec == st.st_ctim.tv_nsec) {
             snprintf(pin_path, sizeof pin_path, "/proc/self/fd/%d", pin);
             probe_path = pin_path;
+            probe_fd = -1;
             probe_follow = true;
             cacheable = true;
           } else {
-            close(pin);
+            private_fd::release(pin, pin_sync);
             pin = -1;
+            pin_sync = false;
           }
         }
       }
       char list_buf[256];
-      const ssize_t ln = fd >= 0 ? flistxattr(fd, list_buf, sizeof list_buf)
-                                 : (probe_follow ? listxattr(probe_path, list_buf, sizeof list_buf)
-                                                 : llistxattr(probe_path, list_buf, sizeof list_buf));
+      const ssize_t ln = probe_fd >= 0 ? flistxattr(probe_fd, list_buf, sizeof list_buf)
+                                       : (probe_follow ? listxattr(probe_path, list_buf, sizeof list_buf)
+                                                       : llistxattr(probe_path, list_buf, sizeof list_buf));
       bool check_owner = false, check_mode = false, check_flags = false;
       if (ln > 0) {
         const char* p = list_buf;
@@ -417,9 +439,9 @@ void apply_guest_mode(struct ::stat& st, const char* host_path, int fd, bool fol
       }
       if (check_owner) {
         uint32_t own[2];
-        ssize_t on = fd >= 0 ? fgetxattr(fd, kOwnerAttr, own, 8)
-                             : (probe_follow ? getxattr(probe_path, kOwnerAttr, own, 8)
-                                             : lgetxattr(probe_path, kOwnerAttr, own, 8));
+        ssize_t on = probe_fd >= 0 ? fgetxattr(probe_fd, kOwnerAttr, own, 8)
+                                   : (probe_follow ? getxattr(probe_path, kOwnerAttr, own, 8)
+                                                   : lgetxattr(probe_path, kOwnerAttr, own, 8));
         if (on == 8) {
           cur.uid = own[0];
           cur.gid = own[1];
@@ -428,9 +450,9 @@ void apply_guest_mode(struct ::stat& st, const char* host_path, int fd, bool fol
       }
       if (check_mode && !is_link) {
         uint16_t v;
-        ssize_t mn = fd >= 0 ? fgetxattr(fd, kModeAttr, &v, 2)
-                             : (probe_follow ? getxattr(probe_path, kModeAttr, &v, 2)
-                                             : lgetxattr(probe_path, kModeAttr, &v, 2));
+        ssize_t mn = probe_fd >= 0 ? fgetxattr(probe_fd, kModeAttr, &v, 2)
+                                   : (probe_follow ? getxattr(probe_path, kModeAttr, &v, 2)
+                                                   : lgetxattr(probe_path, kModeAttr, &v, 2));
         if (mn == 2) {
           cur.mode = v;
           cur.bitflags |= 2u;
@@ -438,12 +460,12 @@ void apply_guest_mode(struct ::stat& st, const char* host_path, int fd, bool fol
       }
       if (check_flags) {
         uint32_t fl = 0;
-        ssize_t fn = fd >= 0 ? fgetxattr(fd, kFlagsAttr, &fl, 4)
-                             : (probe_follow ? getxattr(probe_path, kFlagsAttr, &fl, 4)
-                                             : lgetxattr(probe_path, kFlagsAttr, &fl, 4));
+        ssize_t fn = probe_fd >= 0 ? fgetxattr(probe_fd, kFlagsAttr, &fl, 4)
+                                   : (probe_follow ? getxattr(probe_path, kFlagsAttr, &fl, 4)
+                                                   : lgetxattr(probe_path, kFlagsAttr, &fl, 4));
         if (fn == 4) cur.flags = fl;
       }
-      if (pin >= 0) close(pin);
+      if (pin >= 0) private_fd::release(pin, pin_sync);
       // Only commit to cache if the inode stayed pinned and no concurrent write invalidated gen.
       if (cacheable && xattr_gen_load() == gen) {
         cur.valid = 1;
