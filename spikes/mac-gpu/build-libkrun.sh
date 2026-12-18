@@ -13,9 +13,13 @@ if [ ! -d "$src/.git" ]; then
     git clone -q https://github.com/containers/libkrun.git "$src"
 fi
 cd "$src"
-if ! git rev-parse -q --verify refs/heads/idroid >/dev/null; then
-    git checkout -q -b idroid "$base"
+# The branch idroid is $base with the patches. It is made again when they or $base change (a
+# copy made before this check has no record of them, and is made again once).
+want="$base $(cat "$here"/libkrun/*.patch | git hash-object --stdin)"
+if [ "$(git config idroid.patches || true)" != "$want" ]; then
+    git checkout -q -B idroid "$base"
     git am -q "$here"/libkrun/*.patch
+    git config idroid.patches "$want"
 fi
 git checkout -q idroid
 # The Makefile makes the Linux sysroot that the guest's init blob builds against; cargo is run
