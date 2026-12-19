@@ -84,6 +84,21 @@ build_bundle() {
     : > "$W/wire-version-$WIRE"
     codesign --force --sign - "$W"
     echo "built $W"
+    # visionOS's: the same objects retargeted with vtool to visionOS (like watchOS above, no xros
+    # SDK required; visionOS reflection and tile-dispatch SPIs live in gpu/patches/reims-vgpu).
+    local V=$GPU_OUT/bundle-vision/reims-graphics.bundle
+    rm -rf "$V"; mkdir -p "$V"
+    xcrun clang++ -arch arm64e -isysroot "$SDK" -miphoneos-version-min="$MIN" -fobjc-arc \
+        -Wl,-objc_stubs_small -bundle -undefined dynamic_lookup \
+        -framework Metal -framework Foundation -framework IOKit -framework IOSurface \
+        -F "$COMPAT" -framework IOGPU "$OBJ"/*.o -o "$V/reims-graphics.ios"
+    xcrun vtool -set-build-version visionos "${VISIONOS_MIN:-27.0}" "${VISIONOS_MIN:-27.0}" -replace \
+        -output "$V/reims-graphics" "$V/reims-graphics.ios"
+    rm "$V/reims-graphics.ios"
+    sed -e 's/MacOSX/XROS/' "$SRC/Info.plist" > "$V/Info.plist"
+    : > "$V/wire-version-$WIRE"
+    codesign --force --sign - "$V"
+    echo "built $V"
     # macOS's: reims-vgpu's own guest bundle build (arm64e + arm64 universal, Contents/MacOS layout).
     local M=$GPU_OUT/bundle-mac
     rm -rf "$M"; mkdir -p "$M"

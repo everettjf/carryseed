@@ -1,0 +1,63 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?=E9=BB=91=E6=9B=9C=E7=8C=AB?=
+ <onyxaxis@snesite.onmicrosoft.com>
+Date: Sat, 19 Dec 2026 16:49:17 +0800
+Subject: [PATCH] bundle: add visionOS tile-dispatch SPI no-ops on render
+ encoder
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+visionOS QuartzCore and CoreRE invoke three private tile-dispatch SPI
+selectors on MTLRenderCommandEncoder:
+- dispatchThreadsPerTile:inRegion:withRenderTargetArrayIndex:
+- dispatchThreadsPerTile:inRegion:withRenderTargetArrayIndex:withCondition:
+- dispatchThreadsPerTile:withCondition:
+
+Implement them directly on RgfxRenderCommandEncoder as no-ops alongside
+dispatchThreadsPerTile:inRegion: so visionOS guests do not raise
+unrecognized-selector exceptions and require no runtime swizzling.
+
+Signed-off-by: 黑曜猫 <onyxaxis@snesite.onmicrosoft.com>
+---
+ guest/bundle/src/RgfxCommandObjects.mm | 27 ++++++++++++++++++++++++++
+ 1 file changed, 27 insertions(+)
+
+diff --git a/guest/bundle/src/RgfxCommandObjects.mm b/guest/bundle/src/RgfxCommandObjects.mm
+index 59a4a5be3975caa4b97da75c1b39c2164d2a4e6a..37462f1f6a695a7cca62fa4437bb7ca0805f43ba 100644
+--- a/guest/bundle/src/RgfxCommandObjects.mm
++++ b/guest/bundle/src/RgfxCommandObjects.mm
+@@ -5892,6 +5892,33 @@ - (void)dispatchThreadsPerTile:(MTLSize)threadsPerTile inRegion:(MTLRegion)regio
+ 	RGFX_UNSUPPORTED("tile dispatches over a region");
+ }
+ 
++// Private tile-dispatch SPIs invoked by visionOS QuartzCore / CoreRE on the render encoder.
++// Like dispatchThreadsPerTile:inRegion: above, no tile pipeline exists on the wire, so accept
++// them as no-ops rather than raising an unrecognized-selector exception.
++- (void)dispatchThreadsPerTile:(MTLSize)threadsPerTile
++                      inRegion:(MTLRegion)region
++    withRenderTargetArrayIndex:(uint32_t)renderTargetArrayIndex
++{
++	(void)threadsPerTile;
++	(void)region;
++	(void)renderTargetArrayIndex;
++}
++- (void)dispatchThreadsPerTile:(MTLSize)threadsPerTile
++                      inRegion:(MTLRegion)region
++    withRenderTargetArrayIndex:(uint32_t)renderTargetArrayIndex
++                 withCondition:(int64_t)condition
++{
++	(void)threadsPerTile;
++	(void)region;
++	(void)renderTargetArrayIndex;
++	(void)condition;
++}
++- (void)dispatchThreadsPerTile:(MTLSize)threadsPerTile withCondition:(int64_t)condition
++{
++	(void)threadsPerTile;
++	(void)condition;
++}
++
+ // Metal's render and compute encoders take a residency set and nil (measured: the M3 Max, macOS
+ // 27.0.1, tools/oracle/oracle_residency's render-use and compute-use cases). The arm64 device's
+ // encoder has its command buffer hold a set it is given until the buffer completes (useResidencySet:

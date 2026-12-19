@@ -495,7 +495,7 @@ func TestDisableDaemonsPreservesExistingOnFailure(t *testing.T) {
 	}
 	defer os.Chmod(db, 0o755)
 
-	if err := disableDaemons(db, false); err == nil {
+	if err := disableDaemons(db, false, false); err == nil {
 		t.Fatal("expected error writing into read-only directory")
 	}
 	after, err := os.ReadFile(path)
@@ -710,7 +710,7 @@ func TestBothRestoreFilesAreWrittenTogether(t *testing.T) {
 func TestLocationdIsThePhonesAlone(t *testing.T) {
 	for _, watch := range []bool{false, true} {
 		db := filepath.Join(t.TempDir(), "com.apple.xpc.launchd")
-		if err := disableDaemons(db, watch); err != nil {
+		if err := disableDaemons(db, watch, false); err != nil {
 			t.Fatal(err)
 		}
 		var disabled map[string]any
@@ -746,7 +746,7 @@ func TestSharingdServesTheShareSheet(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(db, "disabled.plist"), old, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := disableDaemons(db, false); err != nil {
+	if err := disableDaemons(db, false, false); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := os.ReadFile(filepath.Join(db, "disabled.plist"))
@@ -784,7 +784,7 @@ func TestControlWidgetIntentDaemons(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(db, "disabled.plist"), old, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := disableDaemons(db, false); err != nil {
+	if err := disableDaemons(db, false, false); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := os.ReadFile(filepath.Join(db, "disabled.plist"))
@@ -822,7 +822,7 @@ func TestBookassetdReenabled(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(db, "disabled.plist"), old, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := disableDaemons(db, false); err != nil {
+	if err := disableDaemons(db, false, false); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := os.ReadFile(filepath.Join(db, "disabled.plist"))
@@ -914,7 +914,7 @@ func TestLskddDisabled(t *testing.T) {
 	}
 
 	db := filepath.Join(root, "private/var/db/com.apple.xpc.launchd")
-	if err := disableDaemons(db, false); err != nil {
+	if err := disableDaemons(db, false, false); err != nil {
 		t.Fatalf("disableDaemons: %v", err)
 	}
 	raw, err = os.ReadFile(filepath.Join(db, "disabled.plist"))

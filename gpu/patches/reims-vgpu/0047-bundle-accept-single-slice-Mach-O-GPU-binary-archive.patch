@@ -1,0 +1,68 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?=E9=BB=91=E6=9B=9C=E7=8C=AB?=
+ <onyxaxis@snesite.onmicrosoft.com>
+Date: Sat, 19 Dec 2026 23:27:34 +0800
+Subject: [PATCH] bundle: accept single-slice Mach-O GPU binary archives
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+visionOS system frameworks such as FusedDepth ship single-architecture
+64-bit Mach-O GPU binary archives (FusedDepthArchive.metallib: MH_MAGIC_64
+0xfeedfacf, CPU_TYPE_APPLEGPU 0x01000013, MH_GPU_EXECUTE 0x0d) without a
+fat header wrapper.
+
+Real Apple Silicon Metal accepts these single-slice GPU Mach-O archives
+from another GPU as an empty archive with no error (measured on macOS 27.2,
+M5 Max), while rejecting non-GPU Mach-O CPU types. Without accepting them,
+RgfxBinaryArchive returned an invalid-format error and visionOS backboardd
+aborted in FusedDepth/LKT/src/BaseCompute.cpp:64 every ~10 seconds.
+
+Signed-off-by: 黑曜猫 <onyxaxis@snesite.onmicrosoft.com>
+---
+ guest/bundle/src/RgfxBinaryArchiveFile.cpp | 25 ++++++++++++++++++++--
+ 1 file changed, 23 insertions(+), 2 deletions(-)
+
+diff --git a/guest/bundle/src/RgfxBinaryArchiveFile.cpp b/guest/bundle/src/RgfxBinaryArchiveFile.cpp
+index 63001abbb466acab86435f4d7fa31fde99894905..a33340287c16162d44d7ab7bec98610b84045296 100644
+--- a/guest/bundle/src/RgfxBinaryArchiveFile.cpp
++++ b/guest/bundle/src/RgfxBinaryArchiveFile.cpp
+@@ -79,6 +79,25 @@ bool wholeMetallib(const uint8_t *bytes, size_t length)
+ 	return size == length;
+ }
+ 
++// Single-slice 64-bit Mach-O GPU binary archive (e.g. visionOS FusedDepthArchive.metallib:
++// MH_MAGIC_64, CPU_TYPE_APPLEGPU 0x01000013, MH_GPU_EXECUTE 0x0d). Apple Silicon Metal accepts
++// such single-architecture archives of another GPU as an empty archive with no error (measured on
++// macOS 27.2, M5 Max), while rejecting non-GPU Mach-O CPU types.
++bool singleSliceMachOArchive(const uint8_t *bytes, size_t length)
++{
++	constexpr uint32_t kMachMagic64 = 0xfeedfacf;
++	constexpr uint32_t kCpuTypeAppleGpu = 0x01000013;
++	constexpr size_t kMachHeader64Bytes = 32;
++	if (length < kMachHeader64Bytes)
++		return false;
++	uint32_t magic = 0, cputype = 0, sizeofcmds = 0;
++	std::memcpy(&magic, bytes, sizeof(magic));
++	std::memcpy(&cputype, bytes + 4, sizeof(cputype));
++	std::memcpy(&sizeofcmds, bytes + 20, sizeof(sizeofcmds));
++	return magic == kMachMagic64 && cputype == kCpuTypeAppleGpu &&
++	       uint64_t(kMachHeader64Bytes) + sizeofcmds <= length;
++}
++
+ } // namespace
+ 
+ RgfxArchiveFileKind rgfxReadArchiveFile(const uint8_t *bytes, size_t length,
+@@ -114,8 +133,10 @@ RgfxArchiveFileKind rgfxReadArchiveFile(const uint8_t *bytes, size_t length,
+ 		sections = std::move(read);
+ 		return RgfxArchiveFileKind::Ours;
+ 	}
+-	return metalArchive(bytes, length) || wholeMetallib(bytes, length) ? RgfxArchiveFileKind::Metal
+-	                                                                   : RgfxArchiveFileKind::Invalid;
++	return metalArchive(bytes, length) || wholeMetallib(bytes, length) ||
++	               singleSliceMachOArchive(bytes, length)
++	           ? RgfxArchiveFileKind::Metal
++	           : RgfxArchiveFileKind::Invalid;
+ }
+ 
+ std::vector<uint8_t> rgfxWriteArchiveFile(const std::vector<RgfxArchiveSection> &sections)

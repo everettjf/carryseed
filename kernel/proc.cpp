@@ -873,6 +873,9 @@ bool is_protected_daemon(const char* path) {
       "logind",               "loginwindow",         "coreaudiod",       "iconservicesd",
       "launchservicesd",      "coreservicesd",       "secinitd",         "coreauthd",
       "amfid",                "pboard",              "xpcproxy",
+      // visionOS core compositor, spatial, and experience daemons.
+      "SurfBoard",            "wakeboardd",          "polarisd",         "arkitd",
+      "userexperiencemanagerd",
   };
   for (std::string_view k : kCore)
     if (base == k) return true;

@@ -26,11 +26,16 @@ fi
 eval "$MODEL"
 
 WATCH=false
+VISION=false
 if [ "$MODEL_FAMILY" = watch ]; then
   WATCH=true
   # Adapted from upstream tiann/iDroid 8122616. Avoid Nightstand until plugged in.
   export IDROID_BATTERY_CHARGING="${IDROID_BATTERY_CHARGING:-false}"
+elif [ "$MODEL_FAMILY" = vision ]; then
+  VISION=true
 fi
+NO_IOS_HELPERS=false
+if "$WATCH" || "$VISION"; then NO_IOS_HELPERS=true; fi
 
 # Only the original iPhone uses ikernel's default identity. The iPad serial comes from padFills.
 if [ -f "$ROOT_DIR/.system-volume" ]; then
@@ -96,7 +101,7 @@ fi
 
 # Refresh existing iOS cryptexes too. Already applied code patches are skipped.
 CACHE_DIR="$ROOT_DIR/private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld"
-if ! "$WATCH" && { [ -f "$CACHE_DIR/dyld_shared_cache_arm64e" ] || [ -f "$CACHE_DIR/dyld_shared_cache_arm64e_x1" ]; }; then
+if ! "$NO_IOS_HELPERS" && { [ -f "$CACHE_DIR/dyld_shared_cache_arm64e" ] || [ -f "$CACHE_DIR/dyld_shared_cache_arm64e_x1" ]; }; then
   fwprep cache -patch-only "$CACHE_DIR"
 fi
 
@@ -107,8 +112,8 @@ fwprep registry -root "$ROOT_DIR" || echo "fwprep registry failed; booting with 
 # WebKit draws pages on the GPU, as the firmware does (an older root may have bitmaps set).
 fwprep drawing -root "$ROOT_DIR" -accelerated=true
 
-# These helpers and the HAL driver target iPhoneOS. fwprep skips their jobs on watchOS.
-if ! "$WATCH" && [ -f /opt/idroid/guest/idroid-dns ]; then
+# These helpers and the HAL driver target iPhoneOS. fwprep skips their jobs on watchOS/visionOS.
+if ! "$NO_IOS_HELPERS" && [ -f /opt/idroid/guest/idroid-dns ]; then
   mkdir -p "$ROOT_DIR/usr/libexec"
   cp -f /opt/idroid/guest/idroid-dns "$ROOT_DIR/usr/libexec/idroid-dns"
   chmod 755 "$ROOT_DIR/usr/libexec/idroid-dns"
@@ -118,7 +123,7 @@ fi
 # result) starts unsaid: the last boot's would be taken for this one's.
 rm -f "$ROOT_DIR/private/var/idroid/home-ready" "$ROOT_DIR/private/var/idroid/front-app" \
   "$ROOT_DIR/private/var/idroid/paste-text" "$ROOT_DIR/private/var/idroid/paste-result"
-if ! "$WATCH" && [ -f /opt/idroid/guest/idroid-installd ]; then
+if ! "$NO_IOS_HELPERS" && [ -f /opt/idroid/guest/idroid-installd ]; then
   mkdir -p "$ROOT_DIR/usr/libexec"
   cp -f /opt/idroid/guest/idroid-installd "$ROOT_DIR/usr/libexec/idroid-installd"
   chmod 755 "$ROOT_DIR/usr/libexec/idroid-installd"
@@ -137,7 +142,7 @@ if "$MODEL_PACKAGES" && [ -f /opt/idroid/guest/libroot.dylib ]; then
   chmod 755 "$ROOT_DIR/usr/libexec/libroot.dylib"
 fi
 
-if ! "$WATCH" && [ -f /opt/idroid/guest/iDroidAudio.driver/iDroidAudio ] && [ -f /opt/idroid/guest/iDroidAudio.driver/Info.plist ]; then
+if ! "$NO_IOS_HELPERS" && [ -f /opt/idroid/guest/iDroidAudio.driver/iDroidAudio ] && [ -f /opt/idroid/guest/iDroidAudio.driver/Info.plist ]; then
   HAL_DIR="$ROOT_DIR/Library/Audio/Plug-Ins/HAL/iDroidAudio.driver"
   mkdir -p "$HAL_DIR"
   cp -f /opt/idroid/guest/iDroidAudio.driver/iDroidAudio "$HAL_DIR/iDroidAudio"
@@ -147,7 +152,7 @@ if ! "$WATCH" && [ -f /opt/idroid/guest/iDroidAudio.driver/iDroidAudio ] && [ -f
 fi
 
 PROVIDER=/opt/idroid/guest/ISP.mediacapture
-if ! "$WATCH" && [ -f "$PROVIDER" ]; then
+if ! "$NO_IOS_HELPERS" && [ -f "$PROVIDER" ]; then
   cat > "$DATA/camera-capabilities.json" <<'JSON'
 {
   "Back Camera": {"Width": 1280, "Height": 720, "PixelSize": 1.4, "FocalLength": 5.1, "LensFNumber": 1.6,
@@ -169,6 +174,7 @@ fi
 GPU_DIR=/opt/idroid/guest/gpu
 # Adapted from upstream tiann/iDroid 4d6d72d.
 if "$WATCH"; then GPU_DIR="$GPU_DIR/watch"; fi
+if "$VISION"; then GPU_DIR="$GPU_DIR/vision"; fi
 BUNDLE="$ROOT_DIR/System/Library/Extensions/reims-graphics.bundle"
 if [ -z "${IDROID_GPU_HOST:-}" ] || [ ! -d "$GPU_DIR/reims-graphics.bundle" ]; then
   echo "No GPU host (IDROID_GPU_HOST) or Metal bundle ($GPU_DIR); Carryseed needs the Mac's GPU" >&2
@@ -215,7 +221,7 @@ GUEST_SETTINGS=$!
 # locks and turns the screen off, and Auto-Lock does after a while. iDroid leaves none
 # (fwprep data: SpringBoard's SBDontLockEver as a managed preference); IDROID_LOCKSCREEN=0
 # keeps it that way. Removed at every boot, for a Data volume made before.
-if ! "$WATCH" && [ "${IDROID_LOCKSCREEN:-1}" != 0 ]; then
+if ! "$NO_IOS_HELPERS" && [ "${IDROID_LOCKSCREEN:-1}" != 0 ]; then
   rm -f "$ROOT_DIR/private/var/Managed Preferences/mobile/com.apple.springboard.plist"
 fi
 

@@ -45,6 +45,7 @@ int deallocate(uint64_t, uint64_t) { return 0; }
 namespace identity {
 unsigned display_scale() { return 2; }
 bool mac() { return false; }
+bool vision() { return false; }
 const Identity& get() {
   static Identity i;
   return i;

@@ -68,6 +68,8 @@ func writeIdentity(dir string, dt *dtNode) error {
 		lines = append(lines, "hostname=Apple-Watch")
 	} else if strings.HasPrefix(model, "Mac") {
 		lines = append(lines, "hostname=Mac")
+	} else if strings.HasPrefix(model, "RealityDevice") {
+		lines = append(lines, "hostname=Apple-Vision-Pro")
 	}
 	if strings.HasPrefix(model, "iPad") {
 		lines = append(lines, "hostname=iPad")

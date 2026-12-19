@@ -305,7 +305,7 @@ final class GuestVM: NSObject {
     // read its apps' logs. Off by default; read at every start.
     nonisolated static let developKey = "develop"
     var develops: Bool {
-        device.model.family != .watch && (ControlService.developForced || device.bool(forKey: Self.developKey))
+        device.model.family != .watch && device.model.family != .vision && (ControlService.developForced || device.bool(forKey: Self.developKey))
     }
 
     var packages: String? {

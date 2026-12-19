@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 
 	"github.com/blacktop/go-plist"
 )
@@ -450,8 +451,14 @@ func pruneLaunchdCache(root string) error {
 	}
 	var raw []byte
 	var doc map[string]any
+	watch := isWatch(root)
+	vision := isVision(root)
+	wantVersion := launchdPruneVersion
+	if vision {
+		wantVersion = "p1-2-v20-vision2\n"
+	}
 	if origErr == nil {
-		if b, err := os.ReadFile(stampPath); err == nil && string(b) == launchdPruneVersion && validBinaryPlist(cachePath) {
+		if b, err := os.ReadFile(stampPath); err == nil && string(b) == wantVersion && validBinaryPlist(cachePath) {
 			return nil
 		}
 		var err error
@@ -481,11 +488,10 @@ func pruneLaunchdCache(root string) error {
 		return origErr
 	}
 
-	watch := isWatch(root)
-	pruneLaunchdDocFor(doc, watch)
+	pruneLaunchdDocFor(doc, watch, vision)
 	// iDroid's own jobs go into the same write: a cache made again from .orig never stands
 	// without them, whatever happens after this. (They are built for the phone's system.)
-	if lds, ok := doc["LaunchDaemons"].(map[string]any); ok && !watch {
+	if lds, ok := doc["LaunchDaemons"].(map[string]any); ok && !watch && !vision {
 		ownJobs(root, lds)
 	}
 
@@ -496,7 +502,7 @@ func pruneLaunchdCache(root string) error {
 	if err := writeFileAtomic(cachePath, out); err != nil {
 		return fmt.Errorf("write launchd.plist: %w", err)
 	}
-	return writeFileAtomic(stampPath, []byte(launchdPruneVersion))
+	return writeFileAtomic(stampPath, []byte(wantVersion))
 }
 
 // On a watch the system application is Carousel, and the daemons that keep a phone in
@@ -536,32 +542,82 @@ func productName(root string) string {
 	return sv.ProductName
 }
 
+// On visionOS, SurfBoard, wakeboardd and userexperiencemanagerd form the native spatial UI
+// and V201 virtual display pipeline. Keep them eager while stripping panic-on-crash flags from
+// headset hardware daemons whose physical sensors/R1 coprocessor are absent.
+var visionKeepLabels = map[string]bool{
+	"com.apple.SurfBoard":                true,
+	"com.apple.wakeboardd":               true,
+	"com.apple.userexperiencemanagerd":   true,
+	"com.apple.RealityEnvironment":       true,
+	"com.apple.RealitySimulation":        true,
+}
+
+var visionNonfatalLabels = map[string]bool{
+	"com.apple.polarisd":                  true,
+	"com.apple.realitycamerad":            true,
+	"com.apple.realitycoprocessorloaderd": true,
+	"com.apple.arkitd":                    true,
+}
+
+// Disabled on visionOS only:
+//   - com.apple.realitycamerad aborts in a crash loop trying to open the absent physical
+//     R1 camera device (VECameraDeviceCreateWithOptions).
+//   - com.apple.arkitd blocks forever in ARGraphProviderWaitForCalibrationProvider waiting
+//     for CVCalibrationSnapshot (which cvcalibrationd does not publish under V201 virtual
+//     product type 0x90532c43), stalling backboardd's synchronous _ARCSLAMIsTravelModeEnabledFastCheck
+//     XPC call before _RSRenderServerCreateWithConfiguration can complete.
+var visionDisabledLabels = []string{
+	"com.apple.realitycamerad",
+	"com.apple.arkitd",
+}
+
 // isWatch says whether the root's firmware is watchOS (SystemVersion.plist's ProductName).
 func isWatch(root string) bool { return productName(root) == "Watch OS" }
 
 // isMac says whether the root's firmware is macOS (SystemVersion.plist's ProductName).
 func isMac(root string) bool { return productName(root) == "macOS" }
 
+// isVision says whether the root's firmware is visionOS (by SystemVersion ProductName or identity).
+func isVision(root string) bool {
+	p := productName(root)
+	if p == "xrOS" || p == "visionOS" {
+		return true
+	}
+	if b, err := os.ReadFile(filepath.Join(root, registryDir, identityFile)); err == nil {
+		return strings.Contains(string(b), "machine=RealityDevice")
+	}
+	return false
+}
+
 // disabledLabels are the labels disabled on the root's kind of device.
-func disabledLabels(watch bool) []string {
-	if !watch {
+func disabledLabels(watch, vision bool) []string {
+	if !watch && !vision {
 		return launchdDisabledLabels
 	}
 	var out []string
-	for _, l := range launchdDisabledLabels {
-		if !watchOwnLabels[l] {
-			out = append(out, l)
+	if watch {
+		for _, l := range launchdDisabledLabels {
+			if !watchOwnLabels[l] {
+				out = append(out, l)
+			}
 		}
+		out = append(out, watchDisabledLabels...)
+	} else {
+		out = append(out, launchdDisabledLabels...)
 	}
-	return append(out, watchDisabledLabels...)
+	if vision {
+		out = append(out, visionDisabledLabels...)
+	}
+	return out
 }
 
-func pruneLaunchdDoc(doc map[string]any) { pruneLaunchdDocFor(doc, false) }
+func pruneLaunchdDoc(doc map[string]any) { pruneLaunchdDocFor(doc, false, false) }
 
-func pruneLaunchdDocFor(doc map[string]any, watch bool) {
+func pruneLaunchdDocFor(doc map[string]any, watch, vision bool) {
 	if lds, ok := doc["LaunchDaemons"].(map[string]any); ok {
 		disabled := map[string]bool{}
-		for _, l := range disabledLabels(watch) {
+		for _, l := range disabledLabels(watch, vision) {
 			disabled[l] = true
 		}
 		for key, rawJob := range lds {
@@ -570,7 +626,11 @@ func pruneLaunchdDocFor(doc map[string]any, watch bool) {
 				continue
 			}
 			label, _ := job["Label"].(string)
-			if launchdCoreKeepLabels[label] || launchdEagerLabels[label] || (watch && watchKeepLabels[label]) {
+			if vision && visionNonfatalLabels[label] {
+				delete(job, "_PanicOnCrash")
+				delete(job, "com.apple.private.spawn-panic-crash-behavior")
+			}
+			if launchdCoreKeepLabels[label] || launchdEagerLabels[label] || (watch && watchKeepLabels[label]) || (vision && visionKeepLabels[label]) {
 				continue
 			}
 			if disabled[label] {
@@ -610,7 +670,7 @@ func installerJob() map[string]any {
 // missing or differ (`fwprep data`, and `fwprep job`, which the app runs before each boot).
 // pruneLaunchdCache puts them in too when it makes the cache again from the firmware's.
 func ensureOwnJobs(root string) error {
-	if isWatch(root) {
+	if isWatch(root) || isVision(root) {
 		return nil // iDroid's daemons are built for the phone's system
 	}
 	cachePath := filepath.Join(root, "System/Library/xpc/launchd.plist")
@@ -715,7 +775,7 @@ func jobCmd(args []string) error {
 	// depend on it: its error is reported with theirs (after tiann/iDroid#2698, which goes
 	// on to the launchd migration only).
 	stageErr := stageSystemApps(*root)
-	jobErr := disableDaemons(filepath.Join(*root, "private/var/db/com.apple.xpc.launchd"), isWatch(*root))
+	jobErr := disableDaemons(filepath.Join(*root, "private/var/db/com.apple.xpc.launchd"), isWatch(*root), isVision(*root))
 	if jobErr == nil {
 		jobErr = pruneLaunchdCache(*root)
 	}

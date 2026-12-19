@@ -5,6 +5,7 @@
 //   ikernel --root DIR [--log trap,missing,load,vm,path] [-e KEY=VALUE]... /guest/path [args...]
 #include <cstdint>
 #include <dirent.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <unistd.h>
 
@@ -231,6 +232,17 @@ int main(int argc, char** argv) {
   // launchd is pid 1; other first programs (tests) get an ordinary pid, since pid 1
   // makes dyld point stdin/stdout/stderr at /dev/null.
   if (first_pid < 0) first_pid = strcmp(program, "/sbin/launchd") == 0 ? 1 : 100;
+  // Real XNU boots PID 1 without a controlling TTY on stdin/stdout; visionOS launchd
+  // explicitly aborts if isatty(1) is true (vm/init redirects stdio to /dev/hvc0).
+  // log_init() already duplicated the log descriptor to kLogFd.
+  if (first_pid == 1 && identity::vision()) {
+    int null_fd = open("/dev/null", O_RDWR);
+    if (null_fd >= 0) {
+      dup2(null_fd, 0);
+      dup2(null_fd, 1);
+      if (null_fd > 2) close(null_fd);
+    }
+  }
   ipc::init(first_pid);
   proc::init_first(first_pid);
   path::make_tty_names();

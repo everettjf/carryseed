@@ -1,0 +1,379 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?=E9=BB=91=E6=9B=9C=E7=8C=AB?=
+ <onyxaxis@snesite.onmicrosoft.com>
+Date: Sat, 19 Dec 2026 23:57:27 +0800
+Subject: [PATCH] metal: refuse draws and dispatches without a bound pipeline
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+When the host refuses a pipeline (for example visionOS CoreRE's
+fsBreakthroughMeshDrawBreakersProgrammableBlending /
+fsBreakthroughMeshDrawBreakeesProgrammableBlending), the guest's
+optimistic pipeline handle resolves to None on the host, so the decoder
+sends SetRenderPipelineState { pipeline_state: None } followed by draw
+commands.
+
+Forwarding setRenderPipelineState:nil (or setComputePipelineState:nil)
+and encoding draws/dispatches with no valid pipeline bound faults the
+host Apple Silicon Metal GPU
+(kIOGPUCommandBufferCallbackErrorInnocentVictim), causing visionOS
+backboardd to abort on SharedEventSignalBuffer and tearing down SurfBoard.
+
+Track pipeline_bound (Arc<AtomicBool>) on MetalRenderEncoder and
+MetalComputeEncoder: skip forwarding set*PipelineState:nil (returning
+Ok(Encoded::REFUSED) and clearing pipeline_bound), and return
+Ok(Encoded::REFUSED) for draws, tile dispatches, and compute dispatches
+while no pipeline is bound.
+
+Signed-off-by: 黑曜猫 <onyxaxis@snesite.onmicrosoft.com>
+---
+ crates/reims-vgpu-metal/src/gpu/command.rs    |   6 +-
+ .../src/gpu/encode_compute.rs                 | 114 ++++++++++++++-
+ .../reims-vgpu-metal/src/gpu/encode_render.rs | 137 +++++++++++++++++-
+ 3 files changed, 246 insertions(+), 11 deletions(-)
+
+diff --git a/crates/reims-vgpu-metal/src/gpu/command.rs b/crates/reims-vgpu-metal/src/gpu/command.rs
+index da7d3b0e7bf975f1ce351ee7af9a9063ac82355c..774194e0b5f3249c8a99400e0a955369e6dff960 100644
+--- a/crates/reims-vgpu-metal/src/gpu/command.rs
++++ b/crates/reims-vgpu-metal/src/gpu/command.rs
+@@ -269,7 +269,7 @@ impl reims_vgpu_vulkan::core::platform::command::CommandBuffer<MetalPlatform>
+         msg::send("computeCommandEncoder", Policy::On(on), || {
+             self.computeCommandEncoder()
+         })
+-        .map(|e| e.map(Obj::from_retained))
++        .map(|e| e.map(crate::gpu::encode_compute::MetalComputeEncoder::from_retained))
+     }
+     /// `device`: a `+0` device, retained.
+     fn device(&self) -> Option<<MetalPlatform as Platform>::Device> {
+@@ -326,7 +326,7 @@ impl reims_vgpu_vulkan::core::platform::command::CommandBuffer<MetalPlatform>
+         let encoder = msg::send(sel, Policy::On(on), || {
+             self.renderCommandEncoderWithDescriptor(render_pass_descriptor)
+         })?
+-        .map(Obj::from_retained);
++        .map(crate::gpu::encode_render::MetalRenderEncoder::from_retained);
+         if let Some(e) = &encoder {
+             crate::gpu::rate_map::mark_pass(e, render_pass_descriptor);
+         }
+@@ -373,7 +373,7 @@ fn compute_encoder_with_descriptor(
+     msg::send(sel, Policy::Caught, || {
+         buffer.computeCommandEncoderWithDescriptor(compute_pass_descriptor)
+     })
+-    .map(|e| e.map(Obj::from_retained))
++    .map(|e| e.map(crate::gpu::encode_compute::MetalComputeEncoder::from_retained))
+ }
+ 
+ #[cfg(test)]
+diff --git a/crates/reims-vgpu-metal/src/gpu/encode_compute.rs b/crates/reims-vgpu-metal/src/gpu/encode_compute.rs
+index 797bbabaecf854adc4116a308f769e57eb4680e0..2d235588569d63e190e039b32b56082b0830a7d3 100644
+--- a/crates/reims-vgpu-metal/src/gpu/encode_compute.rs
++++ b/crates/reims-vgpu-metal/src/gpu/encode_compute.rs
+@@ -18,8 +18,50 @@ use crate::msg::{self, Policy};
+ use crate::platform::{MetalPlatform, Obj};
+ use crate::spi::methods::ComputeEncoderSpi;
+ 
+-/// `id<MTLComputeCommandEncoder>`.
+-pub type MetalComputeEncoder = Obj<ProtocolObject<dyn MTLComputeCommandEncoder>>;
++/// `id<MTLComputeCommandEncoder>`, tracking whether a non-nil pipeline state is currently bound
++/// so dispatches after a refused pipeline (`SetComputePipelineState { None }`) are refused before
++/// Metal faults the host GPU.
++#[derive(Debug)]
++pub struct MetalComputeEncoder {
++    inner: Obj<ProtocolObject<dyn MTLComputeCommandEncoder>>,
++    pipeline_bound: std::sync::Arc<std::sync::atomic::AtomicBool>,
++}
++
++impl MetalComputeEncoder {
++    pub(crate) fn from_retained(
++        raw: objc2::rc::Retained<ProtocolObject<dyn MTLComputeCommandEncoder>>,
++    ) -> Self {
++        Self {
++            inner: Obj::from_retained(raw),
++            pipeline_bound: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
++        }
++    }
++
++    pub(crate) fn get(&self) -> &ProtocolObject<dyn MTLComputeCommandEncoder> {
++        self.inner.get()
++    }
++}
++
++impl std::ops::Deref for MetalComputeEncoder {
++    type Target = Obj<ProtocolObject<dyn MTLComputeCommandEncoder>>;
++
++    fn deref(&self) -> &Self::Target {
++        &self.inner
++    }
++}
++
++impl reims_vgpu_vulkan::core::platform::Handle for MetalComputeEncoder {
++    fn clone_ref(&self) -> Self {
++        Self {
++            inner: self.inner.clone_ref(),
++            pipeline_bound: std::sync::Arc::clone(&self.pipeline_bound),
++        }
++    }
++
++    fn id(&self) -> reims_vgpu_vulkan::core::platform::ObjId {
++        self.inner.id()
++    }
++}
+ 
+ impl reims_vgpu_vulkan::core::platform::compute::ComputeEncoder<MetalPlatform>
+     for MetalComputeEncoder
+@@ -40,6 +82,17 @@ impl reims_vgpu_vulkan::core::platform::compute::ComputeEncoder<MetalPlatform>
+     /// checks them itself, and raises or faults the GPU on what it refuses; each C array has at
+     /// least as many elements as its count or range.
+     fn encode(&self, on: OnFault, cmd: ComputeCmd<'_, MetalPlatform>) -> RaiseResult<Encoded> {
++        if !self.pipeline_bound.load(std::sync::atomic::Ordering::Relaxed)
++            && matches!(
++                cmd,
++                ComputeCmd::DispatchThreadgroups { .. }
++                    | ComputeCmd::DispatchThreadgroupsIndirect { .. }
++                    | ComputeCmd::DispatchThreads { .. }
++                    | ComputeCmd::DispatchThreadsIndirect { .. }
++            )
++        {
++            return Ok(Encoded::REFUSED);
++        }
+         let e = self.get();
+         // SAFETY (every `unsafe` call below): as above.
+         match cmd {
+@@ -249,9 +302,15 @@ impl reims_vgpu_vulkan::core::platform::compute::ComputeEncoder<MetalPlatform>
+                 })
+             }
+             ComputeCmd::SetComputePipelineState { state } => {
+-                let state = state.map(Obj::get);
++                let Some(state) = state.map(Obj::get) else {
++                    self.pipeline_bound
++                        .store(false, std::sync::atomic::Ordering::Relaxed);
++                    return Ok(Encoded::REFUSED);
++                };
++                self.pipeline_bound
++                    .store(true, std::sync::atomic::Ordering::Relaxed);
+                 msg::send("setComputePipelineState:", Policy::Caught, || {
+-                    ComputeEncoderSpi::setComputePipelineState(e, state)
++                    ComputeEncoderSpi::setComputePipelineState(e, Some(state))
+                 })
+             }
+             ComputeCmd::SetImageblockWidth { width, height } => {
+@@ -855,4 +914,51 @@ mod tests {
+             );
+         }
+     }
++
++    #[test]
++    fn nil_compute_pipeline_refuses_dispatches_without_fault() {
++        let k = kit();
++        let cb = command_buffer(&k.queue);
++        let x = cb.compute_encoder(OnFault::Return).unwrap().unwrap();
++        let r = x
++            .encode(
++                OnFault::Return,
++                ComputeCmd::DispatchThreadgroups {
++                    threadgroups_per_grid: MtlSize::new(1, 1, 1),
++                    threads_per_threadgroup: MtlSize::new(1, 1, 1),
++                },
++            )
++            .unwrap();
++        assert!(!r.recorded(), "dispatch before pipeline should be refused");
++
++        let r = x
++            .encode(
++                OnFault::Return,
++                ComputeCmd::SetComputePipelineState {
++                    state: Some(&k.compute_pipeline),
++                },
++            )
++            .unwrap();
++        assert!(r.recorded(), "binding a valid compute pipeline should record");
++        let r = x
++            .encode(
++                OnFault::Return,
++                ComputeCmd::SetComputePipelineState { state: None },
++            )
++            .unwrap();
++        assert!(!r.recorded(), "binding nil compute pipeline should be refused");
++        let r = x
++            .encode(
++                OnFault::Return,
++                ComputeCmd::DispatchThreadgroups {
++                    threadgroups_per_grid: MtlSize::new(1, 1, 1),
++                    threads_per_threadgroup: MtlSize::new(1, 1, 1),
++                },
++            )
++            .unwrap();
++        assert!(!r.recorded(), "dispatch after nil pipeline should be refused");
++        x.encode(OnFault::Return, ComputeCmd::EndEncoding)
++            .unwrap()
++            .go_on();
++    }
+ }
+diff --git a/crates/reims-vgpu-metal/src/gpu/encode_render.rs b/crates/reims-vgpu-metal/src/gpu/encode_render.rs
+index 1f418e5d9b7f28a0556c8fe51f428915b6e32824..9d3a9d0c7a7b3aa6884fb1336a60bb6ebe7c7fcd 100644
+--- a/crates/reims-vgpu-metal/src/gpu/encode_render.rs
++++ b/crates/reims-vgpu-metal/src/gpu/encode_render.rs
+@@ -18,8 +18,50 @@ use crate::msg::{self, Policy};
+ use crate::platform::{MetalPlatform, Obj};
+ use crate::spi::methods::RenderEncoderSpi;
+ 
+-/// `id<MTLRenderCommandEncoder>`.
+-pub type MetalRenderEncoder = Obj<ProtocolObject<dyn MTLRenderCommandEncoder>>;
++/// `id<MTLRenderCommandEncoder>`, tracking whether a non-nil pipeline state is currently bound
++/// so draws and tile dispatches after a refused pipeline (`SetRenderPipelineState { None }`) are
++/// refused before Metal faults the host GPU.
++#[derive(Debug)]
++pub struct MetalRenderEncoder {
++    inner: Obj<ProtocolObject<dyn MTLRenderCommandEncoder>>,
++    pipeline_bound: std::sync::Arc<std::sync::atomic::AtomicBool>,
++}
++
++impl MetalRenderEncoder {
++    pub(crate) fn from_retained(
++        raw: objc2::rc::Retained<ProtocolObject<dyn MTLRenderCommandEncoder>>,
++    ) -> Self {
++        Self {
++            inner: Obj::from_retained(raw),
++            pipeline_bound: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
++        }
++    }
++
++    pub(crate) fn get(&self) -> &ProtocolObject<dyn MTLRenderCommandEncoder> {
++        self.inner.get()
++    }
++}
++
++impl std::ops::Deref for MetalRenderEncoder {
++    type Target = Obj<ProtocolObject<dyn MTLRenderCommandEncoder>>;
++
++    fn deref(&self) -> &Self::Target {
++        &self.inner
++    }
++}
++
++impl reims_vgpu_vulkan::core::platform::Handle for MetalRenderEncoder {
++    fn clone_ref(&self) -> Self {
++        Self {
++            inner: self.inner.clone_ref(),
++            pipeline_bound: std::sync::Arc::clone(&self.pipeline_bound),
++        }
++    }
++
++    fn id(&self) -> reims_vgpu_vulkan::core::platform::ObjId {
++        self.inner.id()
++    }
++}
+ 
+ impl reims_vgpu_vulkan::core::platform::render::RenderEncoder<MetalPlatform>
+     for MetalRenderEncoder
+@@ -37,6 +79,31 @@ impl reims_vgpu_vulkan::core::platform::render::RenderEncoder<MetalPlatform>
+         reason = "`useHeaps:count:` and `useResources:count:usage:` are the selectors the guest encodes"
+     )]
+     fn encode(&self, on: OnFault, cmd: RenderCmd<'_, MetalPlatform>) -> RaiseResult<Encoded> {
++        if !self.pipeline_bound.load(std::sync::atomic::Ordering::Relaxed)
++            && matches!(
++                cmd,
++                RenderCmd::DispatchThreadsPerTile { .. }
++                    | RenderCmd::DispatchThreadsPerTileInRegion { .. }
++                    | RenderCmd::DispatchThreadsPerTileInRegionIndex { .. }
++                    | RenderCmd::DrawIndexedPatchesIndirect { .. }
++                    | RenderCmd::DrawIndexedPatches { .. }
++                    | RenderCmd::DrawIndexedPrimitives { .. }
++                    | RenderCmd::DrawIndexedPrimitivesInstances { .. }
++                    | RenderCmd::DrawIndexedPrimitivesBase { .. }
++                    | RenderCmd::DrawIndexedPrimitivesIndirect { .. }
++                    | RenderCmd::DrawMeshThreadgroups { .. }
++                    | RenderCmd::DrawMeshThreadgroupsIndirect { .. }
++                    | RenderCmd::DrawMeshThreads { .. }
++                    | RenderCmd::DrawPatchesIndirect { .. }
++                    | RenderCmd::DrawPatches { .. }
++                    | RenderCmd::DrawPrimitivesIndirect { .. }
++                    | RenderCmd::DrawPrimitives { .. }
++                    | RenderCmd::DrawPrimitivesInstances { .. }
++                    | RenderCmd::DrawPrimitivesBase { .. }
++            )
++        {
++            return Ok(Encoded::REFUSED);
++        }
+         let e = self.get();
+         // SAFETY (every `unsafe` call below): as above.
+         match cmd {
+@@ -831,9 +898,15 @@ impl reims_vgpu_vulkan::core::platform::render::RenderEncoder<MetalPlatform>
+                 })
+             }
+             RenderCmd::SetRenderPipelineState { pipeline_state } => {
+-                let state = pipeline_state.map(Obj::get);
++                let Some(state) = pipeline_state.map(Obj::get) else {
++                    self.pipeline_bound
++                        .store(false, std::sync::atomic::Ordering::Relaxed);
++                    return Ok(Encoded::REFUSED);
++                };
++                self.pipeline_bound
++                    .store(true, std::sync::atomic::Ordering::Relaxed);
+                 msg::send("setRenderPipelineState:", Policy::On(on), || {
+-                    RenderEncoderSpi::setRenderPipelineState(e, state)
++                    RenderEncoderSpi::setRenderPipelineState(e, Some(state))
+                 })
+             }
+             RenderCmd::SetScissorRect { rect } => {
+@@ -2336,4 +2409,60 @@ fragment float4 f() { return float4(1); }
+         cb.wait_until_completed(OnFault::Return).unwrap();
+         assert_eq!(cb.status(), CommandBufferStatus::COMPLETED);
+     }
++
++    #[test]
++    fn nil_render_pipeline_refuses_draws_without_fault() {
++        let k = kit();
++        let cb = command_buffer(&k.queue);
++        let x = cb
++            .render_encoder(OnFault::Return, &k.render_pass)
++            .unwrap()
++            .unwrap();
++        // Draws before any pipeline is bound are refused.
++        let r = x
++            .encode(
++                OnFault::Return,
++                RenderCmd::DrawPrimitives {
++                    primitive_type: 0,
++                    vertex_start: 0,
++                    vertex_count: 1,
++                },
++            )
++            .unwrap();
++        assert!(!r.recorded(), "draw before pipeline should be refused");
++
++        // Binding a valid pipeline allows draws; binding None clears it and refuses draws again.
++        let r = x
++            .encode(
++                OnFault::Return,
++                RenderCmd::SetRenderPipelineState {
++                    pipeline_state: Some(&k.render_pipeline),
++                },
++            )
++            .unwrap();
++        assert!(r.recorded(), "binding a valid pipeline should record");
++        let r = x
++            .encode(
++                OnFault::Return,
++                RenderCmd::SetRenderPipelineState {
++                    pipeline_state: None,
++                },
++            )
++            .unwrap();
++        assert!(!r.recorded(), "binding nil pipeline should be refused");
++        let r = x
++            .encode(
++                OnFault::Return,
++                RenderCmd::DrawPrimitives {
++                    primitive_type: 0,
++                    vertex_start: 0,
++                    vertex_count: 1,
++                },
++            )
++            .unwrap();
++        assert!(!r.recorded(), "draw after nil pipeline should be refused");
++        x.encode(OnFault::Return, RenderCmd::EndEncoding)
++            .unwrap()
++            .go_on();
++    }
+ }

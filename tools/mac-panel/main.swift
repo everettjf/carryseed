@@ -14,6 +14,7 @@ private let frameMagic: UInt32 = 0x42464449   // IDFB
 private let powerMagic: UInt32 = 0x57504449   // IDPW
 private let sensorMagic: UInt32 = 0x52534449  // IDSR
 private let touchMagic: UInt32 = 0x43544449   // IDTC
+private let pointerMagic: UInt32 = 0x54504449 // IDPT
 private let wheelMagic: UInt32 = 0x52434449   // IDCR
 private let keyMagic: UInt32 = 0x594b4449     // IDKY
 private let audioMagic: UInt32 = 0x55414449   // IDAU
@@ -1282,6 +1283,9 @@ private final class PanelView: NSView {
     /// The user touched, scrolled or typed here themself (an agent then waits its turn).
     var userActed: (() -> Void)?
     private let watch: Bool
+    private let vision: Bool
+    private var pointerButtons: UInt32 = 0
+    private var pointerTracking: NSTrackingArea?
     private let setup: SetupView
     var dropIPAs: (([URL]) -> Bool)?
 
@@ -1313,6 +1317,7 @@ private final class PanelView: NSView {
 
     init(link: PanelLink, vm: GuestVM) {
         watch = vm.device.model.family == .watch
+        vision = vm.device.model.family == .vision
         setup = SetupView(vm: vm)
         self.vm = vm
         self.link = link
@@ -1324,7 +1329,7 @@ private final class PanelView: NSView {
         screenLayer.contentsGravity = .resizeAspect
         screenLayer.cornerCurve = .continuous
         screenLayer.masksToBounds = true
-        if !watch { registerForDraggedTypes([.fileURL]) }
+        if !watch && !vision { registerForDraggedTypes([.fileURL]) }
         addSubview(setup)
         hud.label.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
         dropTarget.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.74).cgColor
@@ -1958,6 +1963,27 @@ private final class PanelView: NSView {
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let pointerTracking { removeTrackingArea(pointerTracking); self.pointerTracking = nil }
+        guard vision else { return }
+        let area = NSTrackingArea(rect: .zero, options: [.mouseMoved, .activeInKeyWindow, .inVisibleRect],
+                                  owner: self, userInfo: nil)
+        addTrackingArea(area)
+        pointerTracking = area
+    }
+
+    private func sendPointer(_ point: CGPoint, buttons: UInt32, session: UInt64) -> Bool {
+        let p = toPanel(point)
+        return link.send(inputRecord(pointerMagic, buttons, 1, Float(p.x).bitPattern, Float(p.y).bitPattern),
+                         session: session)
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        guard vision, let session, let point = position(event, clamp: false) else { return }
+        _ = sendPointer(point, buttons: pointerButtons, session: session)
+    }
+
     // Device > Two-Finger Drag: every drag is a pinch, as one that starts with Option held.
     var pinchDrags = false
 
@@ -1966,6 +1992,11 @@ private final class PanelView: NSView {
         // A click on a screen that is off wakes it, as the side button does.
         if wake?() == true { return }
         guard swipe == nil, let session, let point = position(event, clamp: false) else { return }
+        if vision {
+            pointerButtons |= 1
+            _ = sendPointer(point, buttons: pointerButtons, session: session)
+            return
+        }
         // Option as the event has it, or as this window's own key events left it.
         let pinch = pinchDrags || event.modifierFlags.contains(.option)
             || heldKeys.contains(kVK_Option) || heldKeys.contains(kVK_RightOption)
@@ -1975,19 +2006,60 @@ private final class PanelView: NSView {
 
     override func mouseDragged(with event: NSEvent) {
         userActed?()
+        if vision {
+            guard let session, let point = position(event, clamp: true) else { return }
+            _ = sendPointer(point, buttons: pointerButtons, session: session)
+            return
+        }
         guard var gesture, let point = position(event, clamp: true) else { return }
         gesture.point = point
         self.gesture = sendTouch(gesture, phase: 1) ? gesture : nil
     }
 
     override func mouseUp(with event: NSEvent) {
+        if vision {
+            pointerButtons &= ~1
+            if let session, let point = position(event, clamp: true) {
+                _ = sendPointer(point, buttons: pointerButtons, session: session)
+            }
+            return
+        }
         guard var gesture else { return }
         self.gesture = nil
         gesture.point = position(event, clamp: true) ?? gesture.point
         _ = sendTouch(gesture, phase: 2)
     }
 
+    override func rightMouseDown(with event: NSEvent) {
+        guard vision else { super.rightMouseDown(with: event); return }
+        userActed?()
+        guard let session, let point = position(event, clamp: false) else { return }
+        pointerButtons |= 2
+        _ = sendPointer(point, buttons: pointerButtons, session: session)
+    }
+
+    override func rightMouseDragged(with event: NSEvent) {
+        guard vision else { super.rightMouseDragged(with: event); return }
+        userActed?()
+        guard let session, let point = position(event, clamp: true) else { return }
+        _ = sendPointer(point, buttons: pointerButtons, session: session)
+    }
+
+    override func rightMouseUp(with event: NSEvent) {
+        guard vision else { super.rightMouseUp(with: event); return }
+        pointerButtons &= ~2
+        if let session, let point = position(event, clamp: true) {
+            _ = sendPointer(point, buttons: pointerButtons, session: session)
+        }
+    }
+
     func cancelTouch() {
+        if vision && pointerButtons != 0 {
+            pointerButtons = 0
+            if let session {
+                _ = link.send(inputRecord(pointerMagic, 0, 0, 0, 0), session: session)
+            }
+        }
         if let swipe {
             self.swipe = nil
             _ = sendTouch(swipe, phase: 3)
@@ -2029,6 +2101,11 @@ private final class PanelView: NSView {
         // Adapted from upstream tiann/iDroid 4d6d72d. The Crown has one axis.
         if watch {
             _ = link.send(inputRecord(wheelMagic, Float(event.scrollingDeltaY).bitPattern, 0, 0, 0), session: session)
+            return
+        }
+        if vision {
+            _ = link.send(inputRecord(wheelMagic, Float(event.scrollingDeltaY).bitPattern,
+                                      Float(event.scrollingDeltaX).bitPattern, 0, 0), session: session)
             return
         }
         if !event.hasPreciseScrollingDeltas || (event.phase.isEmpty && event.momentumPhase.isEmpty) {
@@ -2485,7 +2562,7 @@ private final class Settings: NSObject {
             [NSGridCell.emptyContentView, NSStackView(views: [reveal, reset])],
         ]
         var general = rows
-        if vm.device.model.family != .watch {
+        if vm.device.model.family != .watch && vm.device.model.family != .vision {
             // A device to develop on: the `carryseed` command, and an agent through it, may
             // then reach inside this iOS (docs/tweak-development.md).
             develop.state = vm.device.bool(forKey: GuestVM.developKey) ? .on : .off
@@ -3398,7 +3475,11 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
         }
         view = PanelView(link: panel, vm: vm)
         let pixels = device.model.pixels
-        let initialSize = device.model.family == .watch ? pixels : CGSize(width: 320, height: 320 * pixels.height / pixels.width)
+        let initialSize: CGSize = switch device.model.family {
+        case .watch: pixels
+        case .vision: CGSize(width: 960, height: 960 * pixels.height / pixels.width)
+        case .phone, .pad: CGSize(width: 320, height: 320 * pixels.height / pixels.width)
+        }
         window = PanelWindow(contentRect: CGRect(origin: .zero, size: initialSize),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable],
                           backing: .buffered, defer: false)
@@ -3443,7 +3524,12 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
         let frame = device.legacy ? "CarryseedMain" : "CarryseedDevice-" + device.id
         let restored = window.setFrameUsingName(frame)
         if !restored {
-            resizeWindow(width: device.model.family == .watch ? pixels.width : pixels.width / device.model.scale)
+            let startWidth: CGFloat = switch device.model.family {
+            case .watch: pixels.width
+            case .vision: 960
+            case .phone, .pad: pixels.width / device.model.scale
+            }
+            resizeWindow(width: startWidth)
             window.center()
             if let other = NSApp.windows.first(where: { $0 is PanelWindow && $0.isVisible }) {
                 let point = NSPoint(x: other.frame.minX + 26, y: other.frame.maxY - 26)
@@ -4563,9 +4649,10 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
     private static let settingsItem = NSToolbarItem.Identifier("settings")
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.flexibleSpace] + (vm.device.model.hasHinge ? [Self.foldItem, Self.hingeItem] : [])
-            + (vm.device.model.family == .watch ? [] : [Self.tiltItem]) + toolbarCommands.map(\.id)
-            + [.space] + (vm.device.model.family == .watch ? [] : [Self.pasteItem]) + [Self.settingsItem]
+        let nonIOS = vm.device.model.family == .watch || vm.device.model.family == .vision
+        return [.flexibleSpace] + (vm.device.model.hasHinge ? [Self.foldItem, Self.hingeItem] : [])
+            + (nonIOS ? [] : [Self.tiltItem]) + toolbarCommands.map(\.id)
+            + [.space] + (nonIOS ? [] : [Self.pasteItem]) + [Self.settingsItem]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {

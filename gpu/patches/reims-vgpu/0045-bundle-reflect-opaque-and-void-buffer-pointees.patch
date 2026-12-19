@@ -1,0 +1,61 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?=E9=BB=91=E6=9B=9C=E7=8C=AB?=
+ <onyxaxis@snesite.onmicrosoft.com>
+Date: Sat, 19 Dec 2026 16:49:17 +0800
+Subject: [PATCH] bundle: reflect opaque and void buffer pointees
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+CoreRE shaders on visionOS (including vsCALayer, fsCALayer, fsRealityPbr,
+realitykit::fsSurfacePbr, and fsSplatComposite) declare buffer bindings and
+argument-buffer pointer members whose AIR nodes carry an address space but
+no pointee size or alignment (for example `constant void *`,
+`constant metal::rasterization_rate_map_data &`, and forward-declared opaque
+pointer members such as `parameterData.videoVrrRenderingParamsArray`).
+
+Apple Silicon Metal reflects such opaque/void buffer pointees as
+MTLDataTypeNone with dataSize 0 and alignment 0 (device) or the minimum
+constant-buffer alignment 4 (constant). Previously, RgfxPipelineReflection
+failed with "a buffer of no address space or pointee" and returned nil
+reflection for the entire pipeline, causing CoreRE to skip binding its
+constant buffers and textures for vsCALayer/fsCALayer.
+
+Signed-off-by: 黑曜猫 <onyxaxis@snesite.onmicrosoft.com>
+---
+ guest/bundle/src/RgfxPipelineReflection.mm | 17 ++++++++++++++---
+ 1 file changed, 14 insertions(+), 3 deletions(-)
+
+diff --git a/guest/bundle/src/RgfxPipelineReflection.mm b/guest/bundle/src/RgfxPipelineReflection.mm
+index 0a3f80e79f8836e94ccbbc9ea18f5bd924185dbe..776a5a5f9a45a18f7f7bded4adc5fd6cd4c5b299 100644
+--- a/guest/bundle/src/RgfxPipelineReflection.mm
++++ b/guest/bundle/src/RgfxPipelineReflection.mm
+@@ -957,14 +957,25 @@ id resource(const RgfxAirNode &n, RgfxAirEntryStage stage, id __strong *info, co
+ 			fail([NSString stringWithFormat:@"a binding of %s was not measured", n.kind.c_str()]);
+ 			return nil;
+ 		}
+-		if (!n.hasAddressSpace || !n.hasTypeSize || !n.hasTypeAlign) {
++		if (!n.hasAddressSpace) {
+ 			fail(@"a buffer of no address space or pointee");
+ 			return nil;
+ 		}
+-		NSUInteger type = MTLDataTypeStruct;
++		const bool opaquePointee = !argumentBuffer && n.layout == nullptr && !n.hasTypeSize && !n.hasTypeAlign;
++		if (!opaquePointee && (!n.hasTypeSize || !n.hasTypeAlign)) {
++			fail(@"a buffer of no address space or pointee");
++			return nil;
++		}
++		NSUInteger type = opaquePointee ? MTLDataTypeNone : MTLDataTypeStruct;
+ 		uint32_t align = 0;
+ 		id st = nil;
+-		if (n.layout != nullptr) {
++		if (opaquePointee) {
++			// An opaque/void/forward-declared buffer pointee (e.g. `constant void *`,
++			// `device void *`, `constant rasterization_rate_map_data &`, or an opaque struct
++			// pointer inside an argument buffer such as CoreRE's `videoVrrRenderingParamsArray`):
++			// Apple Silicon Metal reflects MTLDataTypeNone, dataSize 0, and alignment 0 (device)
++			// or kAppleConstantBufferMinAlignment (constant).
++		} else if (n.layout != nullptr) {
+ 			st = structType(*n.layout, argumentBuffer);
+ 			if (st == nil)
+ 				return nil;

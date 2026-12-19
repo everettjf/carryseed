@@ -284,6 +284,45 @@ func padAdded() map[string][]kv {
 	return map[string][]kv{"chosen": append(chosen, kv{"display-scale", vData(u32(2))})}
 }
 
+// Apple Vision Pro (RealityDevice14,1, N301AP, M2 T8112, board 0x42):
+// what iBoot would fill in of its own (A2117 and MQL83 are the numbers it is sold under;
+// the serials stand for ones), plus a virtual display product-id override below.
+var visionFills = map[string][]byte{
+	"serial-number":           []byte("F2LXJ0NN301A\x00"),
+	"mlb-serial-number":       []byte("C07N30100000000AB\x00"),
+	"region-info":             []byte("LL/A\x00"),
+	"model-number":            []byte("MQL83\x00"),
+	"regulatory-model-number": []byte("A2117\x00"),
+	"chip-id":                 u32(0x8112),
+	"board-id":                u32(0x42),
+}
+
+// 20-byte /product/product-id hardware identifier (Base64 "Z/7NpsIWJyzM76tqwMpW0t8Ep6E=").
+//
+// Why the device tree's own product-id cannot boot to a display: DeviceTree.n301ap.im4p carries
+// physical N301AP's product-id, which selects the headset's physical R1 stereo OLED pipeline;
+// without an R1 coprocessor wakeboardd aborts instead of opening IOMobileFramebuffer.
+//
+// Provenance: this 20-byte identifier was previously documented for visionOS virtual display
+// bring-up in vphone-cli (commit 30015af1, CustomFirmwarePostRestoreDeviceTree.swift) and
+// verified on RealityDevice14,1 visionOS 27.2.1 (24N124). It is the opaque hardware-identity
+// token mapped by libMobileGestalt to visionOS's built-in V201 virtual HMD display profile
+// (entry 0x90532c43, flags=1), which routes wakeboardd to its IOMobileFramebuffer / WBDisplayTap
+// virtual display path. It is an interface identifier like chip-id/board-id, not a key or code.
+var visionVirtualProductID = []byte{
+	0x67, 0xfe, 0xcd, 0xa6, 0xc2, 0x16, 0x27, 0x2c, 0xcc, 0xef,
+	0xab, 0x6a, 0xc0, 0xca, 0x56, 0xd2, 0xdf, 0x04, 0xa7, 0xa1,
+}
+
+func visionAdded() map[string][]kv {
+	chosen := append([]kv{}, phoneAdded["chosen"]...)
+	chosen = append(chosen, kv{"display-scale", vData(u32(2))})
+	return map[string][]kv{
+		"chosen":  chosen,
+		"product": {{"product-id", vData(visionVirtualProductID)}},
+	}
+}
+
 // tableNumbers is chosen's chip-id and board-id from the table (devices.json), for a tree
 // that leaves them to nobody: zeroes without the placeholder flag that marks what iBoot
 // fills in (the trees of the x1 generation, V68AP, V63AP and V64AP, and J707AP's), where
@@ -431,11 +470,20 @@ func buildRegistry(dt *dtNode, camera bool) *regNode {
 			deviceFills = f
 		}
 	}
+	vision := strings.HasPrefix(cstr(m), "RealityDevice")
+	if vision {
+		deviceFills, deviceAdded = visionFills, visionAdded()
+	}
 	if numbers := tableNumbers(dt, cstr(m)); numbers != nil && !watch {
 		// The chip and board numbers are the table's where the tree has plain zeroes
-		// (devices.json: T8160 and T8132, and the board of each model).
-		chosen := append([]kv{}, deviceAdded["chosen"]...)
-		deviceAdded = map[string][]kv{"chosen": append(chosen, numbers...)}
+		// (devices.json: T8160 and T8132, and the board of each model). Preserve other
+		// node overrides in deviceAdded (such as visionOS's product/product-id).
+		next := make(map[string][]kv, len(deviceAdded)+1)
+		for k, v := range deviceAdded {
+			next[k] = append([]kv{}, v...)
+		}
+		next["chosen"] = append(next["chosen"], numbers...)
+		deviceAdded = next
 	}
 	tree := dtToNodes(dt, id)
 	// Only services the kernel implements (or that are harmless when present) are published:
@@ -515,23 +563,41 @@ func buildRegistry(dt *dtNode, camera bool) *regNode {
 	// with firmware and calibration that are not here; a touch screen that reports
 	// finished digitizer events is what the host's touches amount to. Buttons: the side
 	// and volume buttons, keys of the consumer page.
-	touch := hidService(id, "touchscreen", "Touchscreen", 0x0D, 0x04, vDict{{"DisplayIntegrated", vBool(true)}})
-	services = append(services, touch)
-	// An iPhone Duo's second panel has its own touch sensor (the device tree's multi-touch2),
-	// which backboardd ties to that panel's display by the display's identity (displayUUID,
-	// its framebuffer's IOMFBUUID): its touches land on the inner panel's scenes.
-	if cstr(m) == duoDevice {
-		services = append(services, hidService(id, "touchscreen2", "Touchscreen", 0x0D, 0x04, vDict{
-			{"DisplayIntegrated", vBool(true)}, {"displayUUID", vStr(displayUUID(dt, 1))}}))
+	// On visionOS (RealityDevice), native input uses a pointer (0x01/0x02) and keyboard
+	// (0x01/0x06) rather than a 2D touchscreen digitizer.
+	var touch *regNode
+	if vision {
+		services = append(services,
+			hidService(id, "keyboard", "Apple Internal Keyboard", 0x01, 0x06, vDict{
+				{"Built-In", vBool(false)},
+				{"Transport", vStr("USB")},
+			}),
+			hidService(id, "pointer", "Mouse", 0x01, 0x02, vDict{
+				{"Built-In", vBool(false)},
+				{"Transport", vStr("USB")},
+				{"HIDPointerAcceleration", vNum(0x10000)},
+			}),
+			hidService(id, "buttons", "Buttons", 0x0C, 0x01, nil),
+		)
+	} else {
+		touch = hidService(id, "touchscreen", "Touchscreen", 0x0D, 0x04, vDict{{"DisplayIntegrated", vBool(true)}})
+		services = append(services, touch)
+		// An iPhone Duo's second panel has its own touch sensor (the device tree's multi-touch2),
+		// which backboardd ties to that panel's display by the display's identity (displayUUID,
+		// its framebuffer's IOMFBUUID): its touches land on the inner panel's scenes.
+		if cstr(m) == duoDevice {
+			services = append(services, hidService(id, "touchscreen2", "Touchscreen", 0x0D, 0x04, vDict{
+				{"DisplayIntegrated", vBool(true)}, {"displayUUID", vStr(displayUUID(dt, 1))}}))
+		}
+		services = append(services, hidService(id, "buttons", "Buttons", 0x0C, 0x01, nil))
 	}
-	services = append(services, hidService(id, "buttons", "Buttons", 0x0C, 0x01, nil))
 	// The motion sensors: the phone's (a watch's are not fed by anything yet).
 	if !watch {
 		services = append(services, motionServices(id)...)
 		if cstr(m) == duoDevice {
 			services = append(services, hingeServices(id)...)
 		}
-		if !pad {
+		if !pad && !vision {
 			services = append(services, ringerService(id))
 		}
 	}
@@ -598,21 +664,83 @@ func buildRegistry(dt *dtNode, camera bool) *regNode {
 	}
 	// Display: the framebuffer service sits on the DeviceTree's display pipe (disp0), where
 	// IOMobileFramebuffer.framework looks for device_type and the panel properties.
-	if disp0 := find(tree, "disp0"); disp0 != nil {
+	// RealityDevice14,1 (N301AP) has no physical disp0 pipe in its DeviceTree (displays go
+	// through R1), so synthesize disp0 under arm-io for wakeboardd's V201 IOMobileFramebuffer path.
+	disp0 := find(tree, "disp0")
+	if disp0 == nil && vision {
+		if armIO := find(tree, "arm-io"); armIO != nil {
+			disp0 = &regNode{
+				name:   "disp0",
+				class:  "IOService",
+				chain:  []string{"IOService", "IORegistryEntry", "OSObject"},
+				planes: 2,
+				id:     id.take(),
+				props: vDict{
+					{"name", vData([]byte("disp0\x00"))},
+					{"device_type", vData([]byte("display-subsystem\x00"))},
+					{"compatible", vData([]byte("disp0,t8112\x00"))},
+					{"primary", vData(u32(0))},
+					{"dot-pitch-float", vData(u32(0x43100000))}, // 144.0f
+				},
+			}
+			armIO.children = append(armIO.children, disp0)
+		}
+	}
+	if disp0 != nil {
 		// V68AP has separate sensors for disp0 and dispsec. Only expose the
 		// one wired to our framebuffer. The primary ALS identifies its HID
 		// LocationID (CoreBrightness CBALSNode and CBDigitizerNode).
-		if find(tree, "multi-touch2") != nil {
+		if touch != nil && find(tree, "multi-touch2") != nil {
 			bindMainTouch(touch, disp0, find(tree, "multi-touch"), find(tree, "als"))
 		}
 		fb := &regNode{name: "disp0", class: "IOMobileFramebufferShim",
 			chain: append([]string{"IOMobileFramebufferShim", "IOMobileFramebuffer"}, base...), planes: 1, id: id.take(),
 			props: vDict{{"IOClass", vStr("IOMobileFramebufferShim")}, {"IOProviderClass", vStr("AppleARMIODevice")},
 				{"IOUserClientClass", vStr("IOMobileFramebufferUserClient")}, {"IOMFBDisplayExternal", vBool(false)}}}
-		if pad {
+		if pad || vision {
 			// One surface per swap. Keep full-screen Metal layers in the composite
 			// instead of letting MapKit take a separate plane (tiann/iDroid 94aaccb).
 			fb.props.set("IOMFBNumLayers", vDict{{"MaxNumLayers", vU32(1)}, {"FullFrameRequired", vBool(true)}})
+		}
+		if vision {
+			fb.props.set("IOFBTransform", vU32(0))
+			fb.props.set("IOMFBUUID", vStr(displayUUID(dt, 0)))
+			fb.props.set("IOMFBDisplayRefresh", vU32(60))
+			fb.props.set("DisplayAttributes", vDict{
+				{"ProductAttributes", vDict{
+					{"ManufacturerID", vStr("APP")},
+					{"LegacyManufacturerID", vU32(0x0610)},
+					{"ProductID", vU32(0xA050)},
+					{"ProductName", vStr("Virtual Display")},
+					{"SerialNumber", vU32(0)},
+					{"YearOfManufacture", vU32(2026)},
+					{"WeekOfManufacture", vU32(1)},
+					{"MaxHorizontalImageSize", vU32(23)},
+					{"MaxVerticalImageSize", vU32(13)},
+				}},
+				{"DefaultColorSpaceIsSRGB", vBool(true)},
+			})
+			fb.props.set("ColorElements", vArray{
+				vDict{
+					{"ID", vU32(1)}, {"PixelEncoding", vU32(0)}, {"Depth", vU32(8)},
+					{"Colorimetry", vU32(1)}, {"EOTF", vU32(0)}, {"DynamicRange", vU32(0)},
+					{"Range", vU32(0)}, {"Score", vU32(1)},
+				},
+			})
+			fb.props.set("TimingElements", vArray{
+				vDict{
+					{"ID", vU32(1)}, {"IsPreferred", vBool(true)}, {"IsVirtual", vBool(false)}, {"Score", vU32(1)},
+					{"HorizontalAttributes", vDict{
+						{"Active", vU32(1280)}, {"Total", vU32(1360)},
+						{"PreciseSyncRate", vU32(60 << 16)}, {"SyncRate", vU32(60 << 16)},
+					}},
+					{"VerticalAttributes", vDict{
+						{"Active", vU32(720)}, {"Total", vU32(780)},
+						{"PreciseSyncRate", vU32(60 << 16)}, {"SyncRate", vU32(60 << 16)},
+					}},
+					{"ColorModes", vArray{vU32(1)}},
+				},
+			})
 		}
 		disp0.children = append(disp0.children, fb)
 	}
@@ -936,6 +1064,9 @@ const macRegistryVersion = "mac-3\n"
 // And of an iPad's tree.
 const padRegistryVersion = "2\n"
 
+// And of an Apple Vision Pro's tree.
+const visionRegistryVersion = "vision-2\n"
+
 // stampFor is the version a registry made from this tree is stamped with.
 func stampFor(dt *dtNode) string {
 	if m, _ := dt.prop("model"); x1Model(cstr(m)) != nil {
@@ -946,6 +1077,8 @@ func stampFor(dt *dtNode) string {
 		return macRegistryVersion
 	} else if strings.HasPrefix(cstr(m), "iPad") {
 		return padRegistryVersion
+	} else if strings.HasPrefix(cstr(m), "RealityDevice") {
+		return visionRegistryVersion
 	}
 	return registryVersion
 }

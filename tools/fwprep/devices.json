@@ -228,6 +228,29 @@
    "firstStart": {"downloadGB": 5, "diskGB": 18},
    "memoryMB": 4096,
    "capabilities": {"rotation": false, "camera": false, "appInstall": false, "packages": false, "homeSwipe": false}
+  },
+  {
+   "identifier": "RealityDevice14,1",
+   "name": "Apple Vision Pro",
+   "deviceName": "Apple Vision Pro",
+   "detail": "Virtual display (V201)",
+   "family": "vision",
+   "symbol": "visionpro",
+   "board": "N301AP",
+   "chipID": 33042,
+   "boardID": 66,
+   "os": {"name": "visionOS", "version": "27.2.1", "build": "24N124"},
+   "generation": "arm64e",
+   "ipsw": {
+    "url": "https://updates.cdn-apple.com/2026FallFCS/6dde6100-c105-462d-81cc-99bdbd84de8b/Apple_Vision_Pro_27.2.1_24N124_Restore.ipsw",
+    "size": 13021336589,
+    "deviceTree": {"name": "Firmware/all_flash/DeviceTree.n301ap.im4p", "packed": 47094, "size": 47079},
+    "system": {"name": "141-17569-169.dmg.aea", "size": 12348030976}
+   },
+   "panel": {"width": 1280, "height": 720, "ppi": 144, "scale": 2},
+   "firstStart": {"downloadGB": 12, "diskGB": 40},
+   "memoryMB": 8192,
+   "capabilities": {"rotation": false, "camera": false, "appInstall": false, "packages": false, "homeSwipe": false}
   }
  ]
 }

@@ -833,8 +833,8 @@ final class ControlService: @unchecked Sendable {
                 if d.state != "Stopped" { seen = true } else if seen || uptime() > deadline - limit + 5 {
                     throw ControlError(message: "\(device.name) stopped while starting. Its window in Carryseed says why.")
                 }
-                // (An Apple Watch has no helper to say so: there, that it shows a picture.)
-                if d.web != nil, (try? fetch(d, d.family == "watch" ? "api/setup" : "api/ready"))?["ready"] as? Bool == true,
+                // (An Apple Watch or Apple Vision Pro has no helper to say so: there, that it shows a picture.)
+                if d.web != nil, (try? fetch(d, (d.family == "watch" || d.family == "vision") ? "api/setup" : "api/ready"))?["ready"] as? Bool == true,
                    (try? frame(d)) != nil {
                     return ["device": d.id, "name": d.name, "state": d.state, "running": true]
                 }
@@ -867,7 +867,7 @@ final class ControlService: @unchecked Sendable {
         let file = URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
         guard file.pathExtension.lowercased() == "ipa" else { throw ControlError(message: "`install` takes an .ipa file.") }
         guard FileManager.default.isReadableFile(atPath: file.path) else { throw ControlError(message: "Cannot read \(file.path).") }
-        guard device.family != "watch" else { throw ControlError(message: "Apps cannot be installed on Apple Watch.") }
+        guard device.family != "watch", device.family != "vision" else { throw ControlError(message: "Apps cannot be installed on \(device.name).") }
         guard let base = device.web else { throw ControlError(message: "\(device.name) is not running: `start` it first.") }
         try permit(device, "install \(file.lastPathComponent)", request, label: nil)
         show(device, ControlMark(text: "Install \(file.lastPathComponent)", from: nil, to: nil))
@@ -989,7 +989,7 @@ final class ControlService: @unchecked Sendable {
 
     private func developing(_ op: String, _ request: [String: Any]) throws -> [String: Any] {
         let device = try device(request)
-        guard device.family != "watch" else { throw ControlError(message: "Apple Watch has no development commands.") }
+        guard device.family != "watch", device.family != "vision" else { throw ControlError(message: "\(device.name) has no development commands.") }
         guard device.develop || Self.developForced else {
             throw ControlError(message: "\(device.name) is not a device to develop on: the user turns on \"Develop on this device\" in its Settings > General in Carryseed, then restarts it.")
         }
@@ -1157,7 +1157,7 @@ final class ControlService: @unchecked Sendable {
         lock.lock()
         let silent = frontSilent[device.id].map { ProcessInfo.processInfo.systemUptime - $0 < 30 } ?? false
         lock.unlock()
-        guard !silent, device.family != "watch" else { return nil }
+        guard !silent, device.family != "watch", device.family != "vision" else { return nil }
         if let bundle = (try? fetch(device, "api/front"))?["bundle"] as? String { return bundle }
         lock.lock()
         frontSilent[device.id] = ProcessInfo.processInfo.systemUptime

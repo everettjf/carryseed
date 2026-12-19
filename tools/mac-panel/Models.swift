@@ -7,7 +7,7 @@ import AppKit
 // model is called, its panel, what its first start downloads and what it can do are the
 // table's; what differs between an iPhone, an iPad and a watch as such goes by `family`.
 struct DeviceModel: Decodable, Hashable {
-    enum Family: String, Decodable { case phone, pad, watch }
+    enum Family: String, Decodable { case phone, pad, watch, vision }
     struct System: Decodable, Hashable { let name, version, build: String }
     struct Panel: Decodable, Hashable { let width, height, ppi, scale: Int }
     struct FirstStart: Decodable, Hashable { let downloadGB, diskGB: Int }
@@ -37,7 +37,14 @@ struct DeviceModel: Decodable, Hashable {
              generation, panel, download = "firstStart", memoryMB, capabilities, retired
     }
 
-    var symbol: String { family == .pad ? "ipad" : family == .watch ? "applewatch" : "iphone" }
+    var symbol: String {
+        switch family {
+        case .pad: "ipad"
+        case .watch: "applewatch"
+        case .vision: "visionpro"
+        case .phone: "iphone"
+        }
+    }
     var os: String { system.name }
     var subtitle: String { "\(title) · \(system.name) \(system.version)" }
     /// What the first start downloads from Apple and the disk the device then needs.

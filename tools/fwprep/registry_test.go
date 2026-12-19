@@ -607,3 +607,34 @@ func TestPadDisplayAndButtons(t *testing.T) {
 		t.Errorf("iPad buttons = %t, framebuffer = %t", buttons, framebuffer)
 	}
 }
+
+// Apple Vision Pro (RealityDevice14,1) synthesizes disp0 under arm-io and uses pointer + keyboard
+// + buttons HID services (no 2D touchscreen or ringer switch).
+func TestVisionDisplayAndHID(t *testing.T) {
+	dt := &dtNode{props: []dtProp{{name: "model", value: []byte("RealityDevice14,1\x00")}},
+		children: []*dtNode{{props: []dtProp{{name: "name", value: []byte("arm-io\x00")}}}}}
+	var pointer, keyboard, buttons, framebuffer bool
+	var visit func(*regNode)
+	visit = func(n *regNode) {
+		switch n.name {
+		case "pointer":
+			pointer = true
+		case "keyboard":
+			keyboard = true
+		case "buttons":
+			buttons = true
+		case "touchscreen", "ringer":
+			t.Errorf("visionOS unexpectedly registered %q", n.name)
+		}
+		if n.class == "IOMobileFramebufferShim" {
+			framebuffer = true
+		}
+		for _, child := range n.children {
+			visit(child)
+		}
+	}
+	visit(buildRegistry(dt, false))
+	if !pointer || !keyboard || !buttons || !framebuffer {
+		t.Errorf("vision pointer=%t keyboard=%t buttons=%t framebuffer=%t", pointer, keyboard, buttons, framebuffer)
+	}
+}

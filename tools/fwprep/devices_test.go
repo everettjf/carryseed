@@ -22,10 +22,10 @@ func TestModelTable(t *testing.T) {
 		if !ok {
 			t.Errorf("%s: unknown generation %q", m.Identifier, m.Generation)
 		}
-		if !slices.Contains([]string{"phone", "pad", "watch"}, m.Family) {
+		if !slices.Contains([]string{"phone", "pad", "watch", "vision"}, m.Family) {
 			t.Errorf("%s: family %q", m.Identifier, m.Family)
 		}
-		for family, prefix := range map[string]string{"phone": "iPhone", "pad": "iPad", "watch": "Watch"} {
+		for family, prefix := range map[string]string{"phone": "iPhone", "pad": "iPad", "watch": "Watch", "vision": "RealityDevice"} {
 			if (m.Family == family) != strings.HasPrefix(m.Identifier, prefix) {
 				t.Errorf("%s: family %q does not match the identifier", m.Identifier, m.Family)
 			}
@@ -33,7 +33,7 @@ func TestModelTable(t *testing.T) {
 		if m.Name == "" || m.Board == "" || m.OS.Name == "" || m.OS.Version == "" || m.OS.Build == "" {
 			t.Errorf("%s: a name is missing", m.Identifier)
 		}
-		if p := m.Panel; p.Width <= 0 || p.Height <= p.Width || p.PPI < 100 || (p.Scale != 2 && p.Scale != 3) {
+		if p := m.Panel; p.Width <= 0 || p.Height <= 0 || (m.Family != "vision" && p.Height <= p.Width) || p.PPI < 100 || (p.Scale != 2 && p.Scale != 3) {
 			t.Errorf("%s: panel %+v", m.Identifier, p)
 		}
 		tree := m.IPSW.DeviceTree
@@ -64,8 +64,8 @@ func TestModelTable(t *testing.T) {
 		if len(slices.Compact(names)) != len(names) || m.IPSW.System.Size == 0 || int64(sum) >= m.IPSW.Size {
 			t.Errorf("%s: members %v of %d bytes in an IPSW of %d", m.Identifier, names, sum, m.IPSW.Size)
 		}
-		if (m.Family == "watch") != (m.IPSW.Cryptex == nil) {
-			t.Errorf("%s: only a watch has no OS cryptex", m.Identifier)
+		if (m.Family == "watch" || m.Family == "vision") != (m.IPSW.Cryptex == nil) {
+			t.Errorf("%s: only watch and vision have no OS cryptex", m.Identifier)
 		}
 		x1 := m.Generation == x1Generation
 		if x1 != (m.IPSW.Exclave != nil) || x1 != (len(gen.CPUFeatures) > 0) || (x1 && m.ChipID != 0x8160) {
@@ -149,7 +149,7 @@ func TestGenerationOfATree(t *testing.T) {
 		if x1 && (!bytes.Equal([]byte(chip.(vData)), u32(m.ChipID)) || !bytes.Equal([]byte(board.(vData)), u32(m.BoardID))) {
 			t.Errorf("%s: chip %v, board %v", m.Identifier, chip, board)
 		}
-		want := map[string]string{"phone": registryVersion, "pad": padRegistryVersion, "watch": watchRegistryVersion}[m.Family]
+		want := map[string]string{"phone": registryVersion, "pad": padRegistryVersion, "watch": watchRegistryVersion, "vision": visionRegistryVersion}[m.Family]
 		if x1 {
 			want = "duo-3\n" // what the Duo's roots on disk carry
 		}

@@ -248,7 +248,7 @@ final class HomeWindow: NSObject, NSWindowDelegate, NSTableViewDelegate, NSTable
         create.bezelColor = .controlAccentColor
         create.keyEquivalent = "\r"
         let note = NSTextField(wrappingLabelWithString:
-            "Choose an iPhone, iPhone Duo, iPad or Apple Watch. Each one downloads its system from Apple "
+            "Choose an iPhone, iPhone Duo, iPad, Apple Watch or Apple Vision Pro. Each one downloads its system from Apple "
             + "the first time it starts.")
         note.font = .systemFont(ofSize: 12)
         note.textColor = .secondaryLabelColor
@@ -742,7 +742,7 @@ private final class NewDeviceSheet: NSObject, NSTextFieldDelegate {
         list.orientation = .vertical
         list.alignment = .leading
         list.spacing = 6
-        for (family, heading) in [(DeviceModel.Family.phone, "iPhone"), (.pad, "iPad"), (.watch, "Apple Watch")] {
+        for (family, heading) in [(DeviceModel.Family.phone, "iPhone"), (.pad, "iPad"), (.watch, "Apple Watch"), (.vision, "Apple Vision Pro")] {
             let models = DeviceModel.offered.filter { $0.family == family }
             guard !models.isEmpty else { continue }
             let header = NSTextField(labelWithString: heading)

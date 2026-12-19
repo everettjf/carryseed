@@ -84,6 +84,14 @@ func prepareData(root, ikernel string, lockscreen bool) error {
 			return err
 		}
 	}
+	// On visionOS, UXM blocks waiting for the absent IR-camera control expert unless
+	// RealityCameraUXMPlugin.plugin is denied (verified on RealityDevice14,1 24N124).
+	if isVision(root) {
+		if err := writePlist(filepath.Join(v, "mobile/Library/Preferences/com.apple.userexperiencemanagerd.plist"), map[string]any{
+			"PluginDenyList": []any{"RealityCameraUXMPlugin.plugin"}}); err != nil {
+			return err
+		}
+	}
 	// No lock screen: the phone is a window on an Android device, which has its own. With
 	// SpringBoard's SBDontLockEver the boot ends at the Home Screen, the screen stays on (no
 	// auto-lock) and the side button does not lock. Set as a managed preference of the user
@@ -120,7 +128,7 @@ func prepareData(root, ikernel string, lockscreen bool) error {
 	if err := ensureOwnJobs(root); err != nil {
 		return err
 	}
-	return disableDaemons(filepath.Join(v, "db/com.apple.xpc.launchd"), isWatch(root))
+	return disableDaemons(filepath.Join(v, "db/com.apple.xpc.launchd"), isWatch(root), isVision(root))
 }
 
 // Auto-removable optional wallpaper proxy apps (no Home Screen icons) that PosterBoard
@@ -502,7 +510,7 @@ func makeDisk(root, ikernel string) error {
 // enabled makes launchd hold their MachServices while respawning them every 10 s, stalling
 // clients such as appstored (45 s SystemAppMigrator timeout) and generating crash loops
 // during boot. Labels the system has disabled itself are kept.
-func disableDaemons(dir string, watch bool) error {
+func disableDaemons(dir string, watch, vision bool) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
@@ -521,7 +529,7 @@ func disableDaemons(dir string, watch bool) error {
 	for _, label := range launchdReenabledLabels {
 		delete(disabled, label)
 	}
-	for _, label := range disabledLabels(watch) {
+	for _, label := range disabledLabels(watch, vision) {
 		disabled[label] = true
 	}
 	b, err := plist.MarshalIndent(disabled, plist.XMLFormat, "\t")

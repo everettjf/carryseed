@@ -2627,6 +2627,14 @@ void input_from_host(const hostlink::Input& in) {
       const uint32_t fi = in.a;
       const float cx = in.x < 0 ? 0 : in.x > 1 ? 1 : in.x;
       const float cy = in.y < 0 ? 0 : in.y > 1 ? 1 : in.y;
+      if (identity::vision()) {
+        if (fi != 0) return;
+        const uint32_t btn = (in.b == 0 || in.b == 1) ? 1u : 0u;
+        g_pointer_buttons = btn;
+        g_pointer_source = in.source;
+        pointer_from_host(*p, cx, cy, btn, in.time_ns, /*absolute=*/true);
+        return;
+      }
       auto rotate_delta = [](double raw_dx, double raw_dy, double* out_dx, double* out_dy) {
         if (g_touch_rotate == 90) { *out_dx = -raw_dy; *out_dy = raw_dx; }
         else if (g_touch_rotate == 180) { *out_dx = -raw_dx; *out_dy = -raw_dy; }

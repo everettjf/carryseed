@@ -101,6 +101,7 @@ const Entry kEntries[] = {
     // play, where told otherwise they did not (cameracaptured's VideoToolbox opens the service
     // all the same).
     {"kern.hv_vmm_present", {0}, [] {
+       if (identity::vision()) return i32(1);
        if (!identity::ios()) return i32(0);
        if (strcmp(g_exe_path, "/usr/sbin/bluetoothd") == 0) return i32(1);
        return i32(vt::told_virtual());

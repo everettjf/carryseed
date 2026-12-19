@@ -1,0 +1,87 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?=E9=BB=91=E6=9B=9C=E7=8C=AB?=
+ <onyxaxis@snesite.onmicrosoft.com>
+Date: Sun, 20 Dec 2026 00:50:09 +0800
+Subject: [PATCH] metal: refuse tile dispatches, which have no tile pipeline
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+With the nil-pipeline guard in place, visionOS still left a black screen on
+Apple silicon: gpu-host died with SIGSEGV (KERN_INVALID_ADDRESS at 0x310) in
+AGX's bindTilePipelineResources under -[...RenderContext dispatchThreadsPerTile:].
+
+The guest's device makes no tile pipeline (newRenderPipelineStateWithTileDescriptor:
+answers nil), so dispatchThreadsPerTile: and its region variants reach the host
+with no tile pipeline, or a vertex/fragment pipeline, bound, and AGX faults.
+With gpu-host gone, the panel link stopped updating and backboardd's command
+buffers failed.
+
+Refuse the three tile dispatch ops on the Metal render encoder, as the guest
+bundle already does for tile dispatches over a region, and expect refusals in
+the tile_dispatches test.
+
+Signed-off-by: 黑曜猫 <onyxaxis@snesite.onmicrosoft.com>
+---
+ .../reims-vgpu-metal/src/gpu/encode_render.rs | 20 +++++++++++++++----
+ 1 file changed, 16 insertions(+), 4 deletions(-)
+
+diff --git a/crates/reims-vgpu-metal/src/gpu/encode_render.rs b/crates/reims-vgpu-metal/src/gpu/encode_render.rs
+index 9d3a9d0c7a7b3aa6884fb1336a60bb6ebe7c7fcd..9fb4834b9c16b06257e839a77843402b9b322a7e 100644
+--- a/crates/reims-vgpu-metal/src/gpu/encode_render.rs
++++ b/crates/reims-vgpu-metal/src/gpu/encode_render.rs
+@@ -79,6 +79,17 @@ impl reims_vgpu_vulkan::core::platform::render::RenderEncoder<MetalPlatform>
+         reason = "`useHeaps:count:` and `useResources:count:usage:` are the selectors the guest encodes"
+     )]
+     fn encode(&self, on: OnFault, cmd: RenderCmd<'_, MetalPlatform>) -> RaiseResult<Encoded> {
++        // The guest's device makes no tile pipeline (its tile pipeline create answers nil), so a
++        // tile dispatch arrives with no tile pipeline, or a vertex/fragment one, bound: AGX then
++        // faults in bindTilePipelineResources and gpu-host dies (SIGSEGV at 0x310). Refuse them.
++        if matches!(
++            cmd,
++            RenderCmd::DispatchThreadsPerTile { .. }
++                | RenderCmd::DispatchThreadsPerTileInRegion { .. }
++                | RenderCmd::DispatchThreadsPerTileInRegionIndex { .. }
++        ) {
++            return Ok(Encoded::REFUSED);
++        }
+         if !self.pipeline_bound.load(std::sync::atomic::Ordering::Relaxed)
+             && matches!(
+                 cmd,
+@@ -1977,7 +1988,8 @@ mod tests {
+ 
+     /// dispatchThreadsPerTile:, dispatchThreadsPerTile:inRegion: (SPI) and
+     /// dispatchThreadsPerTile:inRegion:withRenderTargetArrayIndex: (SPI, a 32-bit index) with a
+-    /// tile pipeline bound (AGX faults without one)
++    /// tile pipeline bound: refused, since AGX faults without a tile pipeline and the guest's
++    /// device makes none
+     #[test]
+     fn tile_dispatches() {
+         let k = kit();
+@@ -1999,7 +2011,7 @@ mod tests {
+         );
+         let t = MtlSize::new(x.tile_width(), x.tile_height(), 1);
+         let region = MtlRegion::new(MtlOrigin::new(0, 0, 0), MtlSize::new(16, 16, 1));
+-        assert!(
++        assert!(!
+             x.encode(
+                 OnFault::Return,
+                 RenderCmd::DispatchThreadsPerTile {
+@@ -2009,7 +2021,7 @@ mod tests {
+             .unwrap()
+             .recorded()
+         );
+-        assert!(
++        assert!(!
+             x.encode(
+                 OnFault::Return,
+                 RenderCmd::DispatchThreadsPerTileInRegion {
+@@ -2020,7 +2032,7 @@ mod tests {
+             .unwrap()
+             .recorded()
+         );
+-        assert!(
++        assert!(!
+             x.encode(
+                 OnFault::Return,
+                 RenderCmd::DispatchThreadsPerTileInRegionIndex {
