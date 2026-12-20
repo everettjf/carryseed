@@ -20,6 +20,13 @@ Weather (no forecasts; see below), iTunes Store.
 **Partly**: Field Test (no SIM); Continuity and Xcode Previews (they serve a Mac or Xcode and show an
 empty screen on their own).
 
+**On an iPhone Duo's outer screen, the location prompt's map is black.** The small map in
+"Allow … to use your location?" draws on the inner screen but is black on the outer one, whether
+the prompt opens there or the phone is folded with it open (the rest of the prompt draws). The
+prompt is a remote view of CoreLocation's extension, whose map layer is given a drawable of 0x0
+there; on the inner screen its scene moves screens and is laid out again. Not the cause: the
+outer display's IOMFBUUID, and one layer per swap. The cause is not found yet.
+
 **The Maps widget's map was black** (and every picture of a map that MapKit's snapshot service
 makes: `MKMapSnapshotter` in an app gave a black picture too). Fixed in 0.9.5. The service
 draws the map into a surface with the GPU and hands the surface to the process that asked,
