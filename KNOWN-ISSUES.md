@@ -234,9 +234,11 @@ Also known:
   iPad starts and is started again by iOS before Camera can be opened. Seen once and not again: in
   the session right after an iPad mini's first start, the preview went black after a switch to
   the front camera (photos and recordings still saved); restarting the iPad cleared it.
-- The iPhone 18 Pro (since 0.6.10) and iPhone Duo need a Mac whose processor has the
-  instructions their iOS is built with (the CSSC extension: an M5 or later); on other Macs New
-  Device shows them as unavailable. Up to 0.8.13 they asked for the PAuth_LR extension too, which
+- The iPhone 18 Pro (since 0.6.10) and iPhone Duo are built for processors with the CSSC
+  extension (an M5 or later). Up to 0.10.27 other Macs could not run them; since 0.10.28 the
+  system's libraries get a branch to older instructions in place of each CSSC one (some 680,000,
+  made at the first start on such a Mac), and ikernel works out any other. Contributors ran the
+  Duo on an M1 Max and both on an M4 Pro; the project checked the branches on an M6. Up to 0.8.13 they asked for the PAuth_LR extension too, which
   only the M6 has, and a Mac with an M5 was turned away; since 0.8.14 Carryseed puts plain
   instructions in the place of that extension's and of CPA's (some 26 million in the system's
   libraries), which do the same where pointer signing is off, as it is here. That was checked

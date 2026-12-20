@@ -8,9 +8,9 @@ from source for development is in [building.md](building.md).
 
 ## What you need
 
-- An Apple silicon Mac with macOS 27 or newer. The iPhone 18 Pro and iPhone Duo
-  need an M5 or later (see [Which models your Mac can run](#several-devices)); the other
-  models run on any Apple silicon Mac.
+- An Apple silicon Mac with macOS 27 or newer. Every model runs on any Apple silicon
+  Mac; the iPhone 18 Pro and iPhone Duo run best on an M5 or later (see
+  [Which models your Mac can run](#several-devices)).
 - About 40 GB of free disk space and an internet connection for first setup.
 
 ## Set up
@@ -60,8 +60,8 @@ models you can add; each says what its first start downloads:
 | Model | System | Notes |
 | --- | --- | --- |
 | iPhone 14 | iOS 27.2.1 | Any Apple silicon Mac. Camera, rotation, packages and tweaks. |
-| iPhone 18 Pro | iOS 27.2.1 | Needs a Mac with an M5 or later (see below). 1206×2622. Camera. No packages. |
-| iPhone Duo | iOS 27.2.1 | Needs a Mac with an M5 or later. Folds and unfolds (see below). Camera on the outer screen. |
+| iPhone 18 Pro | iOS 27.2.1 | Any Apple silicon Mac; best on an M5 or later (see below). 1206×2622. Camera. No packages. |
+| iPhone Duo | iOS 27.2.1 | Any Apple silicon Mac; best on an M5 or later. Folds and unfolds (see below). Camera on the outer screen. |
 | iPad mini | iPadOS 27.2.1 | Any Apple silicon Mac. 6th generation, Wi-Fi. |
 | iPad Air | iPadOS 27.2.1 | Any Apple silicon Mac. 11-inch (M4), Wi-Fi, 1640×2360. |
 | Apple Watch Series 9 | watchOS 27.2 | Any Apple silicon Mac. |
@@ -74,15 +74,19 @@ other models:
 
 | Mac's chip | iPhone 14, iPads, Apple Watch, Apple Vision Pro | iPhone 18 Pro, iPhone Duo | What the chip lacks |
 | --- | --- | --- | --- |
-| M1, M2, M3, M4 | Yes | **No** | CSSC, PAuth_LR, CPA |
+| M1, M2, M3, M4 | Yes | Yes, since 0.10.28 | CSSC, PAuth_LR, CPA (Carryseed replaces them) |
 | M5 | Yes | Yes, since 0.8.14 | PAuth_LR, CPA (Carryseed replaces them) |
 | M6 | Yes | Yes | Nothing |
 
 - **CSSC** (Armv8.9: `abs`, `cnt`, `ctz`, `smax`, `smin`, `umax`, `umin` on
-  general registers) is the one that decides. This generation's system
-  libraries use it in some 680,000 places and there is no single older
-  instruction that does the same, so a chip without it (M1 to M4) cannot run
-  these two models.
+  general registers) is used in some 680,000 places in this generation's
+  system libraries, and no single older instruction does the same. Since
+  0.10.28, on a chip without it (M1 to M4), Carryseed puts a branch in each
+  place to a few older instructions that do the same and branch back. It does
+  that once, at the first start of such a device on such a Mac, which takes a
+  little longer; a CSSC instruction outside the system's libraries is worked
+  out by Carryseed itself, which is slower. Before 0.10.28 these two models
+  needed an M5 or later.
 - **PAuth_LR** (Armv9.5: `pacibsppc`, `autibsppc`, `retabsppc`, which sign a
   return address together with the place that signed it) and **CPA** (Armv9.5:
   `addpt`, `subpt`, `maddpt`, `msubpt`, checked pointer arithmetic) are used
@@ -91,13 +95,12 @@ other models:
   place, which do the same here because pointer signing is off; that is what
   lets an M5 in. Before 0.8.14 these two models needed an M6.
 
-Carryseed asks the Mac itself and keeps no list of chips: on a Mac that
-cannot run a model, New Device dims it with "Needs a newer Mac", and a device
-of such a model copied from another Mac does not start. To ask yourself, run
+Carryseed asks the Mac itself and keeps no list of chips. To ask yourself, run
 `sysctl hw.optional.arm.FEAT_CSSC` in Terminal: `1` means the iPhone 18 Pro
-and iPhone Duo will run. The project has checked the M6; the M5 has not been
-tried by the project itself yet, so if a device does not start there, please
-open an issue.
+and iPhone Duo run their system's instructions as they are. The project has
+checked the M6; contributors have run the iPhone Duo on an M1 Max and both
+models on an M4 Pro. If a device does not start on your Mac, please open an
+issue.
 
 **Location** in New Device says where the device's disk goes. It is Carryseed's
 own folder on this Mac unless you pick **Choose…** and a folder, on an external
