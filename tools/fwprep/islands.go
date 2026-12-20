@@ -301,8 +301,11 @@ func islandCSSC(dir string, hasCSSC bool) error {
 		if hi > regionEnd {
 			hi = regionEnd
 		}
-		if lo < dynHi && dynLo < hi { // the dynamic region ikernel makes
-			if dynLo-lo > hi-dynHi {
+		if lo < dynHi && dynLo < hi { // the dynamic region ikernel makes: the larger side of it
+			if dynLo <= lo && dynHi >= hi {
+				continue
+			}
+			if dynLo > lo && (dynHi >= hi || dynLo-lo > hi-dynHi) {
 				hi = dynLo &^ (islandAlign - 1)
 			} else {
 				lo = (dynHi + islandAlign - 1) &^ (islandAlign - 1)
@@ -397,6 +400,11 @@ func islandCSSC(dir string, hasCSSC bool) error {
 		size := (g.next - g.lo + islandAlign - 1) &^ (islandAlign - 1)
 		segs = append(segs, seg{g.lo, size, foff})
 		foff += size
+	}
+	// The mapping table lies in the header's page, after 0x200: past its end it would be the
+	// first island's code.
+	if len(segs) > (islandAlign-0x200)/32 {
+		return fmt.Errorf("CSSC islands: %d gaps used, the header holds %d", len(segs), (islandAlign-0x200)/32)
 	}
 	out := make([]byte, foff)
 	copy(out, "dyld_v1 idroid-islands")
