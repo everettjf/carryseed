@@ -7,6 +7,7 @@ import CoreLocation
 import Darwin
 import IOKit.hidsystem
 import QuartzCore
+import struct SwiftUI.UnevenRoundedRectangle
 import UniformTypeIdentifiers
 
 // Little-endian wire values from kernel/hostlink.h.
@@ -1574,7 +1575,22 @@ private final class PanelView: NSView {
         screenLayer.bounds = CGRect(origin: .zero, size: turn == 0 ? rect.size : CGSize(width: rect.height, height: rect.width))
         screenLayer.position = CGPoint(x: rect.midX, y: rect.midY)
         screenLayer.setAffineTransform(CGAffineTransform(rotationAngle: CGFloat(turn) * .pi / 2))
-        screenLayer.cornerRadius = min(rect.width, rect.height) * 0.12
+        if vm.device.model.hasHinge {
+            // Duo display radii in points (CoreSimulator device profile). The hinge is on the left.
+            if spread == nil, rect.width > 0, rect.height > 0 {
+                let scale = rect.width * vm.device.model.scale / vm.device.model.pixels.width
+                let outline = UnevenRoundedRectangle(topLeadingRadius: 8 * scale, bottomLeadingRadius: 8 * scale,
+                                                     bottomTrailingRadius: 59 * scale, topTrailingRadius: 59 * scale)
+                let mask = screenLayer.mask as? CAShapeLayer ?? CAShapeLayer()
+                mask.frame = screenLayer.bounds
+                mask.path = outline.path(in: mask.bounds).cgPath
+                screenLayer.mask = mask
+            } else {
+                screenLayer.mask = nil
+            }
+        } else {
+            screenLayer.cornerRadius = min(rect.width, rect.height) * 0.12
+        }
         placeHostLayer()
         layoutLeaves(in: rect)
         CATransaction.commit()
@@ -1659,7 +1675,7 @@ private final class PanelView: NSView {
             leaf.clip.transform = CATransform3DIdentity
             leaf.clip.bounds = CGRect(x: 0, y: 0, width: whole.width / 2, height: whole.height)
             leaf.clip.position = CGPoint(x: rect.width / 2, y: rect.height / 2)
-            leaf.clip.cornerRadius = min(whole.width, whole.height) * 0.12
+            leaf.clip.cornerRadius = 55 * vm.device.model.scale * whole.height / displaySize.height
             leaf.clip.transform = CATransform3DMakeRotation(left ? a : -a, 0, 1, 0)
             // The whole picture, its middle on the crease.
             leaf.picture.setAffineTransform(.identity)
