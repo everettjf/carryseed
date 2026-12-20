@@ -46,6 +46,7 @@ namespace identity {
 unsigned display_scale() { return 2; }
 bool mac() { return false; }
 bool vision() { return false; }
+bool tv() { return false; }
 const Identity& get() {
   static Identity i;
   return i;
