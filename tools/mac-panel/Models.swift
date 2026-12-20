@@ -67,10 +67,8 @@ struct DeviceModel: Decodable, Hashable {
     /// Why this Mac cannot run the model, or nil where it can.
     var unavailable: String? {
         guard !missingCPUFeatures.isEmpty else { return nil }
-        // The table's sysctl names as people know them: FEAT_CSSC is the M5's and later's.
         let names = missingCPUFeatures.map { $0.replacingOccurrences(of: "FEAT_", with: "") }.joined(separator: ", ")
-        let chip = missingCPUFeatures == ["FEAT_CSSC"] ? "Needs a Mac with an M5 or later" : "Needs a newer Mac"
-        return "\(chip): this Mac’s chip lacks the \(names) instructions this \(os) is built with."
+        return "Needs a newer Mac: this Mac’s chip lacks the \(names) instructions this \(os) is built with."
     }
 
     // MARK: The table

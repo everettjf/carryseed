@@ -82,6 +82,7 @@ uint32_t be32(const uint8_t* p) { return (uint32_t(p[0]) << 24) | (uint32_t(p[1]
 uint64_t be64(const uint8_t* p) { return (uint64_t(be32(p)) << 32) | be32(p + 4); }
 
 bool is_subcache(const char* name) {
+  if (g_cache_name == kArm64eX1 && !strcmp(name, "dyld_shared_cache_arm64e_x1.idroid-islands")) return true;
   size_t n = strlen(g_cache_name);
   if (strncmp(name, g_cache_name, n) != 0 || name[n] != '.') return false;
   const char* suffix = name + n + 1;

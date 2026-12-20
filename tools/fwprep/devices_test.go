@@ -68,8 +68,8 @@ func TestModelTable(t *testing.T) {
 			t.Errorf("%s: only watch and vision have no OS cryptex", m.Identifier)
 		}
 		x1 := m.Generation == x1Generation
-		if x1 != (m.IPSW.Exclave != nil) || x1 != (len(gen.CPUFeatures) > 0) || (x1 && m.ChipID != 0x8160) {
-			t.Errorf("%s: the x1 generation's models, and only they, have an ExclaveOS image, T8160 and CPU features to ask for", m.Identifier)
+		if x1 != (m.IPSW.Exclave != nil) || len(gen.CPUFeatures) != 0 || (x1 && m.ChipID != 0x8160) {
+			t.Errorf("%s: expected ExclaveOS and T8160 for x1 and no extra CPU requirements", m.Identifier)
 		}
 		if got := len(firmwares[m.Identifier].members()); got != len(names)+1 {
 			t.Errorf("%s: install reads %d members, the table has %d", m.Identifier, got, len(names)+1)

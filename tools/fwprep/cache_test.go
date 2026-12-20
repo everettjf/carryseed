@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/binary"
 	"encoding/hex"
 	"maps"
@@ -825,5 +826,52 @@ func TestRefreshPlainNewer(t *testing.T) {
 		if got := read(); !slices.Equal(got, []uint32{0xDAC1A7FE, 0x552001BF, 0x9A083679, 0xDAC1A7FE}) {
 			t.Errorf("%s: gone through twice: %#08x", c.name, got)
 		}
+	}
+}
+
+func TestX1CSSC(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, arm64eCache+"_x1")
+	b := patchCacheFile(0x1000)
+	le.PutUint64(b[0xe8:], 0x20000)
+	le.PutUint32(b[0x40+28:], 5)
+	h := b[0x1000:]
+	le.PutUint32(h, machMagic64)
+	le.PutUint32(h[4:], cpuTypeArm64)
+	le.PutUint32(h[16:], 1)
+	le.PutUint32(h[20:], 152)
+	le.PutUint32(h[32:], lcSegment64)
+	le.PutUint32(h[36:], 152)
+	le.PutUint32(h[32+64:], 1)
+	section := h[32+72:]
+	le.PutUint64(section[32:], 0x10200)
+	le.PutUint64(section[40:], 4)
+	le.PutUint32(section[64:], sectInstrPure)
+	le.PutUint32(h[0x200:], 0xdac01820) // CTZ X0, X1
+	if err := os.WriteFile(path, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := islandCSSC(dir, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, islandFile)); !os.IsNotExist(err) {
+		t.Fatalf("unexpected islands on a host with CSSC: %v", err)
+	}
+	if native, err := os.ReadFile(path); err != nil || !bytes.Equal(native, b) {
+		t.Fatalf("native CSSC cache changed: %v", err)
+	}
+	for range 2 {
+		if err := islandCSSC(dir, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cache, err := os.ReadFile(path)
+	if err != nil || le.Uint32(cache[0x1200:]) != branch(0x10200, 0x14000) {
+		t.Fatalf("missing branch to island: %v", err)
+	}
+	code, err := os.ReadFile(filepath.Join(dir, islandFile))
+	if err != nil || len(code) < islandAlign+12 || le.Uint32(code[islandAlign:]) != 0xdac00020 ||
+		le.Uint32(code[islandAlign+4:]) != 0xdac01000 || le.Uint32(code[islandAlign+8:]) != branch(0x14008, 0x10204) {
+		t.Fatalf("expected RBIT, CLZ and branch back: %v", err)
 	}
 }

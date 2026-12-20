@@ -7,17 +7,42 @@
 #include <vector>
 
 #include "../../kernel/plain_forms.h"
+#include "../../kernel/cssc.h"
 
 using namespace idroid::plain_forms;
 
 namespace {
 
 int g_fails;
-
 void check(bool ok, const char* what) {
   printf("  %-60s %s\n", what, ok ? "ok" : "FAIL");
   if (!ok) ++g_fails;
 }
+
+void test_cssc() {
+  struct Context { uint64_t regs[31], pc; };
+  auto run = [](uint32_t insn, uint64_t a, uint64_t b, uint64_t want, const char* name) {
+    Context m{{0, a, b}, 0};
+    check(idroid::isa_compat::emulate_cssc(insn, m) && m.pc == 4 && m.regs[0] == want, name);
+  };
+  run(0xdac02020, 1ull << 63, 0, 1ull << 63, "ABS INT64_MIN");
+  run(0x5ac02020, -3, 0, 3, "ABS W");
+  run(0xdac01c20, -1, 0, 64, "CNT X");
+  run(0x5ac01820, 1ull << 40, 0, 32, "CTZ W zero");
+  run(0x9ac26020, -1, 2, 2, "SMAX");
+  run(0x9ac26420, -1, 2, -1, "UMAX");
+  run(0x1ac26820, -1, 2, 0xffffffff, "SMIN W zero extends");
+  run(0x9ac26c20, -1, 2, 2, "UMIN");
+  run(0x91c3fc20, -2, 0, -1, "SMAX #-1");
+  run(0x91c7fc20, 1, 0, 255, "UMAX #255");
+  run(0x91ca0020, 0, 0, -128, "SMIN #-128");
+  run(0x91cc0020, 3, 0, 0, "UMIN #0");
+  run(0xdac01fe0, 3, 0, 0, "CNT XZR");
+  Context m{{42}, 0};
+  check(idroid::isa_compat::emulate_cssc(0xdac0201f, m) && m.regs[0] == 42, "ABS to XZR");
+  check(!idroid::isa_compat::emulate_cssc(0xdac01020, m) && m.pc == 4, "leave CLZ alone");
+}
+
 
 struct Case {
   const char* name;
@@ -181,6 +206,7 @@ void test_ranges() {
 }  // namespace
 
 int main() {
+  test_cssc();
   test_cases("without PAuth", kPauth, {.address_pac = true, .rcpc = false});
   test_cases("without RCpc", kRcpc, {.address_pac = false, .rcpc = true});
   test_cases("without PAuth_LR", kPauthLR, {.address_pac = false, .rcpc = false, .pauth_lr = true});

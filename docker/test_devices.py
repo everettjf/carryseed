@@ -77,7 +77,7 @@ class ModelTableTests(unittest.TestCase):
         table = json.loads(devices.table_path().read_text())
         census = (REPO / "fw/isa_census.py").read_text()
         self.assertEqual(table["generations"]["arm64e"]["cpuFeatures"], [])
-        self.assertEqual(table["generations"]["arm64e_x1"]["cpuFeatures"], ["FEAT_CSSC"])
+        self.assertEqual(table["generations"]["arm64e_x1"]["cpuFeatures"], [])
         for generation in table["generations"].values():
             for feature in generation["cpuFeatures"]:
                 self.assertIn(f'"{feature}"', census)
