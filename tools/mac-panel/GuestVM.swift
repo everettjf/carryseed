@@ -320,10 +320,12 @@ final class GuestVM: NSObject {
         return [kind, develop].compactMap { $0 }.joined(separator: ",").nilIfEmpty
     }
 
-    // App-wide, read at each VM start. Follow the fastest screen unless explicitly set.
-    static var refresh: Int {
+    // Read at each VM start. An explicit app-wide choice takes precedence.
+    static func refresh(for model: DeviceModel) -> Int {
         let chosen = UserDefaults.standard.integer(forKey: "displayRefresh")
         if chosen == 60 || chosen == 120 { return chosen }
+        // Duo's Home Screen draws on alternate beats during a drag on either display.
+        if model.hasHinge { return 120 }
         return NSScreen.screens.contains { $0.maximumFramesPerSecond >= 120 } ? 120 : 60
     }
 
@@ -528,7 +530,7 @@ private final class GPUBoot {
             env["CARRYSEED_DISPLAY"] = "\(sockets)/display.sock"
             env["CARRYSEED_DEVICE"] = model.identifier
             env["CARRYSEED_MODE"] = "\(Int(model.pixels.width))x\(Int(model.pixels.height))"
-            if env["CARRYSEED_REFRESH"] == nil { env["CARRYSEED_REFRESH"] = String(GuestVM.refresh) }
+            if env["CARRYSEED_REFRESH"] == nil { env["CARRYSEED_REFRESH"] = String(GuestVM.refresh(for: model)) }
             // (Set already: a test's choice, which leaves Settings' as they are.)
             if env["CARRYSEED_PACKAGES"] == nil { env["CARRYSEED_PACKAGES"] = packages }
             vm.environment = env
