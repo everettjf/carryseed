@@ -18,6 +18,7 @@
 //	fwprep drawing -root DIR -accelerated=false|true         WebKit drawing (drawing.go)
 //	fwprep jb -root DIR -cache DIR [-offline]                 the rootless packages (jb.go)
 //	fwprep ls IMAGE.aea [PATH], extract, decrypt              looking into the images
+//	fwprep ota OTA.aea DIR [DEVICETREE]                      an OTA's System volume (ota.go)
 //
 // Progress goes to stdout, one line at a time, for the app to show:
 //
@@ -50,6 +51,8 @@ func main() {
 		err = registryCmd(os.Args[2:])
 	case "data":
 		err = dataCmd(os.Args[2:])
+	case "ota":
+		err = otaCmd(os.Args[2:])
 	case "decrypt":
 		err = decryptCmd(os.Args[2:])
 	case "job":
@@ -76,6 +79,7 @@ func usage() {
        fwprep ls IMAGE [PATH]
        fwprep extract IMAGE DEST [PATH]
        fwprep decrypt IMAGE.aea OUT
+       fwprep ota OTA.aea DIR [DEVICETREE]
        fwprep cache [-from SRC | -patch-only] [-ldar] [-nopauth] DIR
        fwprep camera ROOT PROVIDER CAPABILITIES.json
        fwprep registry DEVICETREE OUT.bin

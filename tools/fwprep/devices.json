@@ -7,6 +7,9 @@
   "(api.ipsw.me/v4/device/MODEL), the member names are the Info.Path entries of each IPSW's",
   "BuildManifest.plist (OS, Cryptex1,SystemOS, Ap,ExclaveOS, DeviceTree), and the member sizes are",
   "the IPSW's zip directory's (deviceTree.packed as stored, deviceTree.size inflated).",
+  "ota: for a model Apple publishes no IPSW of (the Apple TV), the full OTA update that Apple's",
+  "update service (gdmf.apple.com) offers it: its address, size and SHA-1 (the asset's _Measurement),",
+  "the device tree's path and size in it; its chip and board numbers are its update's (ApChipID, ApBoardID).",
   "panel: Apple's published sizes; for iPhone19,2 and iPhone19,3 the height, scale and pixels an",
   "inch are their device trees' (product/artwork-device-subtype, artwork-scale-factor, disp0's",
   "dot-pitch-float) and the width that of Apple's screens of that height (1206 x 2622, 1320 x 2868),",
@@ -250,6 +253,29 @@
    "panel": {"width": 2560, "height": 1440, "ppi": 288, "scale": 2},
    "firstStart": {"downloadGB": 12, "diskGB": 40},
    "memoryMB": 8192,
+   "capabilities": {"rotation": false, "camera": false, "appInstall": false, "packages": false, "homeSwipe": false}
+  },
+  {
+   "identifier": "AppleTV14,1",
+   "name": "Apple TV 4K",
+   "deviceName": "Apple TV",
+   "detail": "3rd generation (A15)",
+   "family": "tv",
+   "symbol": "appletv",
+   "board": "J255AP",
+   "chipID": 33040,
+   "boardID": 2,
+   "os": {"name": "tvOS", "version": "27.3", "build": "24K312"},
+   "generation": "arm64e",
+   "ota": {
+    "url": "https://updates.cdn-apple.com/2026FallFCS/a93d10cd-4d00-446a-9de2-b795e2d4c68e/com_apple_MobileAsset_SoftwareUpdate/e5684ea174d0f327dbd3b8ecb297520eb0aa24f6d6d0a79facce1273800e80b3.aea",
+    "size": 4966055936,
+    "sha1": "pJWzklBmugTmdyCtH9eMn55WFqI=",
+    "deviceTree": {"name": "AssetData/boot/Firmware/all_flash/DeviceTree.j255ap.im4p", "size": 30693}
+   },
+   "panel": {"width": 3840, "height": 2160, "ppi": 160, "scale": 2},
+   "firstStart": {"downloadGB": 5, "diskGB": 30},
+   "memoryMB": 0,
    "capabilities": {"rotation": false, "camera": false, "appInstall": false, "packages": false, "homeSwipe": false}
   }
  ]

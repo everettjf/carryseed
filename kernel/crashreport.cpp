@@ -681,7 +681,7 @@ bool write_report(const Cause& c, char* guest_path, size_t guest_path_cap, const
   j.field("app_version", "");
   j.field("slice_uuid", uuid);
   j.field("build_version", "");
-  j.field("platform", uint64_t{identity::watch() ? 4u : identity::mac() ? 1u : 2u});
+  j.field("platform", uint64_t{identity::watch() ? 4u : identity::tv() ? 3u : identity::mac() ? 1u : 2u});
   j.field("share_with_app_devs", uint64_t{0});
   j.field("bug_type", "309");
   snprintf(text, sizeof text, "%s %s (%s)", os_name(), id.os_version, id.os_build);

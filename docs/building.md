@@ -126,4 +126,5 @@ too):
 build/host/fwprep ls IMAGE.aea [PATH]
 build/host/fwprep extract IMAGE.aea DEST [PATH]
 build/host/fwprep decrypt IMAGE.aea OUT
+build/host/fwprep ota OTA.aea DIR [DEVICETREE]   # an over-the-air update (the Apple TV's)
 ```

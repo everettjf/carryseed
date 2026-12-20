@@ -40,7 +40,10 @@ def title(device: dict) -> str:
 
 
 def members(device: dict) -> dict[str, int]:
-    """The IPSW members the first start downloads, by name, with their sizes in the IPSW."""
+    """The IPSW members the first start downloads, by name, with their sizes in the IPSW; for a
+    model installed from its OTA update (the Apple TV), the update, downloaded whole."""
+    if "ota" in device:
+        return {os.path.basename(device["ota"]["url"]): device["ota"]["size"]}
     ipsw = device["ipsw"]
     out = {ipsw["deviceTree"]["name"]: ipsw["deviceTree"]["packed"]}
     for part in ("exclave", "cryptex", "system"):
@@ -57,7 +60,7 @@ def main(argv: list[str]) -> int:
     if device is None:
         return 1
     if argv[1] == "shell":
-        exclave = device["ipsw"].get("exclave", {}).get("name", "")
+        exclave = device.get("ipsw", {}).get("exclave", {}).get("name", "")
         if not re.fullmatch(r"[a-z]+", device["family"]) or not re.fullmatch(r"[A-Za-z0-9.-]*", exclave):
             return 1
         print(f"MODEL_FAMILY={shlex.quote(device['family'])}")

@@ -66,13 +66,14 @@ models you can add; each says what its first start downloads:
 | iPad Air | iPadOS 27.2.1 | Any Apple silicon Mac. 11-inch (M4), Wi-Fi, 1640×2360. |
 | Apple Watch Series 9 | watchOS 27.2 | Any Apple silicon Mac. |
 | Apple Vision Pro | visionOS 27.2.1 | Any Apple silicon Mac (tried on an M6 so far). Mouse only; see below. |
+| Apple TV 4K | tvOS 27.3 | Any Apple silicon Mac (tried on an M6 so far). 3rd generation. Keyboard only; see below. |
 
 **Which models your Mac can run.** Carryseed runs iOS's code directly on the
 Mac's processor, so the Mac's chip must have the instructions that iOS is built
 with. The iPhone 18 Pro and iPhone Duo are built for a newer chip than the
 other models:
 
-| Mac's chip | iPhone 14, iPads, Apple Watch, Apple Vision Pro | iPhone 18 Pro, iPhone Duo | What the chip lacks |
+| Mac's chip | iPhone 14, iPads, Apple Watch, Apple Vision Pro, Apple TV | iPhone 18 Pro, iPhone Duo | What the chip lacks |
 | --- | --- | --- | --- |
 | M1, M2, M3, M4 | Yes | Yes, since 0.10.28 | CSSC, PAuth_LR, CPA (Carryseed replaces them) |
 | M5 | Yes | Yes, since 0.8.14 | PAuth_LR, CPA (Carryseed replaces them) |
@@ -165,6 +166,27 @@ Apps open as windows side by side, and Safari reaches the web. Agents drive a
 Vision Pro as they do an iPhone (`open`, `tap`, `type`), and its Settings has
 **Develop on this device** too. It has no packages or tweaks, and apps cannot
 be installed on it; see [KNOWN-ISSUES.md](../KNOWN-ISSUES.md#carryseed-on-the-mac).
+
+### Apple TV
+
+Choose **Apple TV 4K** in New Device for an Apple TV 4K (3rd generation) with
+tvOS 27.3 (24K312), added in 0.10.29. Apple publishes no restore image for it,
+so its first start downloads the update Apple's servers give an Apple TV, about
+5 GB, and unpacks it; it needs about 30 GB of disk. Its window is the
+television, 3840×2160.
+
+| On the Mac | On the Apple TV |
+| --- | --- |
+| Arrow keys | Swipe on the remote: move the focus |
+| Return | Click the remote: choose |
+| Escape | Back (the remote's Back or Menu button) |
+| **Home** (toolbar) | The remote's TV button: the Home Screen |
+| **Play/Pause** (toolbar) | The remote's Play/Pause button |
+
+Agents drive it with keys (`key name=left`, `right`, `up`, `down`, `return`,
+`escape`, `home`, `play_pause`) and `type` for text fields. It has no Apple
+Account, no App Store, no packages or tweaks, and apps cannot be installed on
+it; see [KNOWN-ISSUES.md](../KNOWN-ISSUES.md#carryseed-on-the-mac).
 
 ### iPhone Duo
 

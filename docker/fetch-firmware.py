@@ -7,6 +7,8 @@ inside a headless Linux Docker container without downloading unneeded IPSW paylo
 """
 
 import argparse
+import base64
+import hashlib
 import os
 import re
 import struct
@@ -23,9 +25,32 @@ CONTENT_RANGE_RE = re.compile(r"^bytes (\d+)-(\d+)/(\d+|\*)$")
 # The models and the members of each one's IPSW: the table fwprep installs from
 # (tools/fwprep/devices.json, by devices.py).
 DEVICES = {
-    identifier: {"name": devices.title(d), "url": d["ipsw"]["url"], "members": devices.members(d)}
+    identifier: {
+        "name": devices.title(d),
+        "url": (d.get("ota") or d["ipsw"])["url"],
+        "members": devices.members(d),
+        "sha1": d.get("ota", {}).get("sha1"),
+    }
     for identifier, d in devices.load().items()
 }
+
+
+def ota_plan(dev: dict) -> list[dict]:
+    """An OTA update (the Apple TV's) is one file, downloaded whole and checked by its SHA-1."""
+    ((name, size),) = dev["members"].items()
+    return [{"name": name, "basename": name, "method": 0, "crc": None, "sha1": dev["sha1"],
+             "csize": size, "usize": size, "data": 0}]
+
+
+def file_sha1(path: str) -> str:
+    h = hashlib.sha1()
+    with open(path, "rb") as f:
+        while True:
+            chunk = f.read(4 << 20)
+            if not chunk:
+                break
+            h.update(chunk)
+    return base64.b64encode(h.digest()).decode()
 
 
 def parse_content_range(resp) -> tuple[int, int, int | None]:
@@ -247,6 +272,16 @@ def fetch_member(url: str, out_dir: str, m: dict, report) -> None:
             print(f"[fetch] {m['basename']}: interrupted ({e}), retrying in {wait}s...", flush=True)
             time.sleep(wait)
 
+    if m.get("sha1"):
+        print(f"[fetch] verifying SHA-1 of {m['basename']}...", flush=True)
+        got = file_sha1(part)
+        if got != m["sha1"]:
+            os.remove(part)
+            raise RuntimeError(f"{m['basename']}: SHA-1 mismatch (got {got}, want {m['sha1']})")
+        os.replace(part, whole)
+        print(f"[fetch] ready: {m['basename']}", flush=True)
+        return
+
     print(f"[fetch] verifying CRC32 of {m['basename']}...", flush=True)
     if m["method"] == 8:
         with open(part, "rb") as f:
@@ -282,7 +317,7 @@ def main() -> int:
         if args.member not in members:
             ap.error(f"unknown member for {args.device}: {args.member}")
         members = {args.member: members[args.member]}
-    plan = parse_zip_plan(dev["url"], members)
+    plan = ota_plan(dev) if dev["sha1"] else parse_zip_plan(dev["url"], members)
     total = sum(m["csize"] for m in plan)
     completed = 0
     next_update = 0.0

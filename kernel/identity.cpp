@@ -93,6 +93,7 @@ bool phone() { return strncmp(get().machine, "iPhone", 6) == 0; }
 bool watch() { return strncmp(get().machine, "Watch", 5) == 0; }
 bool mac() { return strncmp(get().machine, "Mac", 3) == 0; }
 bool vision() { return strncmp(get().machine, "RealityDevice", 13) == 0; }
+bool tv() { return strncmp(get().machine, "AppleTV", 7) == 0; }
 
 bool ios() { return phone() || strncmp(get().machine, "iPad", 4) == 0; }
 

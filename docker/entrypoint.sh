@@ -27,15 +27,21 @@ eval "$MODEL"
 
 WATCH=false
 VISION=false
+TV=false
 if [ "$MODEL_FAMILY" = watch ]; then
   WATCH=true
   # Adapted from upstream tiann/iDroid 8122616. Avoid Nightstand until plugged in.
   export IDROID_BATTERY_CHARGING="${IDROID_BATTERY_CHARGING:-false}"
 elif [ "$MODEL_FAMILY" = vision ]; then
   VISION=true
+elif [ "$MODEL_FAMILY" = tv ]; then
+  TV=true
 fi
 NO_IOS_HELPERS=false
-if "$WATCH" || "$VISION"; then NO_IOS_HELPERS=true; fi
+if "$WATCH" || "$VISION" || "$TV"; then NO_IOS_HELPERS=true; fi
+# What runs beside the system: none of the iPhoneOS helpers on an Apple TV (no tvOS builds yet).
+OWN_HELPERS=true
+if "$WATCH" || "$TV"; then OWN_HELPERS=false; fi
 
 # Only the original iPhone uses ikernel's default identity. The iPad serial comes from padFills.
 if [ -f "$ROOT_DIR/.system-volume" ]; then
@@ -116,7 +122,7 @@ fwprep drawing -root "$ROOT_DIR" -accelerated=true
 # installer are their visionOS builds (/opt/idroid/guest/xros). fwprep skips their jobs on watchOS.
 HELPERS=/opt/idroid/guest
 if "$VISION"; then HELPERS=/opt/idroid/guest/xros; fi
-if ! "$WATCH" && [ -f "$HELPERS/idroid-dns" ]; then
+if "$OWN_HELPERS" && [ -f "$HELPERS/idroid-dns" ]; then
   mkdir -p "$ROOT_DIR/usr/libexec"
   cp -f "$HELPERS/idroid-dns" "$ROOT_DIR/usr/libexec/idroid-dns"
   chmod 755 "$ROOT_DIR/usr/libexec/idroid-dns"
@@ -126,7 +132,7 @@ fi
 # result) starts unsaid: the last boot's would be taken for this one's.
 rm -f "$ROOT_DIR/private/var/idroid/home-ready" "$ROOT_DIR/private/var/idroid/front-app" \
   "$ROOT_DIR/private/var/idroid/paste-text" "$ROOT_DIR/private/var/idroid/paste-result"
-if ! "$WATCH" && [ -f "$HELPERS/idroid-installd" ]; then
+if "$OWN_HELPERS" && [ -f "$HELPERS/idroid-installd" ]; then
   mkdir -p "$ROOT_DIR/usr/libexec"
   cp -f "$HELPERS/idroid-installd" "$ROOT_DIR/usr/libexec/idroid-installd"
   chmod 755 "$ROOT_DIR/usr/libexec/idroid-installd"
@@ -182,6 +188,7 @@ GPU_DIR=/opt/idroid/guest/gpu
 # Adapted from upstream tiann/iDroid 4d6d72d.
 if "$WATCH"; then GPU_DIR="$GPU_DIR/watch"; fi
 if "$VISION"; then GPU_DIR="$GPU_DIR/vision"; fi
+if "$TV"; then GPU_DIR="$GPU_DIR/tv"; fi
 BUNDLE="$ROOT_DIR/System/Library/Extensions/reims-graphics.bundle"
 if [ -z "${IDROID_GPU_HOST:-}" ] || [ ! -d "$GPU_DIR/reims-graphics.bundle" ]; then
   echo "No GPU host (IDROID_GPU_HOST) or Metal bundle ($GPU_DIR); Carryseed needs the Mac's GPU" >&2
@@ -198,6 +205,12 @@ GPU_ARGS=(--gpu "$IDROID_GPU_HOST"
 # display-state change to off never completes and its backlight watchdog ends it
 # ("BLS CA_DS watchdog ... transitionToCADisplayState:off"): the face never shows.
 if "$WATCH"; then GPU_ARGS+=(--gpu-not backboardd); fi
+
+# An Apple TV's PreBoard counts the boots that did not reach the Home Screen and, past a few,
+# starts in Recovery Mode, whose Restore and Reset All Settings need a recovery system this
+# one does not have. A device here is often stopped before tvOS clears the count (the app's
+# Stop, a Mac going to sleep): each boot starts it again.
+if "$TV"; then rm -f "$ROOT_DIR/private/var/mobile/Library/Caches/com.apple.PreBoard/BootCount"; fi
 
 # Refresh launchd overrides and re-prune outdated roots even without guest helpers.
 fwprep job -root "$ROOT_DIR" >/dev/null || echo "fwprep job failed; booting with the jobs as they are" >&2

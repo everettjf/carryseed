@@ -3857,7 +3857,7 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
         } else if (selector == 4 && scalar_out >= 1) {  // SwapBegin -> swap id
           static uint32_t swap_id = 0;
           oscal[0] = ++swap_id;
-        } else if (selector == 5 && inband.size() >= 0xac) {  // SwapEnd(swap state)
+        } else if (selector == 5 && inband.size() >= (identity::tv() ? 0xecu : 0xacu)) {  // SwapEnd(swap state)
           if (log_on(Log::kMissing)) {
             // The whole state, as non-zero 32-bit words (to learn its layout).
             char line[1024];
@@ -3874,8 +3874,12 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
           // Where it names events (its 5 slots of them: the value to wait for at 0x50 and
           // the value to signal at 0x78, 8 bytes each; the two events' ports at 0x2a8 and
           // 0x2bc, 4 bytes each), the swap is shown once those it waits on are there.
+          // An Apple TV's (tvOS 27.3, 24K312) has 0x40 bytes more before the swap id: all
+          // from there on is that much later, the events' values where they are (measured:
+          // the swap id at 0xd8, the panel's size at 0xf4, the ports at 0x2e8 and 0x2fc).
+          const size_t later = identity::tv() ? 0x40 : 0;
           uint32_t ids[5];
-          memcpy(ids, inband.data() + 0x98, sizeof ids);
+          memcpy(ids, inband.data() + 0x98 + later, sizeof ids);
           Swap swap;
           swap.id = ids[0];
           swap.display = display;
@@ -3901,12 +3905,12 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
             }
             swap.surface = ids[l];
           }
-          if (inband.size() >= 0x2d0) {
+          if (inband.size() >= 0x2d0 + later) {
             for (int slot = 0; slot < 5; ++slot) {
               uint32_t ports[2];
               uint64_t values[2];
-              memcpy(&ports[0], inband.data() + 0x2a8 + 4 * slot, 4);
-              memcpy(&ports[1], inband.data() + 0x2bc + 4 * slot, 4);
+              memcpy(&ports[0], inband.data() + 0x2a8 + later + 4 * slot, 4);
+              memcpy(&ports[1], inband.data() + 0x2bc + later + 4 * slot, 4);
               memcpy(&values[0], inband.data() + 0x50 + 8 * slot, 8);
               memcpy(&values[1], inband.data() + 0x78 + 8 * slot, 8);
               if (uint64_t name = swap_event_name(ports[0])) swap.waits.push_back({name, values[0]});

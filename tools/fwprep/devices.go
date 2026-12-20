@@ -47,6 +47,13 @@ type deviceModel struct {
 		Cryptex    *modelMember `json:"cryptex"`
 		Exclave    *modelMember `json:"exclave"`
 	} `json:"ipsw"`
+	// A model Apple publishes no IPSW of (the Apple TV): its full OTA update instead (ota.go).
+	OTA *struct {
+		URL        string      `json:"url"`
+		Size       int64       `json:"size"`
+		SHA1       string      `json:"sha1"` // base64, as Apple's update service gives it
+		DeviceTree modelMember `json:"deviceTree"`
+	} `json:"ota"`
 	Panel struct {
 		Width  int `json:"width"`
 		Height int `json:"height"`
@@ -91,8 +98,16 @@ func x1Model(identifier string) *deviceModel {
 	return nil
 }
 
-// firmware is what install reads of the model's IPSW.
+// firmware is what install reads of the model's IPSW, or of its OTA update.
 func (m *deviceModel) firmware() firmwareSet {
+	if o := m.OTA; o != nil {
+		return firmwareSet{
+			ota:            path.Base(o.URL),
+			otaSize:        o.Size,
+			deviceTree:     path.Base(o.DeviceTree.Name),
+			deviceTreeSize: o.DeviceTree.Size,
+		}
+	}
 	f := firmwareSet{
 		ipswSize:       m.IPSW.Size,
 		systemImage:    m.IPSW.System.Name,

@@ -3,6 +3,7 @@
 import importlib.util
 import io
 import json
+import os
 import re
 import subprocess
 import sys
@@ -33,11 +34,20 @@ class ModelTableTests(unittest.TestCase):
     def test_models(self):
         table = devices.load()
         self.assertEqual(list(table), ["iPhone14,7", "iPhone14,8", "iPhone19,2", "iPhone19,3", "iPhone19,4",
-                                       "iPad14,1", "iPad16,8", "Watch7,1"])
+                                       "iPad14,1", "iPad16,8", "Watch7,1", "RealityDevice14,1", "AppleTV14,1"])
         self.assertIn(devices.DEFAULT, table)
         for identifier, device in table.items():
             with self.subTest(identifier):
                 members = devices.members(device)
+                if "ota" in device:
+                    # Not an IPSW: the OTA update, downloaded whole and checked by its SHA-1.
+                    ota = device["ota"]
+                    self.assertEqual(members, {os.path.basename(ota["url"]): ota["size"]})
+                    self.assertEqual(fetch.DEVICES[identifier], dict(name=devices.title(device), url=ota["url"],
+                                                                     members=members, sha1=ota["sha1"]))
+                    self.assertEqual(fetch.ota_plan(fetch.DEVICES[identifier])[0]["csize"], ota["size"])
+                    self.assertAlmostEqual(device["firstStart"]["downloadGB"], ota["size"] / 1e9, delta=1.0)
+                    continue
                 tree = device["ipsw"]["deviceTree"]["name"]
                 self.assertEqual(tree, f"Firmware/all_flash/DeviceTree.{device['board'].lower()}.im4p")
                 self.assertEqual(list(members)[0], tree)
@@ -45,7 +55,7 @@ class ModelTableTests(unittest.TestCase):
                 self.assertLess(sum(members.values()), device["ipsw"]["size"])
                 self.assertEqual("exclave" in device["ipsw"], device["generation"] == "arm64e_x1")
                 self.assertEqual(fetch.DEVICES[identifier],
-                                 dict(name=devices.title(device), url=device["ipsw"]["url"], members=members))
+                                 dict(name=devices.title(device), url=device["ipsw"]["url"], members=members, sha1=None))
                 # The first start's text agrees with what is downloaded.
                 self.assertAlmostEqual(device["firstStart"]["downloadGB"], sum(members.values()) / 1e9, delta=1.0)
 

@@ -162,6 +162,33 @@ larger and move it (`PanelView`: the view's rectangle grows, iPadOS's panel keep
 a touch lands where the finger is on the picture); the button in the corner gives the two
 fingers back to iPadOS for its own pinches.
 
+### Apple TV (Mac only)
+
+`fwprep install -device AppleTV14,1` makes a root out of tvOS 27.3 (24K312) for an Apple TV
+4K (3rd generation, J255AP). What differs:
+
+- **An update, not a restore image.** Apple publishes no IPSW for it; `devices.json` names the
+  full over-the-air update Apple's servers (gdmf) give a J255AP instead, checked by its SHA-1.
+  The update is an AEA archive holding an Apple Archive (`aar.go`): its payload is a series of
+  `pbzm` chunks whose blocks are LZRaven, a compression only macOS 27's libcompression decodes.
+  `fwprep ota` (`ota.go`) unpacks it; inside the Linux VM it sends each block over vsock port
+  5556 to `krun-vm`, which decodes it with libcompression (`lzraven_linux.go`; on macOS fwprep
+  calls libcompression itself). The device tree is a file in the update. As on the watch,
+  there is no OS cryptex: the shared cache is on the System volume.
+- **Personas.** usermanagerd allocates the system, personal and system-proxy personas itself
+  at boot, under the names its clients look them up by; ikernel puts none in the table first
+  (on the phone it stands in for them), and a process without a persona is in the system one,
+  as on the watch. A persona allocated again where one of the same id stands in replaces it;
+  where one was allocated, the answer is EEXIST, as XNU's.
+- **Display.** The tree has only the television's pipe (`dispext0`); fwprep makes a `disp0`
+  with one virtual timing at the panel's size, as for the Vision Pro. tvOS 27.3's
+  IOMobileFramebuffer swap state has 0x40 bytes more before the swap id than iOS 27.2.1's.
+- **Jobs.** PineBoard is kept eager; `fairplayd.T2` is left out as the phone's `H2` is; iDroid's
+  own daemons are not built for tvOS. PreBoard's count of boots that did not finish is removed
+  at each boot (`docker/entrypoint.sh`): past a few it starts in Recovery Mode.
+- **Input.** A keyboard and the remote's buttons on the consumer page: Menu (0x40) is Back
+  and the TV button (0x60) is Home.
+
 ## Hardware rendering
 
 On devices with a supported Vulkan driver, Metal commands go through

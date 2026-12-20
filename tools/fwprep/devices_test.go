@@ -4,7 +4,9 @@ package main
 
 import (
 	"bytes"
+	"encoding/base64"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -22,10 +24,10 @@ func TestModelTable(t *testing.T) {
 		if !ok {
 			t.Errorf("%s: unknown generation %q", m.Identifier, m.Generation)
 		}
-		if !slices.Contains([]string{"phone", "pad", "watch", "vision"}, m.Family) {
+		if !slices.Contains([]string{"phone", "pad", "watch", "vision", "tv"}, m.Family) {
 			t.Errorf("%s: family %q", m.Identifier, m.Family)
 		}
-		for family, prefix := range map[string]string{"phone": "iPhone", "pad": "iPad", "watch": "Watch", "vision": "RealityDevice"} {
+		for family, prefix := range map[string]string{"phone": "iPhone", "pad": "iPad", "watch": "Watch", "vision": "RealityDevice", "tv": "AppleTV"} {
 			if (m.Family == family) != strings.HasPrefix(m.Identifier, prefix) {
 				t.Errorf("%s: family %q does not match the identifier", m.Identifier, m.Family)
 			}
@@ -33,8 +35,27 @@ func TestModelTable(t *testing.T) {
 		if m.Name == "" || m.Board == "" || m.OS.Name == "" || m.OS.Version == "" || m.OS.Build == "" {
 			t.Errorf("%s: a name is missing", m.Identifier)
 		}
-		if p := m.Panel; p.Width <= 0 || p.Height <= 0 || (m.Family != "vision" && p.Height <= p.Width) || p.PPI < 100 || (p.Scale != 2 && p.Scale != 3) {
+		landscape := m.Family == "vision" || m.Family == "tv"
+		if p := m.Panel; p.Width <= 0 || p.Height <= 0 || (!landscape && p.Height <= p.Width) || p.PPI < 100 || (p.Scale != 2 && p.Scale != 3) {
 			t.Errorf("%s: panel %+v", m.Identifier, p)
+		}
+		if o := m.OTA; o != nil {
+			// A model of an OTA update in place of an IPSW: downloaded whole, checked by its SHA-1.
+			sha, err := base64.StdEncoding.DecodeString(o.SHA1)
+			if !strings.HasPrefix(o.URL, "https://updates.cdn-apple.com/") || !strings.HasSuffix(o.URL, ".aea") ||
+				o.Size < 1<<30 || err != nil || len(sha) != 20 || m.IPSW.URL != "" || m.Family != "tv" {
+				t.Errorf("%s: OTA %+v", m.Identifier, o)
+			}
+			if want := otaDeviceTreeDir + "DeviceTree." + strings.ToLower(m.Board) + ".im4p"; o.DeviceTree.Name != want || o.DeviceTree.Size == 0 {
+				t.Errorf("%s: device tree %+v, want %q for its board", m.Identifier, o.DeviceTree, want)
+			}
+			if f := firmwares[m.Identifier]; f.members() != nil || f.ota != path.Base(o.URL) || f.cryptexImage != "" {
+				t.Errorf("%s: install reads %+v", m.Identifier, f)
+			}
+			if m.Capabilities.Packages || m.Generation != "arm64e" {
+				t.Errorf("%s: packages, or a generation it was not tested on", m.Identifier)
+			}
+			continue
 		}
 		tree := m.IPSW.DeviceTree
 		if !strings.HasPrefix(m.IPSW.URL, "https://updates.cdn-apple.com/") || !strings.HasSuffix(m.IPSW.URL, "_Restore.ipsw") {
@@ -93,11 +114,13 @@ func TestModelTable(t *testing.T) {
 // What install read of each firmware before there was a table.
 func TestTableKeepsTheFirmwares(t *testing.T) {
 	for device, want := range map[string]firmwareSet{
-		phoneDevice: {11435790353, "141-10327-223.dmg.aea", 8388608000, "141-09773-235.dmg.aea", 2415919104, "", 0, "DeviceTree.d27ap.im4p", 51568, ipswMember{}},
-		duoDevice:   {13445557143, "141-28898-100.dmg.aea", 9529458688, "141-28400-104.dmg.aea", 2415919104, "", 0, "DeviceTree.v68ap.im4p", 74522, ipswMember{"141-27521-110.dmg.aea", 553648128, true}},
-		"Watch7,1":  {5578255034, "141-08453-168.dmg.aea", 5033164800, "", 0, "", 0, "DeviceTree.n207sap.im4p", 39613, ipswMember{}},
-		"iPad14,1":  {11076975641, "141-10472-224.dmg.aea", 8053063680, "141-09336-234.dmg.aea", 2415919104, "", 0, "DeviceTree.j310ap.im4p", 40079, ipswMember{}},
-		"iPad16,8":  {12000689504, "141-10157-224.dmg.aea", 8724152320, "141-08647-234.dmg.aea", 2415919104, "", 0, "DeviceTree.j707ap.im4p", 50435, ipswMember{}},
+		phoneDevice: {11435790353, "141-10327-223.dmg.aea", 8388608000, "141-09773-235.dmg.aea", 2415919104, "", 0, "DeviceTree.d27ap.im4p", 51568, ipswMember{}, "", 0},
+		duoDevice:   {13445557143, "141-28898-100.dmg.aea", 9529458688, "141-28400-104.dmg.aea", 2415919104, "", 0, "DeviceTree.v68ap.im4p", 74522, ipswMember{"141-27521-110.dmg.aea", 553648128, true}, "", 0},
+		"Watch7,1":  {5578255034, "141-08453-168.dmg.aea", 5033164800, "", 0, "", 0, "DeviceTree.n207sap.im4p", 39613, ipswMember{}, "", 0},
+		"iPad14,1":  {11076975641, "141-10472-224.dmg.aea", 8053063680, "141-09336-234.dmg.aea", 2415919104, "", 0, "DeviceTree.j310ap.im4p", 40079, ipswMember{}, "", 0},
+		"iPad16,8":  {12000689504, "141-10157-224.dmg.aea", 8724152320, "141-08647-234.dmg.aea", 2415919104, "", 0, "DeviceTree.j707ap.im4p", 50435, ipswMember{}, "", 0},
+		"AppleTV14,1": {deviceTree: "DeviceTree.j255ap.im4p", deviceTreeSize: 30693,
+			ota: "e5684ea174d0f327dbd3b8ecb297520eb0aa24f6d6d0a79facce1273800e80b3.aea", otaSize: 4966055936},
 	} {
 		if got := firmwares[device]; got != want {
 			t.Errorf("%s: %+v, want %+v", device, got, want)
@@ -149,7 +172,7 @@ func TestGenerationOfATree(t *testing.T) {
 		if x1 && (!bytes.Equal([]byte(chip.(vData)), u32(m.ChipID)) || !bytes.Equal([]byte(board.(vData)), u32(m.BoardID))) {
 			t.Errorf("%s: chip %v, board %v", m.Identifier, chip, board)
 		}
-		want := map[string]string{"phone": registryVersion, "pad": padRegistryVersion, "watch": watchRegistryVersion, "vision": visionRegistryVersion}[m.Family]
+		want := map[string]string{"phone": registryVersion, "pad": padRegistryVersion, "watch": watchRegistryVersion, "vision": visionRegistryVersion, "tv": tvRegistryVersion}[m.Family]
 		if x1 {
 			want = "duo-3\n" // what the Duo's roots on disk carry
 		}

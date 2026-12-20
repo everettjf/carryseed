@@ -323,6 +323,24 @@ func visionAdded() map[string][]kv {
 	}
 }
 
+// Apple TV 4K, 3rd generation (AppleTV14,1, J255AP, A15 T8110, board 2): what iBoot would
+// fill in of its own (A2737 and MN873 are the numbers it is sold under; the serials stand for
+// ones). Its one display is a television's, at @2x: a 4K picture of a 1080-point interface.
+var tvFills = map[string][]byte{
+	"serial-number":           []byte("F2LXJ0NNJ255\x00"),
+	"mlb-serial-number":       []byte("C07J25500000000AB\x00"),
+	"region-info":             []byte("LL/A\x00"),
+	"model-number":            []byte("MN873\x00"),
+	"regulatory-model-number": []byte("A2737\x00"),
+	"chip-id":                 u32(0x8110),
+	"board-id":                u32(0x02),
+}
+
+func tvAdded() map[string][]kv {
+	chosen := append([]kv{}, phoneAdded["chosen"]...)
+	return map[string][]kv{"chosen": append(chosen, kv{"display-scale", vData(u32(2))})}
+}
+
 // tableNumbers is chosen's chip-id and board-id from the table (devices.json), for a tree
 // that leaves them to nobody: zeroes without the placeholder flag that marks what iBoot
 // fills in (the trees of the x1 generation, V68AP, V63AP and V64AP, and J707AP's), where
@@ -474,6 +492,10 @@ func buildRegistry(dt *dtNode, camera bool) *regNode {
 	if vision {
 		deviceFills, deviceAdded = visionFills, visionAdded()
 	}
+	tv := strings.HasPrefix(cstr(m), "AppleTV")
+	if tv {
+		deviceFills, deviceAdded = tvFills, tvAdded()
+	}
 	if numbers := tableNumbers(dt, cstr(m)); numbers != nil && !watch {
 		// The chip and board numbers are the table's where the tree has plain zeroes
 		// (devices.json: T8160 and T8132, and the board of each model). Preserve other
@@ -579,6 +601,17 @@ func buildRegistry(dt *dtNode, camera bool) *regNode {
 			}),
 			hidService(id, "buttons", "Buttons", 0x0C, 0x01, nil),
 		)
+	} else if tv {
+		// tvOS: a hardware keyboard's arrows, Return and Escape move its focus, select and go
+		// back, as the Siri Remote's clickpad and Back button do; the remote's other buttons
+		// (Home, Play/Pause) are keys of the consumer page.
+		services = append(services,
+			hidService(id, "keyboard", "Apple Internal Keyboard", 0x01, 0x06, vDict{
+				{"Built-In", vBool(false)},
+				{"Transport", vStr("USB")},
+			}),
+			hidService(id, "buttons", "Buttons", 0x0C, 0x01, nil),
+		)
 	} else {
 		touch = hidService(id, "touchscreen", "Touchscreen", 0x0D, 0x04, vDict{{"DisplayIntegrated", vBool(true)}})
 		services = append(services, touch)
@@ -592,7 +625,7 @@ func buildRegistry(dt *dtNode, camera bool) *regNode {
 		services = append(services, hidService(id, "buttons", "Buttons", 0x0C, 0x01, nil))
 	}
 	// The motion sensors: the phone's (a watch's are not fed by anything yet).
-	if !watch {
+	if !watch && !tv {
 		services = append(services, motionServices(id)...)
 		if cstr(m) == duoDevice {
 			services = append(services, hingeServices(id)...)
@@ -647,7 +680,9 @@ func buildRegistry(dt *dtNode, camera bool) *regNode {
 	// framebuffer is there for it. IOMobileFramebuffer.framework counts arm-io's display
 	// pipes and waits, in each process that asks for the main display, until as many
 	// framebuffers are published or a timeout passes.
-	if cstr(m) == duoDevice {
+	// Nor on an Apple TV, whose television is the display synthesized below as disp0, the one
+	// framebuffer.
+	if cstr(m) == duoDevice || tv {
 		drop(tree, "dispext0")
 	}
 	// An iPhone Duo's second panel (dispsec), which the kernel tells apart by name. The
@@ -666,8 +701,9 @@ func buildRegistry(dt *dtNode, camera bool) *regNode {
 	// IOMobileFramebuffer.framework looks for device_type and the panel properties.
 	// RealityDevice14,1 (N301AP) has no physical disp0 pipe in its DeviceTree (displays go
 	// through R1), so synthesize disp0 under arm-io for wakeboardd's V201 IOMobileFramebuffer path.
+	// An Apple TV (J255AP) has only the television's pipe (dispext0): it gets the same.
 	disp0 := find(tree, "disp0")
-	if disp0 == nil && vision {
+	if disp0 == nil && (vision || tv) {
 		if armIO := find(tree, "arm-io"); armIO != nil {
 			disp0 = &regNode{
 				name:   "disp0",
@@ -678,7 +714,7 @@ func buildRegistry(dt *dtNode, camera bool) *regNode {
 				props: vDict{
 					{"name", vData([]byte("disp0\x00"))},
 					{"device_type", vData([]byte("display-subsystem\x00"))},
-					{"compatible", vData([]byte("disp0,t8112\x00"))},
+					{"compatible", vData([]byte(map[bool]string{true: "disp0,t8110\x00", false: "disp0,t8112\x00"}[tv]))},
 					{"primary", vData(u32(0))},
 					{"dot-pitch-float", vData(u32(0x43100000))}, // 144.0f
 				},
@@ -697,14 +733,14 @@ func buildRegistry(dt *dtNode, camera bool) *regNode {
 			chain: append([]string{"IOMobileFramebufferShim", "IOMobileFramebuffer"}, base...), planes: 1, id: id.take(),
 			props: vDict{{"IOClass", vStr("IOMobileFramebufferShim")}, {"IOProviderClass", vStr("AppleARMIODevice")},
 				{"IOUserClientClass", vStr("IOMobileFramebufferUserClient")}, {"IOMFBDisplayExternal", vBool(false)}}}
-		if pad || vision {
+		if pad || vision || tv {
 			// One surface per swap. Keep full-screen Metal layers in the composite
 			// instead of letting MapKit take a separate plane (tiann/iDroid 94aaccb).
 			fb.props.set("IOMFBNumLayers", vDict{{"MaxNumLayers", vU32(1)}, {"FullFrameRequired", vBool(true)}})
 		}
-		if vision {
+		if vision || tv {
 			// The virtual display's one timing is the model's panel (devices.json), the size
-			// visionOS draws its view of the room at.
+			// visionOS draws its view of the room at, and an Apple TV's television.
 			w, h := 1280, 720
 			if p, ok := panelFor(cstr(m)); ok {
 				w, h = p[0], p[1]
@@ -1073,6 +1109,9 @@ const padRegistryVersion = "2\n"
 // And of an Apple Vision Pro's tree.
 const visionRegistryVersion = "vision-3\n"
 
+// And of an Apple TV's tree.
+const tvRegistryVersion = "tv-1\n"
+
 // stampFor is the version a registry made from this tree is stamped with.
 func stampFor(dt *dtNode) string {
 	if m, _ := dt.prop("model"); x1Model(cstr(m)) != nil {
@@ -1085,6 +1124,8 @@ func stampFor(dt *dtNode) string {
 		return padRegistryVersion
 	} else if strings.HasPrefix(cstr(m), "RealityDevice") {
 		return visionRegistryVersion
+	} else if strings.HasPrefix(cstr(m), "AppleTV") {
+		return tvRegistryVersion
 	}
 	return registryVersion
 }

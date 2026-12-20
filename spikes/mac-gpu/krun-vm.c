@@ -11,6 +11,9 @@
 // and 27044 (shutdown) are SOCKETS-DIR/PORT.sock, which the Mac side connects to, as to the
 // Virtualization.framework VM's vsock. With CARRYSEED_GVPROXY=PATH, gvproxy (gvisor-tap-vsock,
 // podman's network on macOS) gives the guest a NAT network: virtio-net over SOCKETS-DIR/net.sock. The VM's console goes to CONSOLE (SOCKETS-DIR/console.log).
+// On vsock port 5556 (SOCKETS-DIR/decode.sock) the Mac decodes LZRaven blocks for the guest's
+// fwprep, which installs the Apple TV from an OTA update (tools/fwprep/lzraven_linux.go).
+#include <compression.h>
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -38,6 +41,91 @@ extern char** environ;
 static const uint32_t ports[] = {27042, 27043, 27044, 27045, 27046, 8080, 27048};
 // CARRYSEED_DEBUG_SHELL=1 (development): a root shell in the VM's Linux on SOCKETS-DIR/27047.sock.
 static const uint32_t debug_shell_port = 27047;
+
+// The LZRaven decoder: a request is the algorithm (libcompression's number), the stored size and
+// the size unpacked, little-endian u32s like the Mac's own, then the stored bytes; the answer is
+// the size unpacked, or 0 when the block does not decode to it, then the bytes. Only LZRaven,
+// and blocks of up to 64 MiB: an OTA's are 8 MiB.
+#define DECODE_PORT 5556u
+#define DECODE_MAX (64u << 20)
+
+static bool read_full(int fd, void* p, size_t n) {
+  for (uint8_t* b = p; n;) {
+    ssize_t got = read(fd, b, n);
+    if (got < 0 && errno == EINTR) continue;
+    if (got <= 0) return false;
+    b += got, n -= (size_t)got;
+  }
+  return true;
+}
+
+static bool write_full(int fd, const void* p, size_t n) {
+  for (const uint8_t* b = p; n;) {
+    ssize_t put = write(fd, b, n);
+    if (put < 0 && errno == EINTR) continue;
+    if (put <= 0) return false;
+    b += put, n -= (size_t)put;
+  }
+  return true;
+}
+
+static void* decode_conn(void* arg) {
+  int fd = (int)(intptr_t)arg;
+  for (;;) {
+    uint32_t h[3];
+    if (!read_full(fd, h, sizeof h)) break;
+    const uint32_t algo = h[0], src_n = h[1], dst_n = h[2];
+    if (algo != COMPRESSION_LZRAVEN || !src_n || !dst_n || src_n > DECODE_MAX || dst_n > DECODE_MAX) break;
+    uint8_t *src = malloc(src_n), *dst = malloc(dst_n);
+    bool ok = src && dst && read_full(fd, src, src_n);
+    if (ok) {
+      const size_t got = compression_decode_buffer(dst, dst_n, src, src_n, NULL, COMPRESSION_LZRAVEN);
+      const uint32_t answer = got == dst_n ? dst_n : 0;
+      ok = write_full(fd, &answer, sizeof answer) && answer && write_full(fd, dst, dst_n);
+    }
+    free(src);
+    free(dst);
+    if (!ok) break;
+  }
+  close(fd);
+  return NULL;
+}
+
+static void* decode_server(void* arg) {
+  const int s = (int)(intptr_t)arg;
+  for (;;) {
+    const int c = accept(s, NULL, NULL);
+    if (c < 0) {
+      if (errno == EINTR || errno == ECONNABORTED) continue;
+      break;
+    }
+    pthread_t t;
+    if (pthread_create(&t, NULL, decode_conn, (void*)(intptr_t)c) == 0) {
+      pthread_detach(t);
+    } else {
+      close(c);
+    }
+  }
+  return NULL;
+}
+
+static bool start_decoder(const char* path) {
+  struct sockaddr_un addr = {.sun_family = AF_UNIX};
+  if (strlen(path) >= sizeof addr.sun_path) return false;
+  strcpy(addr.sun_path, path);
+  const int s = socket(AF_UNIX, SOCK_STREAM, 0);
+  if (s < 0) return false;
+  fcntl(s, F_SETFD, FD_CLOEXEC);
+  unlink(path);
+  pthread_t t;
+  if (bind(s, (struct sockaddr*)&addr, sizeof addr) != 0 || listen(s, 16) != 0 ||
+      pthread_create(&t, NULL, decode_server, (void*)(intptr_t)s) != 0) {
+    close(s);
+    return false;
+  }
+  pthread_detach(t);
+  return true;
+}
 
 // The VM lasts no longer than the process that started it (Carryseed.app): when that ends, by
 // a crash, a kill or a Force Quit, the guest is asked to shut down (port 27044, as the app asks)
@@ -284,6 +372,13 @@ int main(int argc, char** argv) {
   CALL(krun_disable_implicit_vsock, ctx);
   CALL(krun_add_vsock, ctx, 0u);  // no TSI: the guest's kernel is our own
   CALL(krun_add_vsock_port2, ctx, 5555u, sock, false);
+  char decode[1024];
+  snprintf(decode, sizeof decode, "%s/decode.sock", dir);
+  if (start_decoder(decode)) {
+    CALL(krun_add_vsock_port2, ctx, DECODE_PORT, decode, false);
+  } else {
+    perror("krun-vm: decode.sock");  // the VM runs on; only an OTA install needs it
+  }
   for (size_t i = 0; i < sizeof ports / sizeof *ports; i++) {
     char path[1024];
     snprintf(path, sizeof path, "%s/%u.sock", dir, ports[i]);

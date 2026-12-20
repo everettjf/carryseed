@@ -1365,7 +1365,7 @@ private final class PanelView: NSView {
         screenLayer.contentsGravity = .resizeAspect
         screenLayer.cornerCurve = .continuous
         screenLayer.masksToBounds = true
-        if !watch && !vision { registerForDraggedTypes([.fileURL]) }
+        if !watch && !vision && vm.device.model.family != .tv { registerForDraggedTypes([.fileURL]) }
         addSubview(setup)
         hud.label.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
         dropTarget.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.74).cgColor
@@ -1625,7 +1625,8 @@ private final class PanelView: NSView {
                 screenLayer.mask = nil
             }
         } else {
-            screenLayer.cornerRadius = min(rect.width, rect.height) * 0.12
+            // A television's picture is square-cornered.
+            screenLayer.cornerRadius = vm.device.model.family == .tv ? 0 : min(rect.width, rect.height) * 0.12
         }
         placeHostLayer()
         layoutLeaves(in: rect)
@@ -3532,7 +3533,7 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
         let pixels = device.model.pixels
         let initialSize: CGSize = switch device.model.family {
         case .watch: pixels
-        case .vision: CGSize(width: 960, height: 960 * pixels.height / pixels.width)
+        case .vision, .tv: CGSize(width: 960, height: 960 * pixels.height / pixels.width)
         case .phone, .pad: CGSize(width: 320, height: 320 * pixels.height / pixels.width)
         }
         window = PanelWindow(contentRect: CGRect(origin: .zero, size: initialSize),
@@ -3582,7 +3583,7 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
         if !restored {
             let startWidth: CGFloat = switch device.model.family {
             case .watch: pixels.width
-            case .vision: 960
+            case .vision, .tv: 960
             case .phone, .pad: pixels.width / device.model.scale
             }
             resizeWindow(width: startWidth)
@@ -4694,6 +4695,8 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
 
     static let sideButton = Command(title: "Side Button", symbol: "power", key: "l",
                                     action: #selector(pressButton(_:)), tag: 0x30)
+    static let playPause = Command(title: "Play/Pause", symbol: "playpause", key: "p",
+                                   action: #selector(pressButton(_:)), tag: 0xcd)
     static let pasteItem = NSToolbarItem.Identifier("paste")
 
     private var toolbarCommands: [Command] {
@@ -4702,6 +4705,9 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
         // A Vision Pro has no lock button: its top button takes photos and videos, which here,
         // with no cameras, opens a viewfinder on a test pattern. It sleeps when taken off.
         case .vision: return Self.commands.filter { $0.tag != 0x30 }
+        // An Apple TV: the remote's Home (TV) button, Play/Pause and a screenshot. Its menu
+        // and clickpad are the keyboard's Escape, arrows and Return.
+        case .tv: return [Self.home, Self.playPause] + Self.commands.filter { $0.tag == 0 && $0.symbol == "camera" }
         case .phone, .pad: return Self.commands
         }
     }
@@ -4710,10 +4716,10 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
     private static let settingsItem = NSToolbarItem.Identifier("settings")
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        let nonIOS = vm.device.model.family == .watch || vm.device.model.family == .vision
+        let nonIOS = [.watch, .vision, .tv].contains(vm.device.model.family)
         return [.flexibleSpace] + (vm.device.model.hasHinge ? [Self.foldItem, Self.hingeItem] : [])
             + (nonIOS ? [] : [Self.tiltItem]) + toolbarCommands.map(\.id)
-            + [.space] + (vm.device.model.family == .watch ? [] : [Self.pasteItem]) + [Self.settingsItem]
+            + [.space] + ([.watch, .tv].contains(vm.device.model.family) ? [] : [Self.pasteItem]) + [Self.settingsItem]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -4830,8 +4836,11 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
     @objc private func pressButton(_ sender: Any) {
         let tag = (sender as? NSMenuItem)?.tag ?? (sender as? NSToolbarItem)?.tag ?? 0
         // A hidden menu item's shortcut still fires: a Vision Pro's has no Lock (toolbarCommands).
-        if tag == 0x30 && vm.device.model.family == .vision { return }
-        press(tag)
+        // An Apple TV has no Lock either.
+        if tag == 0x30 && [.vision, .tv].contains(vm.device.model.family) { return }
+        // An Apple TV's Home is its remote's TV button: its Menu button (0x40) is Back, which
+        // the Mac's Escape key is.
+        press(tag == 0x40 && vm.device.model.family == .tv ? 0x60 : tag)
     }
 
     @objc private func pasteMacClipboardItem(_ sender: Any) {
@@ -5138,18 +5147,19 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, HomeWindowDele
     func focus(_ controller: DeviceController?) {
         let watch = controller?.vm.device.model.family == .watch
         let vision = controller?.vm.device.model.family == .vision
+        let tv = controller?.vm.device.model.family == .tv
         for item in deviceActions {
             item.target = controller
             if item.tag == 0x30 {
                 let command = watch ? DeviceController.sideButton : DeviceController.lock
                 item.title = command.title
                 item.image = NSImage(systemSymbolName: command.symbol, accessibilityDescription: command.title)
-                item.isHidden = vision
+                item.isHidden = vision || tv
             }
-            if item.tag == 0xea || item.tag == 0xe9 { item.isHidden = watch }
+            if item.tag == 0xea || item.tag == 0xe9 { item.isHidden = watch || tv }
         }
-        appsItem.submenu = watch ? emptyApps : controller?.appsMenu ?? emptyApps
-        appsItem.isEnabled = controller != nil && !watch
+        appsItem.submenu = watch || tv ? emptyApps : controller?.appsMenu ?? emptyApps
+        appsItem.isEnabled = controller != nil && !watch && !tv
         if let controller { followSettings(controller) }
     }
 

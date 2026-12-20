@@ -106,6 +106,14 @@ Also known:
   Get Started, which did not react without the network, starts a session. Still: `makod` stops
   and is started again over and over (nothing it does is missed so far); it has no packages,
   tweaks or app installs; and it is tried on an M6 only so far.
+- An Apple TV 4K (since 0.10.29) runs tvOS 27.3, a newer build than the other models' 27.2.1,
+  from the update Apple's servers give an Apple TV (there is no restore image to download):
+  its first start downloads about 5 GB and unpacks it with the help of the Mac (macOS 27's
+  decoder for the update's compression). It has no remote, so the Mac's keyboard is one
+  (arrows, Return, Escape for Back) and the toolbar's Home is the remote's TV button. It has
+  no Apple Account, App Store, packages, tweaks or app installs, no HDMI television's
+  settings (Match Frame Rate and the like do nothing), and it is tried on an M6 only so far.
+  The Home Screen's focused app in the top row is drawn black (the others show their icons).
 - An iPhone Duo (since 0.6.6) folds and unfolds since 0.8.5 (Device > Unfold, or the button at
   the top of its window): the hinge, the inner screen and its touches are there, and the
   window takes the shape of the screen in use. Since 0.8.7 the hinge also stays anywhere in

@@ -37,7 +37,8 @@ var launchdDisabledLabels = []string{
 	// Files queries use searchd's SearchAgent (see launchdReenabledLabels).
 	"com.apple.fileindexerd",
 	// Absent SEP DRM, IOWatchdog, NVMe panic dump, CoreDevice TCP pairing. fairplayd is
-	// named for its SEP generation: H2 on the iPhone, A2 on the iPad. While launchd keeps
+	// named for its SEP generation: H2 on the iPhone, A2 on the iPad, T2 on the Apple TV
+	// (whose Settings waits for it on its main thread, StoreServices' device type). While launchd keeps
 	// its MachServices, a synchronous request to com.apple.fairplayd.versioned waits for an
 	// answer that never comes; locationd makes one on a queue its listener waits on, and
 	// every client asking locationd (Settings' Date & Time, Shortcuts) hangs with it.
@@ -47,6 +48,7 @@ var launchdDisabledLabels = []string{
 	// 100s XPC watchdog kills it.
 	"com.apple.fairplayd.H2",
 	"com.apple.fairplayd.A2",
+	"com.apple.fairplayd.T2",
 	"com.apple.lskdd",
 	"com.apple.watchdogd",
 	"com.apple.DumpPanic",
@@ -453,9 +455,13 @@ func pruneLaunchdCache(root string) error {
 	var doc map[string]any
 	watch := isWatch(root)
 	vision := isVision(root)
+	tv := isTV(root)
 	wantVersion := launchdPruneVersion
 	if vision {
 		wantVersion = "p1-2-v20-vision2\n"
+	}
+	if tv {
+		wantVersion = "p1-2-v20-tv2\n"
 	}
 	if origErr == nil {
 		if b, err := os.ReadFile(stampPath); err == nil && string(b) == wantVersion && validBinaryPlist(cachePath) {
@@ -488,11 +494,11 @@ func pruneLaunchdCache(root string) error {
 		return origErr
 	}
 
-	pruneLaunchdDocFor(doc, watch, vision)
+	pruneLaunchdDocFor(doc, watch, vision, tv)
 	// iDroid's own jobs go into the same write: a cache made again from .orig never stands
 	// without them, whatever happens after this. (They are built for the phone's system and
-	// visionOS's, not watchOS's.)
-	if lds, ok := doc["LaunchDaemons"].(map[string]any); ok && !watch {
+	// visionOS's, not watchOS's or tvOS's.)
+	if lds, ok := doc["LaunchDaemons"].(map[string]any); ok && !watch && !tv {
 		ownJobs(root, lds)
 	}
 
@@ -546,6 +552,11 @@ func productName(root string) string {
 // On visionOS, SurfBoard, wakeboardd and userexperiencemanagerd form the native spatial UI
 // and V201 virtual display pipeline. Keep them eager while stripping panic-on-crash flags from
 // headset hardware daemons whose physical sensors/R1 coprocessor are absent.
+// On an Apple TV the system application is PineBoard.
+var tvKeepLabels = map[string]bool{
+	"com.apple.PineBoard": true,
+}
+
 var visionKeepLabels = map[string]bool{
 	"com.apple.SurfBoard":                true,
 	"com.apple.wakeboardd":               true,
@@ -575,6 +586,9 @@ var visionDisabledLabels = []string{
 
 // isWatch says whether the root's firmware is watchOS (SystemVersion.plist's ProductName).
 func isWatch(root string) bool { return productName(root) == "Watch OS" }
+
+// isTV says whether the root's firmware is tvOS (SystemVersion.plist's ProductName).
+func isTV(root string) bool { return productName(root) == "Apple TVOS" }
 
 // isMac says whether the root's firmware is macOS (SystemVersion.plist's ProductName).
 func isMac(root string) bool { return productName(root) == "macOS" }
@@ -613,9 +627,9 @@ func disabledLabels(watch, vision bool) []string {
 	return out
 }
 
-func pruneLaunchdDoc(doc map[string]any) { pruneLaunchdDocFor(doc, false, false) }
+func pruneLaunchdDoc(doc map[string]any) { pruneLaunchdDocFor(doc, false, false, false) }
 
-func pruneLaunchdDocFor(doc map[string]any, watch, vision bool) {
+func pruneLaunchdDocFor(doc map[string]any, watch, vision, tv bool) {
 	if lds, ok := doc["LaunchDaemons"].(map[string]any); ok {
 		disabled := map[string]bool{}
 		for _, l := range disabledLabels(watch, vision) {
@@ -631,7 +645,7 @@ func pruneLaunchdDocFor(doc map[string]any, watch, vision bool) {
 				delete(job, "_PanicOnCrash")
 				delete(job, "com.apple.private.spawn-panic-crash-behavior")
 			}
-			if launchdCoreKeepLabels[label] || launchdEagerLabels[label] || (watch && watchKeepLabels[label]) || (vision && visionKeepLabels[label]) {
+			if launchdCoreKeepLabels[label] || launchdEagerLabels[label] || (watch && watchKeepLabels[label]) || (vision && visionKeepLabels[label]) || (tv && tvKeepLabels[label]) {
 				continue
 			}
 			if disabled[label] {
@@ -671,7 +685,7 @@ func installerJob() map[string]any {
 // missing or differ (`fwprep data`, and `fwprep job`, which the app runs before each boot).
 // pruneLaunchdCache puts them in too when it makes the cache again from the firmware's.
 func ensureOwnJobs(root string) error {
-	if isWatch(root) {
+	if isWatch(root) || isTV(root) {
 		return nil // iDroid's daemons are built for the phone's system (and visionOS's)
 	}
 	cachePath := filepath.Join(root, "System/Library/xpc/launchd.plist")

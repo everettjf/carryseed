@@ -834,8 +834,8 @@ final class ControlService: @unchecked Sendable {
                 if d.state != "Stopped" { seen = true } else if seen || uptime() > deadline - limit + 5 {
                     throw ControlError(message: "\(device.name) stopped while starting. Its window in Carryseed says why.")
                 }
-                // (An Apple Watch or Apple Vision Pro has no helper to say so: there, that it shows a picture.)
-                if d.web != nil, (try? fetch(d, (d.family == "watch" || d.family == "vision") ? "api/setup" : "api/ready"))?["ready"] as? Bool == true,
+                // (An Apple Watch, Apple Vision Pro or Apple TV has no helper to say so: there, that it shows a picture.)
+                if d.web != nil, (try? fetch(d, ["watch", "vision", "tv"].contains(d.family) ? "api/setup" : "api/ready"))?["ready"] as? Bool == true,
                    (try? frame(d)) != nil {
                     return ["device": d.id, "name": d.name, "state": d.state, "running": true]
                 }
@@ -868,7 +868,7 @@ final class ControlService: @unchecked Sendable {
         let file = URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
         guard file.pathExtension.lowercased() == "ipa" else { throw ControlError(message: "`install` takes an .ipa file.") }
         guard FileManager.default.isReadableFile(atPath: file.path) else { throw ControlError(message: "Cannot read \(file.path).") }
-        guard device.family != "watch", device.family != "vision" else { throw ControlError(message: "Apps cannot be installed on \(device.name).") }
+        guard !["watch", "vision", "tv"].contains(device.family) else { throw ControlError(message: "Apps cannot be installed on \(device.name).") }
         guard let base = device.web else { throw ControlError(message: "\(device.name) is not running: `start` it first.") }
         try permit(device, "install \(file.lastPathComponent)", request, label: nil)
         show(device, ControlMark(text: "Install \(file.lastPathComponent)", from: nil, to: nil))
@@ -1165,7 +1165,7 @@ final class ControlService: @unchecked Sendable {
         lock.lock()
         let silent = frontSilent[device.id].map { ProcessInfo.processInfo.systemUptime - $0 < 30 } ?? false
         lock.unlock()
-        guard !silent, device.family != "watch", device.family != "vision" else { return nil }
+        guard !silent, !["watch", "vision", "tv"].contains(device.family) else { return nil }
         if let bundle = (try? fetch(device, "api/front"))?["bundle"] as? String { return bundle }
         lock.lock()
         frontSilent[device.id] = ProcessInfo.processInfo.systemUptime
@@ -1392,7 +1392,7 @@ final class ControlService: @unchecked Sendable {
         "home": (0x0C, 0x40), "lock": (0x0C, 0x30), "volume_up": (0x0C, 0xE9), "volume_down": (0x0C, 0xEA),
         "return": (7, 0x28), "escape": (7, 0x29), "delete": (7, 0x2A), "tab": (7, 0x2B), "space": (7, 0x2C),
         "right": (7, 0x4F), "left": (7, 0x50), "down": (7, 0x51), "up": (7, 0x52),
-        "next_keyboard": (7, 0x2C),
+        "next_keyboard": (7, 0x2C), "play_pause": (0x0C, 0xCD),
     ]
 
     // A US keyboard: the key (HID keyboard page) of each character, and whether with Shift.
@@ -1531,9 +1531,11 @@ final class ControlService: @unchecked Sendable {
             if op == "drag" { Thread.sleep(forTimeInterval: 0.3) }
             try finger(2, to)
         case "key":
-            guard let name = request["name"] as? String, let (page, usage) = Self.keys[name] else {
+            guard let name = request["name"] as? String, var (page, usage) = Self.keys[name] else {
                 throw ControlError(message: "`key` needs \"name\": one of \(Self.keys.keys.sorted().joined(separator: ", ")).")
             }
+            // An Apple TV's Home is its remote's TV button (0x60): Menu (0x40) is its Back.
+            if name == "home" && device.family == "tv" { (page, usage) = (0x0C, 0x60) }
             // A Vision Pro has no lock button: its top button (what "lock" presses) takes a
             // photo or video, and here, with no cameras, opens a viewfinder on a test pattern.
             guard name != "lock" || device.family != "vision" else {
@@ -1553,8 +1555,8 @@ final class ControlService: @unchecked Sendable {
             // unasked), and Command-V pastes it. A Return at the end is pressed after it.
             let unknown = Set(string.filter { Self.characters[$0] == nil })
             let pasting = !unknown.isEmpty || request["paste"] as? Bool == true
-            guard !pasting || device.family != "watch" else {
-                throw ControlError(message: "On Apple Watch `type` sends only the keys of a US keyboard, which has no \(unknown.sorted().map { "\"\($0)\"" }.joined(separator: ", ")). Nothing was typed.")
+            guard !pasting || (device.family != "watch" && device.family != "tv") else {
+                throw ControlError(message: "On \(device.family == "tv" ? "Apple TV" : "Apple Watch") `type` sends only the keys of a US keyboard, which has no \(unknown.sorted().map { "\"\($0)\"" }.joined(separator: ", ")). Nothing was typed.")
             }
             try permit(device, "type \(string.count) characters", request, label: nil)
             show(device, ControlMark(text: "Type" + quoted(string.replacingOccurrences(of: "\n", with: "\u{23CE}")), from: nil, to: nil))

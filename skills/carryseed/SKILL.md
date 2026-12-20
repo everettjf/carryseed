@@ -132,6 +132,12 @@ Where several devices are running, add `device=NAME` (or the id) to every comman
 - On an Apple Vision Pro a `tap` is a look and a pinch: it lands on what is at that point, as on
   an iPhone. Apps open as floating windows, several at a time; `key name=home` brings the Home
   View up in front of them. It has no packages, tweaks or app installs.
+- An Apple TV has no touch: move its focus with `key name=left|right|up|down`, choose with
+  `key name=return`, go back with `key name=escape` (the remote's Back) and to the Home Screen
+  with `key name=home` (the remote's TV button). `tap`, `swipe` and `open` do nothing useful
+  there; read the screen after each key to see where the focus is (the focused item is drawn
+  larger and lighter). `type` types into a focused text field, plain English text only. It
+  has no packages, tweaks or app installs.
 
 ## Developing a tweak
 

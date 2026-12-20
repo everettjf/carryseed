@@ -48,6 +48,9 @@ struct PersonaTable {
   uint32_t next_id;
   int n;
   uint8_t info[64][348];  // struct kpersona_info
+  // Filled in by this kernel for what a set-up device has (personas() below), not allocated:
+  // on a device usermanagerd allocates these ids itself, and its allocation takes the place.
+  bool stand_in[64];
 };
 PersonaTable* g_personas;
 using proc::kSystemPersona;
@@ -136,9 +139,13 @@ PersonaTable* personas() {
     // What a set-up device has before anything asks: the mobile user's personal persona
     // (every process runs in it here) and the system proxy persona launchd looks up.
     shm::Hold h(g_personas->lock);
-    if (g_personas->n == 0) {
-      persona_fill(g_personas->info[0], 1000, 5 /*PERSONA_DEFAULT*/, 501, "mobile");
+    // An Apple TV's usermanagerd allocates every persona itself at boot (the system one
+    // too, which every process there is in, as on a watch: proc.cpp), under the names its
+    // clients look them up by: there is nothing to stand in for.
+    if (g_personas->n == 0 && !identity::tv()) {
+      persona_fill(g_personas->info[0], proc::kMobilePersona, 5 /*PERSONA_DEFAULT*/, 501, "mobile");
       persona_fill(g_personas->info[1], 1001, 6 /*PERSONA_SYSTEM_PROXY*/, 0, "systemproxy");
+      g_personas->stand_in[0] = g_personas->stand_in[1] = true;
       g_personas->n = 2;
       g_personas->next_id = 2;
       // A watch's launchd spawns nothing into a persona, and its daemons still ask for the
@@ -146,6 +153,7 @@ PersonaTable* personas() {
       // in the kernel's system persona unless it was put in another.
       if (identity::watch()) {
         persona_fill(g_personas->info[2], kSystemPersona, 4 /*PERSONA_SYSTEM*/, 0, "system");
+        g_personas->stand_in[2] = true;
         g_personas->n = 3;
       }
     }
@@ -203,23 +211,37 @@ Sys persona_call(const uint64_t* a) {
   auto type_of = [&](int i) { int32_t v; memcpy(&v, t->info[i] + 8, 4); return v; };
   switch (op) {
     case 1: case 2: {  // ALLOC, PALLOC
-      if (!a[2] || t->n >= 64) return Sys::fail(d::EINVAL_);
+      if (!a[2]) return Sys::fail(d::EINVAL_);
       uint8_t info[348];
       memcpy(info, gp<uint8_t>(a[2]), sizeof info);
       uint32_t id;
       memcpy(&id, info + 4, 4);
       if (id == 0 || id == 0xffffffffu) id = 1000 + t->next_id++;  // PERSONA_ID_NONE: kernel picks
       memcpy(info + 4, &id, 4);
-      memcpy(t->info[t->n++], info, sizeof info);
+      int slot = t->n;
+      for (int i = 0; i < t->n; ++i) {
+        if (id_of(i) != id) continue;
+        if (!t->stand_in[i]) return Sys::fail(d::EEXIST_);  // as XNU's persona_init_begin
+        slot = i;
+      }
+      if (slot == 64) return Sys::fail(d::EINVAL_);
+      memcpy(t->info[slot], info, sizeof info);
+      t->stand_in[slot] = false;
+      if (slot == t->n) ++t->n;
       if (a[3]) memcpy(gp<uint8_t>(a[3]), &id, 4);
-      ILOG(kLoad, "persona alloc id %u type %d", id, type_of(t->n - 1));
+      ILOG(kLoad, "persona alloc id %u type %d name %.32s", id, type_of(slot), reinterpret_cast<const char*>(info + 88));
       return Sys::ok(0);
     }
     case 3: {  // DEALLOC (id*)
       uint32_t id = 0;
       if (a[3]) memcpy(&id, gp<uint8_t>(a[3]), 4);
       for (int i = 0; i < t->n; ++i)
-        if (id_of(i) == id) { memmove(t->info[i], t->info[i + 1], 348 * (t->n - i - 1)); --t->n; return Sys::ok(0); }
+        if (id_of(i) == id) {
+          memmove(t->info[i], t->info[i + 1], 348 * (t->n - i - 1));
+          memmove(&t->stand_in[i], &t->stand_in[i + 1], t->n - i - 1);
+          t->stand_in[--t->n] = false;
+          return Sys::ok(0);
+        }
       return Sys::fail(d::ESRCH_);
     }
     case 4: case 6: case 10: {  // GET (own id), PIDINFO (pid*), PIDINFO by audit token

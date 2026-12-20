@@ -34,6 +34,8 @@ type firmwareSet struct {
 	deviceTree      string
 	deviceTreeSize  uint64
 	exclave         ipswMember // Ap,ExclaveOS in the IPSW BuildManifest, when present
+	ota             string     // an OTA update in place of the IPSW (ota.go): its file's name
+	otaSize         int64
 }
 
 const (
@@ -48,7 +50,7 @@ const (
 var firmwares = func() map[string]firmwareSet {
 	// MacBook Air (M1): macOS 27.2.1 (26B131).
 	all := map[string]firmwareSet{
-		macDevice: {25595954706, "141-12228-174.dmg.aea", 11274289152, "141-12293-176.dmg.aea", 2415919104, "141-12233-179.dmg", 54525952, "DeviceTree.j313ap.im4p", 43208, ipswMember{}},
+		macDevice: {25595954706, "141-12228-174.dmg.aea", 11274289152, "141-12293-176.dmg.aea", 2415919104, "141-12233-179.dmg", 54525952, "DeviceTree.j313ap.im4p", 43208, ipswMember{}, "", 0},
 	}
 	for id, m := range modelsByID {
 		all[id] = m.firmware()
@@ -59,6 +61,9 @@ var firmwares = func() map[string]firmwareSet {
 // members are what install reads of the firmware's IPSW, the device tree first; the
 // large AEA images are read in place, so they must be stored, not compressed.
 func (f firmwareSet) members() []ipswMember {
+	if f.ota != "" {
+		return nil // not an IPSW: the OTA is downloaded whole
+	}
 	m := []ipswMember{{deviceTreeDir + f.deviceTree, f.deviceTreeSize, false}}
 	if f.exclave.name != "" {
 		m = append(m, f.exclave)
@@ -141,6 +146,9 @@ func install(args []string) error {
 	}
 	img := func(name string) string { return filepath.Join(*firmware, name) }
 	open := func(name string) (*image, error) { return openImage(img(name)) }
+	if fw.ota != "" && (*local || *exclaveOnly) {
+		return fmt.Errorf("%s installs from its OTA update only", *device)
+	}
 	if *local {
 		if err := os.MkdirAll(*firmware, 0700); err != nil {
 			return err
@@ -217,16 +225,23 @@ func install(args []string) error {
 
 	// The System volume, with what restore leaves of the Data volume under private/var.
 	step("system")
-	im, err := open(fw.systemImage)
-	if err != nil {
-		return err
-	}
 	systemCache := ""
 	if fw.cryptexImage == "" {
 		systemCache = iosCacheDir
 	}
-	err = extract(im, "", *root, installOptions(*root, true, systemCache), progressBytes)
-	im.Close()
+	var im *image
+	var err error
+	if fw.ota != "" {
+		// The OTA's device tree is written beside it, where the registry step reads it.
+		err = extractOTA(img(fw.ota), fw.deviceTree, img(fw.deviceTree), *root, otaInstallOptions(*root), progressBytes)
+	} else {
+		im, err = open(fw.systemImage)
+		if err != nil {
+			return err
+		}
+		err = extract(im, "", *root, installOptions(*root, true, systemCache), progressBytes)
+		im.Close()
+	}
 	if err != nil {
 		return fmt.Errorf("system volume: %w", err)
 	}
@@ -329,7 +344,7 @@ func install(args []string) error {
 		}
 	}
 	if !*keep && !*local {
-		for _, name := range []string{fw.systemImage, fw.cryptexImage, fw.appCryptexImage, fw.exclave.name} {
+		for _, name := range []string{fw.systemImage, fw.cryptexImage, fw.appCryptexImage, fw.exclave.name, fw.ota} {
 			if name == "" {
 				continue
 			}
