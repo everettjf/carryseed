@@ -1613,7 +1613,8 @@ private final class PanelView: NSView {
         if vm.device.model.hasHinge {
             // Duo display radii in points (CoreSimulator device profile). The hinge is on the left.
             if spread == nil, rect.width > 0, rect.height > 0 {
-                let scale = rect.width * vm.device.model.scale / vm.device.model.pixels.width
+                // Of the screen as it stands, before its quarter turns (rect is after them).
+                let scale = screenLayer.bounds.width * vm.device.model.scale / vm.device.model.pixels.width
                 let outline = UnevenRoundedRectangle(topLeadingRadius: 8 * scale, bottomLeadingRadius: 8 * scale,
                                                      bottomTrailingRadius: 59 * scale, topTrailingRadius: 59 * scale)
                 let mask = screenLayer.mask as? CAShapeLayer ?? CAShapeLayer()
