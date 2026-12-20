@@ -18,7 +18,7 @@
   "the Mac that must be 1: instructions the generation's cache uses throughout and",
   "kernel/isa_compat.cpp has no fallback for (fw/isa_census.py counts them). The iPhone 18 Pro",
   "generation's FEAT_PAuth_LR and FEAT_CPA are not among them: fwprep and ikernel put plain",
-  "instructions in their place (tools/fwprep/cache.go: plainNewer), so an M5 will do.",
+  "instructions in their place (tools/fwprep/cache.go: plainNewer), and CSSC uses islands on hosts without it.",
   "firstStart: gigabytes for the text of the first start (download: the members; disk: after setup).",
   "memoryMB: the VM's default; 0 is the Mac app's own (half the Mac's memory, 4 to 8 GiB).",
   "capabilities: what the Mac app and the VM offer on the model. packages is Sileo and tweaks.",
@@ -33,7 +33,7 @@
   },
   "arm64e_x1": {
    "name": "iPhone 18 Pro generation",
-   "cpuFeatures": ["FEAT_CSSC"]
+   "cpuFeatures": []
   }
  },
  "devices": [

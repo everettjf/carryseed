@@ -1067,18 +1067,24 @@ func hostOptions(goos, goarch string, hwcap func(uint64) bool) Options {
 
 const (
 	atHWCap    = 16
+	atHWCap2   = 26
+	hwcap2CSSC = 1 << 34 // Linux arm64 asm/hwcap.h
 	hwcapLRCPC = 1 << 15
 	hwcapPACA  = 1 << 30
 )
 
 // hostHWCap reports whether AT_HWCAP has bit; true where the auxiliary vector cannot be read.
 func hostHWCap(bit uint64) bool {
+	return hostAuxFlag(atHWCap, bit)
+}
+
+func hostAuxFlag(tag, bit uint64) bool {
 	aux, err := os.ReadFile("/proc/self/auxv")
 	if err != nil {
 		return true
 	}
 	for i := 0; i+16 <= len(aux); i += 16 {
-		if le.Uint64(aux[i:]) == atHWCap {
+		if le.Uint64(aux[i:]) == tag {
 			return le.Uint64(aux[i+8:])&bit != 0
 		}
 	}
@@ -1288,6 +1294,9 @@ func mapFile(path string, fn func(b []byte) error) error {
 
 // patchCache makes the code patches alone, in a prepared cache: for a patch added since.
 func patchCache(dir string) error {
+	if err := islandCSSC(dir, hostAuxFlag(atHWCap2, hwcap2CSSC)); err != nil {
+		return err
+	}
 	all, err := cacheFiles(dir)
 	if err != nil {
 		return err
@@ -1405,6 +1414,9 @@ func cloneCache(src, dir string) error {
 		if err := copyFile(p, to); err != nil {
 			return err
 		}
+	}
+	if err := os.Remove(filepath.Join(dir, islandFile)); err != nil && !os.IsNotExist(err) {
+		return err
 	}
 	return nil
 }
