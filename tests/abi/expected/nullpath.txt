@@ -1,0 +1,7 @@
+stat null: -1 errno 14
+lstat null: -1 errno 14
+access null: -1 errno 14
+open null: -1 errno 14
+stat empty: -1 errno 2
+stat after: 0 errno 0
+end: reached
