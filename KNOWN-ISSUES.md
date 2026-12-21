@@ -132,6 +132,11 @@ Also known:
   settings (Match Frame Rate and the like do nothing), and it is tried on an M6 only so far.
   On the Home Screen, Photos' tile in the top row is drawn black while it has the focus (the
   other apps' tiles, focused or not, show their icons).
+  In the Apple TV app the tall posters of most rows stay blank (their titles show; the wide
+  pictures at the top, Search's and other rows' load): their HEIC images do not decode, with
+  "decodeImageImp failed" in the app's log. Part of it is HEIC alpha items, 8-bit monochrome
+  HEVC, which the Mac's decoder is not asked for; decoding those on the Mac alone did not bring
+  the posters back.
 - An iPhone Duo (since 0.6.6) folds and unfolds since 0.8.5 (Device > Unfold, or the button at
   the top of its window): the hinge, the inner screen and its touches are there, and the
   window takes the shape of the screen in use. Since 0.8.7 the hinge also stays anywhere in
