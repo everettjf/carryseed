@@ -224,7 +224,7 @@ move the backup back to `PRBPosterExtensionDataStore` before booting.
 
 - **Toybox `grep` on Android:** `a\|b` silently matches nothing without error. Use
   `grep -E 'a|b'` (and `-a` on binary/mixed logs), or pull the log and search on macOS.
-- **Guest backtraces via `kill -30`:** `adb shell kill -30 PID` (using the *host* PID of a
+- **Guest backtraces via `kill -30`** (on the Mac, `carryseed stacks` sends it and reads the frames back): `adb shell kill -30 PID` (using the *host* PID of a
   guest process) dumps every guest thread's PC and stack frames to the log; resolve them
   with `scripts/sym.sh`. Note that it freezes the process for several seconds.
 - **Guest `stderr` and `os_log`:** reach the log only when `--log trap` is enabled for the

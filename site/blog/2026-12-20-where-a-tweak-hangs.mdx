@@ -1,0 +1,106 @@
+---
+title: "Carryseed 0.10.30: where a tweak hangs"
+slug: where-a-tweak-hangs
+authors: [everett]
+tags: [release, tweaks, tools]
+date: 2026-12-20T23:30:00Z
+---
+
+{/* SPDX-License-Identifier: GPL-3.0-or-later */}
+
+A tweak that crashes SpringBoard leaves a crash report, and `carryseed crash show` has read
+those since 0.9.11. A tweak that *hangs* SpringBoard left nothing: the Home Screen stops
+answering, and you guess. 0.10.30 adds `carryseed stacks`, which asks a running process where
+each of its threads is, and two fixes found while porting tweaks for
+[Modern Tweaks](https://mtweak.dev/tweaks/).
+
+{/* truncate */}
+
+## `carryseed stacks`
+
+Here is a tweak that hangs SpringBoard on purpose. Twelve seconds after it loads, the main
+thread waits for a flag that nobody sets:
+
+```objc
+static volatile int ready;
+
+__attribute__((noinline)) static void WaitForReady(void) {
+    while (!ready) { }
+}
+
+__attribute__((constructor)) static void Start(void) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 12 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        WaitForReady();
+    });
+}
+```
+
+`carryseed tweak install` says it loaded, because it did. Twenty seconds later the Home
+Screen no longer moves. Then:
+
+```sh
+carryseed stacks
+```
+
+```
+SpringBoard, 58 threads; main thread, running:
+  0x3116b00b8 HangDemo.dylib + 0x40b8
+  0x3116b00a4 HangDemo.dylib + 0x40a4
+  0x1ae8a8fb0 libdispatch.dylib + 0x1afb0
+  ...
+  0x1806361b4 CoreFoundation + 0x481b4
+  0x22b314f24 GraphicsServices + 0xf24
+```
+
+The main thread comes first, and the tweak's own image is at the top. `nm` on the dylib puts
+`0x40b8` inside `WaitForReady` and `0x40a4` in the block that called it: the loop, found
+without guessing. Below it, libdispatch and CoreFoundation say how it got there: the main
+queue ran a block.
+
+A hang like this is what made us add it. While porting Atria, lifting an icon on iOS 27
+froze SpringBoard: Atria reported a grid of 32,767 by 32,767 cells and SpringBoard walked it.
+It took a probe tweak of our own to see that; `stacks` now does the same from the Mac.
+
+`stacks` takes `bundle=` for an app and `name=` for a daemon. The process goes on running.
+Frames are image + offset, as in a crash report. Agents have it as the `stacks` tool. It
+works by the signal ikernel already had for dumping a process's threads into its log; the dump
+now names each frame's image and also goes to a file the panel reads back.
+
+## `launchctl unload` ends the daemon
+
+When launchd unloads a job, it ends the job's process with a call that libproc names
+`proc_terminate_delegate`: the `proc_info` system call with two audit tokens, its own and the
+target's. ikernel answered "not supported", launchd logged that it could not terminate the
+service, and the daemon kept running. A package whose scripts unload and load its daemon (Kayoko
+does, on every upgrade) ended up with two. ikernel now answers that call and its three relatives,
+which signal or end a process named by an audit token, as XNU does.
+
+## No false "crashed" after safe mode
+
+When SpringBoard crashes twice with tweaks, Carryseed starts it without them: safe mode. The
+next `tweak install` restarted SpringBoard, saw the note safe mode had left, and took that for
+a new crash: it called the tweak crashed and took it out again. The restart of an install now
+ends safe mode too, and only a note written after it counts.
+
+## The tweaks it was used on
+
+All of this came from porting four open-source tweaks to iOS 27 for
+[mtweak.dev](https://mtweak.dev/tweaks/): Cylinder Reborn, Kayoko, BatteryBuddy and Atria,
+each forked with its original credited first. Since today they come in RootHide too, tried on a
+RootHide iPhone 14 in Carryseed:
+
+<div className="cs-pair">
+  <figure>
+    <img src="https://mtweak.dev/img/tweaks/gallery/batterybuddy-roothide.jpg" alt="A RootHide iPhone 14 in Carryseed: Atria's greeting above the icons, BatteryBuddy's face on the battery" />
+    <figcaption>Atria's greeting, BatteryBuddy's face on the battery.</figcaption>
+  </figure>
+  <figure>
+    <img src="https://mtweak.dev/img/tweaks/gallery/kayoko-roothide.jpg" alt="Kayoko's history panel over Notes on the same device" />
+    <figcaption>Kayoko's history over Notes.</figcaption>
+  </figure>
+</div>
+
+More pictures of each are on its page at [mtweak.dev](https://mtweak.dev/tweaks/).
+
+Update with `brew upgrade --cask carryseed`, or download 0.10.30 from
+[GitHub](https://github.com/everettjf/carryseed/releases/tag/v0.10.30).
