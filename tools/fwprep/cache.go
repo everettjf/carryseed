@@ -19,6 +19,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"syscall"
+
+	"github.com/blacktop/go-plist"
 )
 
 // The shared cache, prepared for a host that maps it itself. ikernel maps the cache at its
@@ -752,6 +754,25 @@ var macCodePatches = []codePatch{
 	{addr: 0x181E8C00C, expect: []uint32{0x39556108}, words: []uint32{0x52800008}},
 }
 
+// visionOS 27 (Apple Vision Pro, RealityDevice14,1). An Environment's scene is placed on the
+// room's floor: RealitySimulation gives its top-level entity an anchoring descriptor of a
+// horizontal plane classified floor (type 9, alignment 1, classification 2), which world
+// tracking resolves on a headset. Here nothing tracks the world (arkitd is off, launchd.go),
+// so no floor is ever found, the entity is never anchored and RealityEnvironment's every
+// request for the scene's transform fails ("The specified scene is not anchored"): the
+// Environment never opens. Its descriptor becomes a world anchor (type 1, the one the system
+// portal itself falls back to without tracking), at the world's origin, under the viewer, as
+// a found floor would be: `mov w1, #9` becomes `mov w1, #1`, and the alignment and
+// classification a plane takes give way to the identity transform a world anchor takes, from the
+// same constant RealitySimulation's own world anchors read (its passthrough dimming entity's).
+// Work in progress: the scene is anchored and loads, but RealityKit then needs tile pipelines
+// and pipelines the GPU layer does not build yet, and draws it black.
+var visionCodePatches = []codePatch{
+	{addr: 0x25F272FD4,
+		expect: []uint32{0x52800121, 0x943C0CEA, 0xAA1403E0, 0x52800021, 0x943C4A93, 0xAA1403E0, 0x52800041, 0x943C4A9C},
+		words:  []uint32{0x52800021, 0x943C0CEA, 0xF0047988, 0xF9442D08, 0xAD400500, 0xAD410D02, 0xAA1403E0, 0x943C3E28}},
+}
+
 // iPhone Duo (iPhone19,4, V68AP). Until its hinge had sensors here (the angle and device
 // state services of registry.go, the second panel), SpringBoard found no pose and one word
 // of -[SBFFullyClosedDisplayContentModeResolutionPolicy shouldBeActiveForDevicePose:
@@ -789,6 +810,8 @@ const (
 	airCacheUUID = "48b8dda9d04330a9bbd228cd4fef91d8"
 	// iPhone Duo (iPhone19,4), the arm64e_x1 cache of its own IPSW.
 	duoCacheUUID = "fc6d6d5139133c879f9daff2afe3e936"
+	// Apple Vision Pro (RealityDevice14,1), visionOS 27.
+	visionCacheUUID = "d988ee54d97735d7b68a9a4ee133d0d0"
 )
 
 var patchesByCache = map[string][]codePatch{
@@ -800,6 +823,7 @@ var patchesByCache = map[string][]codePatch{
 	"5d69d3ebd9643dc990f55c3e0a5d6a7b": pro18CodePatches,
 	"5d2c3c24243038ad87c8de1e45cab89c": watchCodePatches,
 	"c208f2eb29b03d9eba5645fd90e37b16": macCodePatches,
+	visionCacheUUID:                    visionCodePatches,
 }
 
 // Caches whose own patches are CPU-only GPU disables that ikernel restores when a GPU is
@@ -1352,6 +1376,64 @@ func refreshWatchCachePatches(root string) error {
 		return err
 	}
 	return writeFileAtomic(stamp, []byte(watchCachePatchVersion))
+}
+
+// A Vision Pro's root prepared by an older fwprep gets visionCodePatches before a boot, as a
+// watch's does (refreshWatchCachePatches): 1: the Environment's world anchor.
+const visionCachePatchVersion = "vision-1\n"
+
+func refreshVisionCachePatches(root string) error {
+	if !isVision(root) {
+		return nil
+	}
+	dir := filepath.Join(root, "System/Library/Caches/com.apple.dyld")
+	if _, err := cacheMain(dir); err != nil {
+		return nil // no cache yet: an install prepares it with this list
+	}
+	stamp := filepath.Join(root, "System/Library/Caches/idroid/cache-patches.version")
+	if b, err := os.ReadFile(stamp); err == nil && string(b) == visionCachePatchVersion {
+		return nil
+	}
+	if err := patchCache(dir); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(stamp), 0o755); err != nil {
+		return err
+	}
+	return writeFileAtomic(stamp, []byte(visionCachePatchVersion))
+}
+
+// RealityEnvironment builds a mesh's runtime data through CoreRE's mesh payload path, which
+// returns nothing here, so every mesh of an Environment fails ("Failed to create runtime data
+// for mesh asset"); with the path off (the user default com.apple.re.EnableMeshPayload, read in
+// RealityEnvironment's domain) the meshes load the other way CoreRE has
+// (docs/vision-environments.md). Seeded once; a value the user set stays.
+func defaultVisionMeshPayload(root string) error {
+	if !isVision(root) {
+		return nil
+	}
+	path := filepath.Join(root, "private/var/mobile/Library/Preferences/com.apple.RealityEnvironment.plist")
+	prefs := map[string]any{}
+	raw, err := os.ReadFile(path)
+	if err == nil {
+		if _, err = plist.Unmarshal(raw, &prefs); err != nil {
+			return nil // a plist cfprefsd will rewrite: leave it
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	if _, ok := prefs["com.apple.re.EnableMeshPayload"]; ok {
+		return nil
+	}
+	prefs["com.apple.re.EnableMeshPayload"] = false
+	out, err := plist.Marshal(prefs, plist.BinaryFormat)
+	if err != nil {
+		return err
+	}
+	if err = os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	return writeFileAtomic(path, out)
 }
 
 const macCachePatchVersion = "mac-2\n" // mac-1: libmalloc fallback; mac-2: .resolve/33, umask perms, 8-bit FB, LaunchAgents prune

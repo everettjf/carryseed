@@ -558,11 +558,11 @@ var tvKeepLabels = map[string]bool{
 }
 
 var visionKeepLabels = map[string]bool{
-	"com.apple.SurfBoard":                true,
-	"com.apple.wakeboardd":               true,
-	"com.apple.userexperiencemanagerd":   true,
-	"com.apple.RealityEnvironment":       true,
-	"com.apple.RealitySimulation":        true,
+	"com.apple.SurfBoard":              true,
+	"com.apple.wakeboardd":             true,
+	"com.apple.userexperiencemanagerd": true,
+	"com.apple.RealityEnvironment":     true,
+	"com.apple.RealitySimulation":      true,
 }
 
 var visionNonfatalLabels = map[string]bool{
@@ -802,6 +802,12 @@ func jobCmd(args []string) error {
 		return errors.Join(stageErr, jobErr)
 	}
 	if err := refreshWatchCachePatches(*root); err != nil {
+		return errors.Join(stageErr, err)
+	}
+	if err := refreshVisionCachePatches(*root); err != nil {
+		return errors.Join(stageErr, err)
+	}
+	if err := defaultVisionMeshPayload(*root); err != nil {
 		return errors.Join(stageErr, err)
 	}
 	if err := ensureOwnJobs(*root); err != nil {
