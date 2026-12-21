@@ -110,16 +110,23 @@ Also known:
   only so far; and Environments do not open. Their list shows, but choosing one does nothing.
   Four things stand in the way, one after another. visionOS counts every environment
   Unavailable in a virtual machine. The scene waits for a floor that world tracking would find
-  (`arkitd` is off). Its meshes do not load. And, with those three got around on a test device,
-  the environment opens but is drawn black, because RealityKit needs tile pipelines and
-  pipelines the GPU path does not build yet. The Mac's scroll wheel is not the Digital Crown
-  either, so immersion cannot be changed. What was found, and what is next:
+  (`arkitd` is off). Its meshes do not load. And the environment is drawn black. 0.10.32 gives
+  the scene a simulated floor, makes the meshes load and carries the GPU pipelines RealityKit
+  needs (tile pipelines, large pipelines) to the Mac; what is left is that RealityKit turns
+  argument buffers off in a virtual machine, and turned on they fault the GPU. The Mac's scroll
+  wheel is not the Digital Crown either, so immersion cannot be changed; so the environments
+  stay Unavailable until both work. What was found, and what is next:
   [Environments on the Apple Vision Pro](docs/vision-environments.md).
 - An Apple TV 4K (since 0.10.29) runs tvOS 27.3, a newer build than the other models' 27.2.1,
   from the update Apple's servers give an Apple TV (there is no restore image to download):
   its first start downloads about 5 GB and unpacks it with the help of the Mac (macOS 27's
   decoder for the update's compression). It has no remote, so the Mac's keyboard is one
-  (arrows, Return, Escape for Back) and the toolbar's Home is the remote's TV button. It has
+  (arrows, Return, Escape for Back), the toolbar's Home is the remote's TV button, and Device
+  has Play/Pause, App Switcher and Control Center. Before 0.10.32 agents' `open` and the
+  development commands (`exec`, `push`, `pull`) did nothing on it (the helpers had no tvOS builds), and Home opened the
+  Apple TV app (tvOS's TV Button setting; Home Screen is now the default). Apps that need an
+  Apple Account or Apple's services (Apple TV, Music, Arcade, Fitness, App Store, Computers)
+  stop at their welcome or sign-in screen or say they cannot connect. It has
   no Apple Account, App Store, packages, tweaks or app installs, no HDMI television's
   settings (Match Frame Rate and the like do nothing), and it is tried on an M6 only so far.
   On the Home Screen, Photos' tile in the top row is drawn black while it has the focus (the

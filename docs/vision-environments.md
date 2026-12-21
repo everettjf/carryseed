@@ -1,13 +1,16 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Environments on the Apple Vision Pro
 
-**Status (2026-12-20, after 0.10.31): not working, partly solved.** In Carryseed, choosing an
+**Status (2026-12-20, 0.10.32): not working, mostly solved.** In Carryseed, choosing an
 Environment (White Sands, Mount Hood, the Seasons lights, Cinema and the others) does nothing.
-An investigation on a test device found four blockers in a row. The first two are solved in a
-prototype; the third has a workaround. The fourth is in the GPU path and is still open: with
-it, the Environment opens but is drawn black. None of the prototype is in a release, because a
-black room is worse than an Environment that does not open. This note keeps what was found, so
-the work can go on from here.
+An investigation on a test device found four blockers in a row. 0.10.32 ships the fixes for the
+second and third (a simulated floor, meshes that load) and the GPU work the fourth needed first
+(tile pipelines, large pipelines, a bool constant's texture slot). What is left of the fourth is
+that CoreRE turns argument buffers off in a virtual machine, and RealityKit's materials do not
+build without them; turned on, the GPU faults (below). The first blocker's fix (environments
+counted Ready) is kept out of the release until they draw: a black room, which without the
+Digital Crown cannot be left by lowering immersion, is worse than an Environment that does not
+open. It is on the branch `wip/vision-environments-2` with the Crown work.
 
 ## How an Environment opens
 
@@ -37,12 +40,12 @@ Apple Vision Pro). In a virtual machine RealityEnvironment offers only the synth
 for development, which this firmware does not carry, and counts every real environment
 Unavailable.
 
-**Fix (prototype):** ikernel answers 0 to RealityEnvironment alone, as a headset's XNU does
+**Fix (on `wip/vision-environments-2`, not in a release):** ikernel answers 0 to RealityEnvironment alone, as a headset's XNU does
 (`kernel/bsd_sysctl.cpp`). With it, the four environments the firmware carries are Ready, the
 others show the download mark, and the launcher's tap works: the first time, visionOS asks to
 turn the Digital Crown to adjust immersion, then makes the environment active.
 
-## 2. The scene is never anchored (solved in the prototype)
+## 2. The scene is never anchored (solved, in 0.10.32)
 
 RealityEnvironment then fails every request for the scene's transform with "The specified scene
 is not anchored" (`ERROR_SCENE_NOT_ANCHORED`). RealitySimulation gives the environment scene's
@@ -53,13 +56,13 @@ backboardd (`tools/fwprep/launchd.go`). So no floor is found and the entity is n
 The feature flag `SurfBoardFeatures/NoEnvironmentRecenterAfterTrackingLoss` was tried too. It
 changes how the system portal is anchored, not the environment scene.
 
-**Fix (prototype):** a shared-cache patch in fwprep (`visionCodePatches` in
+**Fix (0.10.32):** a shared-cache patch in fwprep (`visionCodePatches` in
 `tools/fwprep/cache.go`, with a refresh for roots prepared before it). It makes that descriptor a
 world anchor at the origin with the identity transform, the kind of anchor RealitySimulation's
 own world-anchored entities use. The viewer is then at the scene's origin, as on a found floor.
 After it, the error is gone and RealityEnvironment logs that it updates the transform to identity.
 
-## 3. Meshes do not load (workaround)
+## 3. Meshes do not load (worked around, in 0.10.32)
 
 RealityEnvironment then loads the scene, but every mesh fails with "Failed to create runtime
 data for mesh asset". CoreRE builds a mesh's runtime data through its mesh payload path, which
@@ -67,9 +70,35 @@ here returns nothing. The cause is not found yet. Turning that path off with the
 `com.apple.re.EnableMeshPayload` = false in RealityEnvironment's domain gets around it: every
 asset loads, and RealityEnvironment logs "Finished loading asset true" and "Active environment
 changed to Wolf" (White Sands). Whether the payload path fails because of the GPU path (item 4)
-or something else is to be found.
+or something else is to be found. Since 0.10.32 fwprep sets that default on an Apple Vision Pro's
+Data volume when it has none (`defaultVisionMeshPayload` in `tools/fwprep/cache.go`).
 
-## 4. The environment is drawn black (open)
+## 4. The environment is drawn black (open; three of four gaps closed in 0.10.32)
+
+**What 0.10.32 closed** (patches 0052 to 0054 in `gpu/patches/reims-vgpu`):
+
+- Tile pipelines are carried over the wire (`RGFX_CMD_TILE_RENDER_PIPELINE_CREATE`) and made
+  on the Mac's own Metal; a tile dispatch is refused unless a tile pipeline is bound.
+- The "did not fit the ring" creates were pipelines whose lists of linked functions were too
+  large for one message. Those lists now go ahead as linked-function sets
+  (`RGFX_CMD_LINKED_SET_CREATE`), chained and cached by content, and the create names the set.
+- `textureBentNormal`'s slot: a `bool` function constant given no value now counts as false,
+  as Metal takes it, so the slot is decided; the bundle refused the function before. Since the
+  host is the Mac's Metal, the bundle should not refuse what Metal takes.
+
+**What is still open:** RealityKit's materials then fail with "argument encoder not supported
+on this platform". CoreRE checks `kern.hv_vmm_present` and turns argument buffers off in a
+virtual machine unless the user default `com.apple.re.enableArgumentBuffersInVMs` is set. Set
+(in the global domain, on a test device), the materials build, but RealitySimulation logs
+"Failed to find reflection for buffer instanceCount" and the GPU faults
+(`kIOGPUCommandBufferCallbackErrorPageFault`): the render server restarts and the screen goes
+black. So the argument buffer path, as RealityKit uses it, is the next thing to make work over
+the wire; the default is not set in a release. Last, the breakthrough pipelines
+(`fsBreakthroughMeshDraw…ProgrammableBlending`) are refused by the Mac's Metal itself
+("fragment shader color output does not have enough components for RGBA16Float"); they draw
+people and objects through an environment, which matter less.
+
+**What was found first** (before 0.10.32):
 
 With 1 to 3 in place, the environment is active and immersion is set, but the screen is black:
 even the pointer is gone at full immersion. RealitySimulation in backboardd cannot build the
@@ -105,22 +134,22 @@ SurfaceShaderTransparent failed compilation"). It is likely the same gaps.
   not as the Crown, so immersion cannot be turned up or down from the Mac. SurfBoard's immersion
   service (`SFBSImmersionService`: `applyDialStep:timestamp:completion:`,
   `setAbsoluteImmersionLevel:completion:`) is what the Crown drives. The investigation set
-  immersion through it with a test program.
+  immersion through it with a test program. A prototype on `wip/vision-environments-2` sends
+  the scroll wheel as a consumer-control scroll, which is how a watch's crown reaches its
+  system; visionOS's immersion did not change with it. On a headset SurfBoard reads the Crown
+  as its own dial events (`SFBRealityDialEvent`), so the Crown needs that path found and
+  carried, which is next.
 - **Downloads.** The environments the firmware does not carry need mobileassetd to download them.
   It reaches Apple's servers, but its logs show errors on the way (Network delegation "Invalid
   Bundle ID", signature check warnings). Downloading one has not been tried.
 
 ## Next steps
 
-In order, cheapest first:
-
-1. Carry tile pipeline creation over the wire to the Mac's Metal, or first see whether RealityKit
-   takes a path without tile pipelines when the device does not offer them.
-2. Make the same `realitykit::fsSurfacePbr` function with the same constant values on the Mac's
-   own Metal (macOS's RealityKit has these shaders). If Metal accepts it, relax the bundle's
-   location check to match.
-3. Find out what the "did not fit the ring" creates are, and why the mesh payload path fails.
-4. Map the scroll wheel to the Digital Crown on an Apple Vision Pro, and try a download.
+1. Argument buffers: turn them on for CoreRE and find what faults (the `instanceCount`
+   reflection, and the encoder's buffers as the host lays them out).
+2. The Digital Crown as SurfBoard's dial events, then the scroll wheel mapped to it.
+3. With both, count environments Ready (the branch's `kern.hv_vmm_present` answer) and release.
+4. Try a download, and why the mesh payload path fails.
 
 Every change to the bundle is a patch in `gpu/patches/reims-vgpu` and needs the other models
 (iPhone, iPad, Apple Watch, Apple TV) checked for regressions, as they share it.

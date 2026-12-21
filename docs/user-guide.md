@@ -181,10 +181,13 @@ television, 3840×2160.
 | Return | Click the remote: choose |
 | Escape | Back (the remote's Back or Menu button) |
 | **Home** (toolbar) | The remote's TV button: the Home Screen |
-| **Play/Pause** (toolbar) | The remote's Play/Pause button |
+| **Play/Pause** (toolbar, or Device > Play/Pause, ⌘P) | The remote's Play/Pause button |
+| Device > **App Switcher** (or Home clicked twice) | The TV button pressed twice: the open apps |
+| Device > **Control Center** | The TV button held: Control Center |
 
 Agents drive it with keys (`key name=left`, `right`, `up`, `down`, `return`,
-`escape`, `home`, `play_pause`) and `type` for text fields. It has no Apple
+`escape`, `home`, `play_pause`; `home count=2` for the app switcher and `home duration=1`
+for Control Center), `open` for apps, and `type` for text fields. It has no Apple
 Account, no App Store, no packages or tweaks, and apps cannot be installed on
 it; see [KNOWN-ISSUES.md](../KNOWN-ISSUES.md#carryseed-on-the-mac).
 

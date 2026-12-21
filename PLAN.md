@@ -836,6 +836,8 @@ GitHub 现状（2026-12-20）：没有开着的 issue、PR 和讨论；最近 12
    - [ ] b. 在这台 Mac 的 Metal 上用同样的常量值建 `realitykit::fsSurfacePbr`，看 Metal 本身拒不拒；不拒就把 bundle 的检查放宽到与 Metal 一致。查清 "did not fit the ring" 和网格 payload 失败的原因。
    - [ ] c. 画出来以后：Mac 的滚轮当 Digital Crown（调沉浸度），试下载一个环境（Mount Hood），再把分支上的改动整理成正式提交。
    - GPU 的改动是 `gpu/patches/reims-vgpu` 里的补丁，发版前 iPhone、iPad、Apple Watch、Apple TV 都要回归。画不出来就不发，分支一直留着。
+   - **0.10.32 进度**（2026-12-20）：a 完成（tile pipeline 经线路建在 Mac 的 Metal 上）；b 完成（"did not fit the ring" 是 linked functions 太多，改成 linked-function set；bool 常量不给值算 false，按 Metal 放宽）；地板（世界锚点）和网格默认值随版本发。新的阻碍：CoreRE 在虚拟机里关掉 argument buffer，打开后 GPU page fault。Crown：consumer-control 滚动不进 visionOS 的沉浸度（SurfBoard 读的是 `SFBRealityDialEvent`），原型在 `wip/vision-environments-2`。下一步：argument buffer → Crown 的 dial 通路 → 放开 Ready。
+   - 同版 Apple TV：`open`、粘贴和开发命令能用了（idroid-installd、idroid-dns 的 tvOS 版），Home 回主屏幕（TV 按钮设置默认 Home Screen），遥控器加 App Switcher、Control Center（`key count=2` / `duration=1`），13 个 App 都点过。
 2. **0.11 Skydive（B）**，内容不变（见下面"0.11 Skydive（B）"）。Environments 卡在需要很长时间的 GPU 工作上时，先做 0.11，不让它挡住。
 3. 穿插：上面已知问题里的小修照旧攒几项发一版；有新 issue 先处理。
 4. **1.0**：数据盘快照与回滚、自动更新、KNOWN-ISSUES 里能修的修完。
