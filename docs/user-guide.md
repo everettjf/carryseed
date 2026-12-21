@@ -335,6 +335,8 @@ With the `carryseed` command (it comes with **Settings > Agents**, see [Agents](
   [Packages](packages.md#reach-a-port-of-the-device-from-the-mac).
 - `carryseed crash list` and `carryseed crash show` read iOS's crash reports (since 0.9.11): why
   a process ended and where, see [Developing tweaks](tweak-development.md#reading-a-crash-report).
+  `carryseed stacks` says where a process that hangs is (since 0.10.30), see
+  [Developing tweaks](tweak-development.md#where-a-hang-is).
 - `carryseed exec`, `push` and `pull` run a program in iOS and copy files in and out.
 
 The IDE, terminal, process viewer, file manager and SSH server that run inside a device, with

@@ -286,8 +286,60 @@ class DevelopTests(unittest.TestCase):
         alive[0] = False
         self.assertEqual(run([old, new]), "hung")
         alive[0] = True
-        (self.root / "private/var/idroid/safe-mode.txt").write_text("crashes=2\n")
+        note = self.root / "private/var/idroid/safe-mode.txt"
+        note.write_text("crashes=2\n")
         self.assertEqual(run([old, bare]), "crashed")
+        # A restart that ends a safe mode from before: the note is old until ikernel takes the
+        # reset file (and removes the note just after).
+        marker = self.root / "private/var/idroid/safe-mode-reset"
+        self.assertEqual(panel.leave_safe_mode(self.root, self.data), marker)
+        self.assertTrue(marker.exists())
+        clock[0] = 0.0
+        looks = iter([old, new, new, new, new, new, new, new])
+        state = {"proc": self._proc(old)}
+
+        def sleep(seconds):
+            clock[0] += seconds
+            following = next(looks, None)
+            if following is not None:
+                state["proc"] = self._proc(following)
+            if clock[0] >= 0.5 and marker.exists():
+                marker.unlink()
+            if clock[0] >= 0.75 and note.exists():
+                note.unlink()
+
+        next(looks)
+        self.assertEqual(panel.watch_springboard([5], "Demo", settle=1.0, timeout=5.0, proc=state["proc"], data=self.data,
+                                                 now=now, sleep=sleep, answers=lambda data=None: True, leaving=marker), "loaded")
+        self.assertIsNone(panel.leave_safe_mode(self.root, self.data))
+
+    def test_stacks(self):
+        app = self.data / "root/Applications/Notes.app"
+        app.mkdir(parents=True)
+        import plistlib as pl
+        (app / "Info.plist").write_bytes(pl.dumps({"CFBundleIdentifier": "com.apple.mobilenotes"}))
+        proc = self._proc({7: ("SpringBoard", ""), 8: ("MobileNotes", f"1-2 r-xp 0 fe:10 1 {app}/MobileNotes\n"),
+                           9: ("kayokod", "")})
+        sent = []
+
+        def kill(pid, sig):
+            sent.append((pid, sig))
+            file = self.root / f"private/var/idroid/stacks/{pid}.txt"
+            file.write_text(f"ikernel: thread 12 (/x pid 3): in a call pc 0x1 lr 0x2 x16 -31 x0 0x0 x1 0x0 x2 0x0\n"
+                            f"  frame  0 0x1 libsystem_kernel.dylib + 0x10\n"
+                            f"ikernel: thread {pid} main (/x pid 3): running pc 0x5 lr 0x6 x16 0 x0 0x0 x1 0x0 x2 0x0\n"
+                            f"  frame  0 0x5 Atria.dylib + 0x40\n  frame  1 0x6 SpringBoardHome + 0x99\n")
+
+        got = panel.read_stacks(None, None, self.root, proc, wait=2.0, kill=kill)
+        self.assertEqual(sent, [(7, 30)])
+        main = got["processes"][0]["threads"][0]
+        self.assertEqual((main["main"], main["state"], main["frames"]),
+                         (True, "running", ["0x5 Atria.dylib + 0x40", "0x6 SpringBoardHome + 0x99"]))
+        self.assertFalse((self.root / "private/var/idroid/stacks/7.txt").exists())
+        self.assertEqual(panel.read_stacks("com.apple.mobilenotes", None, self.root, proc, wait=2.0, kill=kill)["processes"][0]["process"], 8)
+        self.assertEqual(panel.read_stacks(None, "kayokod", self.root, proc, wait=2.0, kill=kill)["processes"][0]["process"], 9)
+        with self.assertRaises(ValueError):
+            panel.read_stacks("com.example.none", None, self.root, proc, wait=2.0, kill=kill)
 
     def test_a_tweak_that_hangs_springboard_is_taken_out_and_springboard_ended(self):
         dylib = b"\xca\xfe\xba\xbe" + b"\0" * 64

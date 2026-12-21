@@ -157,6 +157,7 @@ carryseed log bundle=com.apple.Preferences lines=50  # what an app printed
 carryseed log previous=true                          # the run before: a crash's last words
 carryseed crash list                                 # iOS's crash reports, the newest first (name=SpringBoard: one program's)
 carryseed crash show name=SpringBoard                # the newest: why it ended, the crashed thread's frames, the tweaks loaded
+carryseed stacks                                     # where SpringBoard's threads are now, main first (bundle=B: an app's; name=P: a daemon's)
 carryseed exec sh="ls /var/jb/usr/lib/TweakInject"   # a shell line in iOS, as root
 carryseed exec user=mobile -- /var/jb/usr/bin/id     # a program by its full path
 carryseed push file=/path/on/mac path=/var/mobile/x  # a file into iOS
@@ -190,6 +191,9 @@ The loop:
    - `"hung"`: SpringBoard ran but never came up, and the tweak was taken out again. Something
      in the tweak's start does not return: do less in the constructor, and what needs the
      system running (CoreMotion, UIKit) after SpringBoard has finished launching.
+     A tweak that hangs SpringBoard later (it stops answering when you tap or drag): install it
+     again, do what stops it, then `stacks` while it hangs. Your tweak's image near the top of
+     the main thread's frames is where it loops or waits.
    For an app's bundle the app is ended instead: `open` it, then look.
 3. Look with `screen`, and read your lines with `log match=PREFIX`.
 4. To find what to hook, explore from inside: a tweak that logs class names, a view's

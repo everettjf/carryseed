@@ -241,6 +241,14 @@ constexpr uint32_t kDyldPath = 0xffffffffu;
 CacheImage g_cache_images[kMaxCacheImages];
 uint32_t g_ncache_images = 0;
 
+// The images listed so far are forgotten: they are read again from the process as it is now.
+void reset_images() {
+  g_nimages = g_nfile_images = 0;
+  g_main_image = -1;
+  g_names_len = 1;
+  g_ncache_images = 0;
+}
+
 void collect_cache_images() {
   const uint64_t base = loader::g_cache.base;
   if (!base) return;
@@ -628,6 +636,7 @@ char g_json[1 << 16];
 
 // Writes the report. False with *why set where it was given up; *skipped where it was not due.
 bool write_report(const Cause& c, char* guest_path, size_t guest_path_cap, const char** why, bool* skipped) {
+  reset_images();  // (a dump of the threads may have listed some)
   char name[128];
   sanitized_name(name, sizeof name);
   const int32_t pid = proc::self_pid();
@@ -898,6 +907,20 @@ void signal_to_self(int dsig, uint32_t blocked, const ucontext_t* uc) {
   log_crash_messages();
   write_signal(dsig, uc);
   trap::guest_crashed(lsig);
+}
+
+void begin_naming() {
+  reset_images();
+  collect_file_images();
+  collect_cache_images();
+}
+
+bool name_address(uint64_t addr, char* out, size_t cap) {
+  const uint16_t i = find_image(addr);
+  if (i == kNoImage) return false;
+  snprintf(out, cap, "%s + %#llx", base_name(g_names + g_images[i].path),
+           static_cast<unsigned long long>(addr - g_images[i].base));
+  return true;
 }
 
 }  // namespace idroid::crashreport

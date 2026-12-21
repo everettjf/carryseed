@@ -172,6 +172,22 @@ state it gives. That is what a tweak's hooks that work through breakpoints need,
 own crash reporter. Since 0.10.9 a thread's own handlers (`thread_set_exception_ports`) are
 asked first, then the task's. There is still no debugger.
 
+## Where a hang is
+
+A tweak that does not crash but stops SpringBoard or an app (a loop that never ends, a lock
+it waits on itself) leaves no report. `carryseed stacks` (since 0.10.30) asks the process
+where each of its threads is now, and it goes on running:
+
+```sh
+carryseed stacks                                # SpringBoard
+carryseed stacks bundle=com.apple.mobilenotes   # an app
+carryseed stacks name=kayokod                   # a daemon, by its program's name
+```
+
+The main thread comes first, its frames as image + offset like a crash report's. A tweak's
+own image near the top of the main thread is the likely cause; the system's images below it
+say what SpringBoard was doing (`SpringBoardHome` while icons move, `UIKitCore` in layout).
+
 ## With Theos
 
 A [Theos](https://theos.dev/) project needs nothing changed. Build its package for rootless
@@ -196,6 +212,8 @@ device set up before 0.10).
 | `tweak install file=X.deb` | The same for a package. |
 | `tweak list`, `tweak remove name=NAME` | The tweaks, with the programs each is loaded in; takes one out (one that a package installed, by removing the package). |
 | `log [bundle=B] [lines=N] [match=TEXT] [previous=true]` | What SpringBoard (or an app) printed. |
+| `crash list`, `crash show [name=N]` | iOS's crash reports: why a program ended, and where. |
+| `stacks [bundle=B \| name=PROGRAM]` | Where each thread of a running program is: what a hang is in. |
 | `exec [user=mobile] [timeout=S] -- /path/of/program ARGS` | Runs a program in iOS, as root unless `user=mobile`; answers with its output and how it ended. |
 | `exec sh="a shell line"` | The same through the packages' shell, with their tools on the path. |
 | `push file=FILE path=/path/in/ios [owner=mobile] [mode=755]` | Copies a file of the Mac into iOS (up to 256 MB). |
@@ -204,7 +222,7 @@ device set up before 0.10).
 | `forward port=N [local=M]`, `forward list`, `forward remove local=M` | Joins this Mac's 127.0.0.1:M to the device's TCP port N (a debug server, an SSH server), until the device stops. |
 
 Each takes `device=NAME` where several devices are running. `carryseed mcp` has the same as
-tools (`tweak`, `log`, `exec`, `push`, `pull`, `kill`), and the
+tools (`tweak`, `log`, `crash`, `stacks`, `exec`, `push`, `pull`, `kill`), and the
 [skill](agents.md#the-quick-way-paste-a-prompt) teaches an agent the loop:
 `carryseed skill install`, then ask it for a tweak.
 

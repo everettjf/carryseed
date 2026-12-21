@@ -30,4 +30,10 @@ void write_reason(uint64_t reason_namespace, uint64_t code, uint64_t flags, uint
 // Otherwise it does nothing.
 void signal_to_self(int dsig, uint32_t blocked, const ucontext_t* uc);
 
+// For a dump of a running process's threads (signals.cpp, kDumpSignal): name_address says
+// where an address of code is as "IMAGE + 0xOFFSET", as a crash report's frames do (false:
+// in no image). begin_naming reads the process's images afresh; call it before the first.
+void begin_naming();
+bool name_address(uint64_t addr, char* out, size_t cap);
+
 }  // namespace idroid::crashreport

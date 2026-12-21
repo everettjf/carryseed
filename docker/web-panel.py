@@ -1420,6 +1420,101 @@ def read_crash(file=None, root=None, name=None, frames=40):
     return answer
 
 
+def bundle_processes(bundle, proc="/proc"):
+    """The VM's process ids of an app's processes: those whose program is in an app bundle
+    (its first mapped .app folder, as the guest's root names it) with this identifier."""
+    if bundle == SPRINGBOARD:
+        return guest_processes("SpringBoard", proc)
+    found, bundles = [], {}
+    try:
+        entries = os.listdir(proc)
+    except OSError:
+        return found
+    for entry in entries:
+        if not entry.isdigit():
+            continue
+        try:
+            comm = Path(proc, entry, "comm").read_text().strip()
+            with open(Path(proc, entry, "maps"), errors="replace") as maps:
+                for line in maps:
+                    at = line.find(".app/")
+                    slash = line.find("/")
+                    if at < 0 or slash < 0 or not line[at + 5:].strip().startswith(comm):
+                        continue
+                    folder = line[slash:at + 4]
+                    if folder not in bundles:
+                        info = _plist(Path(folder) / "Info.plist") or {}
+                        bundles[folder] = info.get("CFBundleIdentifier")
+                    if bundles[folder] == bundle:
+                        found.append(int(entry))
+                    break
+        except OSError:
+            pass
+    return sorted(found)
+
+
+# ikernel's kDumpSignal: Linux's SIGPWR (30 on arm64), which no iOS signal maps to.
+DUMP_SIGNAL = 30
+STACK_LINE = re.compile(r"ikernel: thread (\d+)( main)? \((.*) pid (\d+)\): (.*)")
+
+
+def read_stacks(bundle=None, name=None, root=None, proc="/proc", wait=10.0, kill=os.kill):
+    """Where each thread of a running process is now: ikernel's dump of its threads
+    (kDumpSignal, kernel/signals.cpp), each frame as image + offset, the main thread first.
+    For a process that hangs (a tweak stuck in a loop or waiting on itself), the main thread's
+    frames say where. bundle: an app's (default SpringBoard), or name: a program's name."""
+    if name:
+        pids = guest_processes(name, proc)
+    else:
+        bundle = bundle or SPRINGBOARD
+        _validate_bundle(bundle)
+        pids = bundle_processes(bundle, proc)
+    if not pids:
+        raise ValueError(f"{name or bundle} is not running")
+    folder = Path(root or DATA / "root") / "private/var/idroid/stacks"
+    folder.mkdir(parents=True, exist_ok=True)
+    os.chmod(folder, 0o777)
+    answer = []
+    for pid in pids[-4:]:
+        file = folder / f"{pid}.txt"
+        file.write_bytes(b"")
+        os.chmod(file, 0o666)  # (written by ikernel as the process's own user)
+        try:
+            kill(pid, DUMP_SIGNAL)
+            # Each thread answers about 20 ms after the one before: done once it stops growing.
+            deadline, size, still = time.monotonic() + wait, -1, 0
+            while time.monotonic() < deadline and still < 4:
+                time.sleep(0.25)
+                now = file.stat().st_size
+                still = still + 1 if now == size and now else 0
+                size = now
+            text = file.read_text(errors="replace")
+        except OSError:
+            text = ""
+        finally:
+            try:
+                file.unlink()
+            except OSError:
+                pass
+        threads = []
+        for line in text.splitlines():
+            m = STACK_LINE.match(line)
+            if m:
+                state = m.group(5)
+                threads.append({"thread": int(m.group(1)), "main": bool(m.group(2)),
+                                "state": "running" if state.startswith("running") else
+                                         "in a call" if state.startswith("in a call") else state,
+                                "frames": []})
+            elif threads and line.startswith("  frame"):
+                threads[-1]["frames"].append(line.split(None, 2)[2])
+        threads.sort(key=lambda t: not t["main"])
+        program = STACK_LINE.match(text.splitlines()[0]).group(3) if threads else None
+        answer.append({"process": pid, "program": program, "threads": threads})
+    if not any(p["threads"] for p in answer):
+        raise ValueError("no answer from the process: it may be stopped in the debugger, or not one of iOS's")
+    return {"processes": answer}
+
+
 def trim_logs(root=None, limit=LOG_LIMIT, keep=LOG_KEEP):
     """Cuts the logs that grew long to their last part. The writers append (O_APPEND), so they
     go on at the new end; a line written in the same instant can be lost."""
@@ -1460,14 +1555,17 @@ def springboard_answers(fifo=None, data=None, tries=8, wait=2.5):
 
 
 def watch_springboard(before, tweak=None, settle=6.0, timeout=40.0, proc="/proc", data=None, now=time.monotonic, sleep=time.sleep,
-                      answers=springboard_answers):
+                      answers=springboard_answers, leaving=None):
     """After SpringBoard was told to restart: waits for the new one and says how it went.
     "loaded": it stays up and answers, with `tweak` (a tweak's name; None: any) mapped where
     one was to be. "not loaded": up, without it. "crashed": it ended again, or is in safe
     mode. "hung": it runs but does not answer (stuck while starting). "not restarted": no new
-    SpringBoard within the timeout. `before`: its process ids when the restart was asked for."""
+    SpringBoard within the timeout. `before`: its process ids when the restart was asked for.
+    leaving: the reset file of a safe mode this restart ends (leave_safe_mode): until ikernel
+    takes it, and for a moment after (it removes the note just after), the note is the old one."""
     deadline = now() + timeout
     seen, crashes, up_since, current = set(before), 0, None, None
+    taken = None
     while now() < deadline:
         pids = [p for p in guest_processes("SpringBoard", proc) if p not in before]
         if pids and pids[-1] != current:
@@ -1477,7 +1575,14 @@ def watch_springboard(before, tweak=None, settle=6.0, timeout=40.0, proc="/proc"
         elif not pids and current is not None:
             crashes += 1
             current, up_since = None, None
-        if packages_state(data).get("safeMode") or crashes >= 2:
+        stale = False
+        if leaving is not None:
+            if leaving.exists():
+                stale = True
+            else:
+                taken = taken if taken is not None else now()
+                stale = now() - taken < 1.0
+        if (packages_state(data).get("safeMode") and not stale) or crashes >= 2:
             return "crashed"
         if current is not None and now() - up_since >= settle:
             if crashes:
@@ -1514,6 +1619,21 @@ def end_safe_mode(fifo=None, root=None, hung=False):
 
 def failed_start(how):
     return how in ("crashed", "hung")
+
+
+def leave_safe_mode(root=None, data=None):
+    """Before an install restarts SpringBoard: if SpringBoard is in safe mode (one that crashed
+    it earlier), this restart is to end it too, so the new SpringBoard runs with tweaks and
+    the one installed is tried. Without this the safe mode note from before was read as the
+    install's crash, and the tweak taken out again. The reset file it writes, or None."""
+    if not packages_state(data).get("safeMode"):
+        return None
+    marker = Path(root or DATA / "root") / "private/var/idroid/safe-mode-reset"
+    try:
+        marker.write_bytes(b"")
+    except OSError:
+        return None
+    return marker
 
 
 def recover_springboard(fifo=None, root=None, data=None, hung=False, tries=4, wait=10.0):
@@ -1572,11 +1692,12 @@ def install_tweak(name, dylib, plist, fifo=None, data=None, root=None):
     before = guest_processes("SpringBoard")
     push_file(f"{folder}/{name}.plist", plist, 0o644, "root", root)
     push_file(f"{folder}/{name}.dylib", dylib, 0o755, "root", root)
+    leaving = leave_safe_mode(root, data) if SPRINGBOARD in bundles else None
     answer = {"installed": name, "folder": folder, "reloaded": reload_bundles(bundles, fifo, data)}
     if answer["reloaded"].get(SPRINGBOARD) == "restarted":
         # SpringBoard is the one program a broken tweak takes the whole screen with: see that
         # it comes up with the tweak in it, and take the tweak out again if it does not.
-        answer["springboard"] = watch_springboard(before, name, data=data)
+        answer["springboard"] = watch_springboard(before, name, data=data, leaving=leaving)
         if failed_start(answer["springboard"]):
             answer["log"] = crash_words(root, current=answer["springboard"] == "hung")
             for file in (f"{folder}/{name}.dylib", f"{folder}/{name}.plist"):
@@ -1727,9 +1848,10 @@ def install_deb(deb, fifo=None, data=None, root=None):
                         bundles += [b for b in _filter_bundles(file.read_bytes()) if b not in bundles]
                     except (OSError, ValueError):
                         pass
+        leaving = leave_safe_mode(root, data) if SPRINGBOARD in bundles else None
         answer["reloaded"] = reload_bundles(bundles, fifo, data)
         if answer["reloaded"].get(SPRINGBOARD) == "restarted":
-            answer["springboard"] = watch_springboard(springboards, None, data=data)
+            answer["springboard"] = watch_springboard(springboards, None, data=data, leaving=leaving)
             if failed_start(answer["springboard"]) and re.fullmatch(r"[a-z0-9][a-z0-9.+-]+", package):
                 # As for a loose tweak: the package that crashed SpringBoard is taken off again.
                 answer["log"] = crash_words(root, current=answer["springboard"] == "hung")
@@ -2019,6 +2141,8 @@ def make_handler(bridge: PanelBridge, battery: Battery, location: "Location" = N
                 return list_crashes(name=data.get("name"), limit=data.get("limit", 50))
             if what == "crash":
                 return read_crash(data.get("file"), name=data.get("name"), frames=data.get("frames", 40))
+            if what == "stacks":
+                return read_stacks(data.get("bundle"), data.get("name"))
             if what == "log":
                 return read_log(data.get("bundle", SPRINGBOARD), data.get("lines", 200), data.get("match"), bool(data.get("previous")))
             raise ValueError("no such development request")

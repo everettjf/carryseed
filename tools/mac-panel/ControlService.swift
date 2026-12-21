@@ -704,7 +704,7 @@ final class ControlService: @unchecked Sendable {
             let answer = try forward(request)
             log(op, request, ["state": answer["address"] ?? answer["removed"] ?? "done"])
             return answer
-        case "push", "pull", "exec", "kill", "tweak", "log", "crash":
+        case "push", "pull", "exec", "kill", "tweak", "log", "crash", "stacks":
             guard Self.actions else {
                 throw ControlError(message: "Agents may look but not act: turn on \"Let agents control devices\" in Carryseed's Settings > Agents.")
             }
@@ -1054,6 +1054,12 @@ final class ControlService: @unchecked Sendable {
             if answer["started"] as? Bool == false {
                 answer["note"] = "Nothing kept for this bundle: it has not started since the device did, or is not an app."
             }
+        case "stacks":
+            // ikernel's dump of a running process's threads (kernel/signals.cpp): where a hang is.
+            var body: [String: Any] = [:]
+            if let bundle = request["bundle"] as? String, !bundle.isEmpty { body["bundle"] = bundle }
+            if let name = request["name"] as? String, !name.isEmpty { body["name"] = name }
+            answer = try ask("stacks", body, timeout: 60)
         case "crash":
             // iOS's crash reports (/var/mobile/Library/Logs/CrashReporter, where ikernel writes
             // one when a process dies of a fault or an abort): `list`, or `show` one.

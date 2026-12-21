@@ -2,6 +2,7 @@
 
 #include "signals.h"
 #include <climits>
+#include <cstdarg>
 #include <dirent.h>
 #include <pthread.h>
 
@@ -36,6 +37,7 @@
 #include "isa_compat.h"
 #include "kevent.h"
 #include "loader.h"
+#include "path.h"
 #include "log.h"
 #include "threads.h"
 #include "memobj.h"
@@ -1667,15 +1669,47 @@ bool emulate_sysreg(ucontext_t* uc) {
   return true;
 }
 
+// A line of a dump of the threads: to the log, and to the file `carryseed stacks` reads
+// where it asked for one (fd >= 0).
+void dump_line(int fd, const char* fmt, ...) __attribute__((format(printf, 2, 3)));
+void dump_line(int fd, const char* fmt, ...) {
+  char buf[512];
+  va_list ap;
+  va_start(ap, fmt);
+  int n = vsnprintf(buf, sizeof buf - 1, fmt, ap);
+  va_end(ap);
+  if (n < 0) return;
+  if (n > static_cast<int>(sizeof buf) - 2) n = sizeof buf - 2;
+  buf[n++] = '\n';
+  ssize_t ignored = write(kLogFd, buf, n);
+  if (fd >= 0) ignored = write(fd, buf, n);
+  (void)ignored;
+}
+
+// The frame of code at addr: "IMAGE + 0xOFFSET", as a crash report names it, else the address.
+void dump_frame(int fd, int i, uint64_t addr) {
+  char where[256];
+  if (crashreport::name_address(addr, where, sizeof where))
+    dump_line(fd, "  frame %2d %#llx %s", i, (unsigned long long)addr, where);
+  else
+    dump_line(fd, "  frame %2d %#llx", i, (unsigned long long)addr);
+}
+
 // kDumpSignal. The thread the process's signal reaches sends it on to each of the others,
-// one at a time so that their lines do not mix, and then answers for itself.
+// one at a time so that their lines do not mix, and then answers for itself. Each frame is
+// named by its image. The lines go to the log; where the panel asked for them
+// (/private/var/idroid/stacks/HOSTPID.txt exists: `carryseed stacks`), to that file too.
 void dump_guest_threads(siginfo_t* si, ucontext_t* uc) {
   int saved = errno;
   int self = static_cast<int>(gettid());
+  char file[1024];
+  snprintf(file, sizeof file, "%s/private/var/idroid/stacks/%d.txt", path::root(), static_cast<int>(syscall(SYS_getpid)));
+  int fd = open(file, O_WRONLY | O_APPEND | O_CLOEXEC | O_NOFOLLOW);
   if (si->si_code == SI_USER) {
-    int fd = open("/proc/self/task", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    crashreport::begin_naming();
+    int dir = open("/proc/self/task", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     char buf[4096];
-    for (long n; fd >= 0 && (n = syscall(SYS_getdents64, fd, buf, sizeof buf)) > 0;) {
+    for (long n; dir >= 0 && (n = syscall(SYS_getdents64, dir, buf, sizeof buf)) > 0;) {
       for (long at = 0; at < n;) {
         // linux_dirent64: ino, off, reclen (u16 at 16), type, name (at 19)
         uint16_t len;
@@ -1689,20 +1723,37 @@ void dump_guest_threads(siginfo_t* si, ucontext_t* uc) {
         }
       }
     }
-    if (fd >= 0) close(fd);
+    if (dir >= 0) close(dir);
   }
   ThreadHost* th = current_thread();
   ucontext_t* g = vm::in_guest(uc->uc_mcontext.pc) ? uc : th ? th->in_call : nullptr;
+  // The main thread's id is the process's.
+  const char* main = self == static_cast<int>(syscall(SYS_getpid)) ? " main" : "";
   if (!g) {
-    logf("ikernel: thread %d (%s pid %d): not in guest code", self, g_exe_path, proc::self_pid());
+    dump_line(fd, "ikernel: thread %d%s (%s pid %d): not in guest code", self, main, g_exe_path, proc::self_pid());
   } else {
     auto& m = g->uc_mcontext;
-    logf("ikernel: thread %d (%s pid %d): %s pc %#llx lr %#llx x16 %lld x0 %#llx x1 %#llx x2 %#llx", self,
-         g_exe_path, proc::self_pid(), g == uc ? "running" : "in a call", (unsigned long long)m.pc,
-         (unsigned long long)m.regs[30], (long long)m.regs[16], (unsigned long long)m.regs[0],
-         (unsigned long long)m.regs[1], (unsigned long long)m.regs[2]);
-    log_guest_frames(m.regs[29]);
+    dump_line(fd, "ikernel: thread %d%s (%s pid %d): %s pc %#llx lr %#llx x16 %lld x0 %#llx x1 %#llx x2 %#llx", self, main,
+              g_exe_path, proc::self_pid(), g == uc ? "running" : "in a call", (unsigned long long)m.pc,
+              (unsigned long long)m.regs[30], (long long)m.regs[16], (unsigned long long)m.regs[0],
+              (unsigned long long)m.regs[1], (unsigned long long)m.regs[2]);
+    constexpr uint64_t kBits = 0x0000007FFFFFFFFFull;
+    int i = 0;
+    dump_frame(fd, i++, m.pc & kBits);
+    // In a function's first instructions the return address is still only in lr.
+    uint64_t fp = m.regs[29];
+    const uint64_t lr = m.regs[30] & kBits;
+    if (vm::in_guest(fp) && (fp & 7) == 0 && (reinterpret_cast<uint64_t*>(fp)[1] & kBits) != lr && vm::in_guest(lr))
+      dump_frame(fd, i++, lr);
+    for (; i < 48 && vm::in_guest(fp) && (fp & 7) == 0; ++i) {
+      uint64_t next = reinterpret_cast<uint64_t*>(fp)[0], ret = reinterpret_cast<uint64_t*>(fp)[1] & kBits;
+      if (!ret) break;
+      dump_frame(fd, i, ret);
+      if (next <= fp) break;
+      fp = next;
+    }
   }
+  if (fd >= 0) close(fd);
   errno = saved;
 }
 
