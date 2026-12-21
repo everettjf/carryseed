@@ -387,6 +387,19 @@ Sys proc_info_extended_id(Ctx& c, const uint64_t* a) {
   return proc_info(c, b);
 }
 
+// TERMINATE and TERMINATE_AUDITTOKEN/_DELEGATE: a superuser ends another process with SIGTERM
+// and is told the signal sent.
+static Sys terminate(Ctx& c, int self, int pid) {
+  proc::Cred me{};
+  if (pid == self) return Sys::fail(d::EPERM_);
+  if (!proc::path_of(pid, nullptr, 0)) return Sys::fail(d::ESRCH_);
+  if (!proc::cred_of_pid(self, &me) || me.euid != 0) return Sys::fail(d::EPERM_);
+  const uint64_t k[3] = {static_cast<uint64_t>(pid), 15 /*SIGTERM*/, 1};
+  Sys r = proc::kill(c, k);
+  if (r.err) return r;
+  return Sys::ok(15);
+}
+
 // proc_info(callnum, pid, flavor, arg, buffer, buffersize)
 Sys proc_info(Ctx& c, const uint64_t* a) {
   int call = static_cast<int>(a[0]);
@@ -587,15 +600,27 @@ Sys proc_info(Ctx& c, const uint64_t* a) {
       // A superuser asks; a process cannot end itself this way. The answer is the signal
       // sent: XNU sends SIGKILL to a process that tracks its dirty state and is clean, else
       // SIGTERM; ikernel tracks none (DIRTYCONTROL below), so SIGTERM.
-      proc::Cred me{};
       if (pid <= 0) return Sys::fail(d::EINVAL_);
-      if (pid == self) return Sys::fail(d::EPERM_);
-      if (!proc::path_of(pid, nullptr, 0)) return Sys::fail(d::ESRCH_);
-      if (!proc::cred_of_pid(self, &me) || me.euid != 0) return Sys::fail(d::EPERM_);
-      const uint64_t k[3] = {static_cast<uint64_t>(pid), 15 /*SIGTERM*/, 1};
-      Sys r = proc::kill(c, k);
-      if (r.err) return r;
-      return Sys::ok(15);
+      return terminate(c, self, pid);
+    }
+    case 0x11: case 0x12: case 0x13: case 0x14: {
+      // By audit token rather than pid (libproc's proc_signal_with_audittoken,
+      // proc_terminate_with_audittoken, and the _delegate pair, which put the instigator's
+      // token in front of the target's). launchd's `launchctl unload` and `bootout` end a job
+      // with TERMINATE_DELEGATE; without it the job kept running. The signal calls take the
+      // signal in flavor; the terminate calls answer with the one sent.
+      const bool delegate = call >= 0x13;
+      const size_t need = delegate ? 64 : 32;
+      if (!buf || cap != need) return Sys::fail(d::EINVAL_);
+      uint8_t tokens[64];
+      if (!idroid::trap::copy_in(tokens, buf, need)) return Sys::fail(d::EFAULT_);
+      int32_t target = 0;  // audit_token_t val[5]: the pid
+      memcpy(&target, tokens + (delegate ? 32 : 0) + 20, 4);
+      if (target <= 0 || !proc::path_of(target, nullptr, 0)) return Sys::fail(d::ESRCH_);
+      if (call == 0x12 || call == 0x14) return terminate(c, self, target);
+      if (flavor <= 0 || flavor >= 32) return Sys::fail(d::EINVAL_);
+      const uint64_t k[3] = {static_cast<uint64_t>(target), static_cast<uint64_t>(flavor), 1};
+      return proc::kill(c, k);
     }
     case 3:  // PIDFDINFO (proc_pidfdinfo: pid, fd in the arg, flavor)
       if (!proc::path_of(pid ? pid : self, nullptr, 0)) return Sys::fail(d::ESRCH_);
