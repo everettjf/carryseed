@@ -24,13 +24,16 @@ emulation:
 ## Non-negotiable rules
 
 - **Nothing of Apple's & license compatibility ([CONTRIBUTING.md](CONTRIBUTING.md)).**
-  Never commit firmware binaries, libraries, shared cache, plists, images, device trees,
+  Never commit firmware binaries, libraries, shared cache, plists, image files, device trees,
   anything extracted/decrypted/disassembled from firmware, keys/certificates, protection
   bypasses, code under a GPL-3.0-incompatible license, or code copied from Apple's APSL
   open sources (XNU, dyld, libdispatch, CF, etc.). Read Apple's open sources (e.g. under
   `work/src/`) only to understand behavior, then write clean-room code. Interface names,
   syscall/MIG numbers, and struct layouts are allowed when the file documents their origin
   (e.g. `kernel/gen/` from `tools/gen_*_names.py`).
+  The rule is about the firmware (which users download themselves) and code: screenshots and
+  recordings of a device running in Carryseed are not firmware and may be committed, e.g.
+  for the site and docs.
 - **License header on every new source file.** Put `SPDX-License-Identifier:` on line 1 (or
   line 2 after `#!`):
   - `GPL-3.0-or-later` everywhere by default.

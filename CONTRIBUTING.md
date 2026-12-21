@@ -90,5 +90,9 @@ Carryseed contains no Apple software, and it stays that way. Do not commit:
   (an App Store app's encryption, activation);
 - code under a license the GPL, version 3, does not allow to be combined with it.
 
+The firmware itself is downloaded by each user from Apple and never shipped with Carryseed.
+Screenshots and screen recordings of a device running in Carryseed are not part of a firmware:
+the site, the docs and the blog may use them, and they may be committed for that.
+
 Code from another project under a license that allows it (MIT, BSD, Apache-2.0, LGPL,
 GPL) keeps its copyright notice and license, and the commit says where it came from.
