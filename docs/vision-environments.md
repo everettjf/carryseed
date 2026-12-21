@@ -171,6 +171,13 @@ none is it. Making every live buffer and heap of the context resident at each re
 at another address: no buffer over pages is made at all. A slab range zeroed or taken again
 while the GPU still reads it: with no range ever given back, the faults stay (42 to 46 a boot).
 
+**A third look (codex, 2026-12-21)** suspected bytes the GPU reads changing after the host
+encodes the draw. The mesh stream table and the indices do change some 30 ms after a draw
+(the next frame's writes), but drawing from copies of both made at encode time leaves the faults
+(34 in a boot). The largest index each draw reads is inside its vertex count (4222 of 24192
+indices for the geometry modifier). Untried: a Metal GPU capture of a faulting frame on the
+host, to see which access faults.
+
 ## Other gaps found on the way
 
 - **The Digital Crown.** On an Apple Vision Pro the Mac's scroll wheel is sent as a scroll event,
