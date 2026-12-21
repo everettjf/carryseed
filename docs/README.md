@@ -20,6 +20,8 @@ published at [carryseed.com/docs](https://carryseed.com/docs/).
 - [Build Carryseed for Apple silicon](vm.md): building Carryseed.app yourself.
 - [A Metal device for iOS on the Mac](mac-gpu.md): the VM and the GPU path on the Mac.
 - [The Metal backend](metal-backend-plan.md): how iOS's Metal came to run on the Mac's Metal (0.3).
+- [Environments on the Apple Vision Pro](vision-environments.md): why they do not open yet, what a
+  prototype solved, and what is left (the GPU path's tile pipelines and more).
 
 The documents below come from iDroid. `ikernel`, `fwprep` and the guest helpers work as they
 describe; their parts about the Android app do not apply to Carryseed.

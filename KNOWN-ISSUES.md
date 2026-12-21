@@ -107,13 +107,14 @@ Also known:
   `makod` aborted at launch (it finds none of the headset's hardware it drives) and was
   started again about every ten seconds, each time leaving a crash report; it is now off, as
   `realitycamerad` is. Still: it has no packages, tweaks or app installs; it is tried on an M6
-  only so far; and Environments do not open. Their list shows, but choosing one does nothing:
-  an environment is placed in the room by world tracking, and RealityEnvironment reports
-  "The specified scene is not anchored" (`ERROR_SCENE_NOT_ANCHORED`), as there is no world
-  tracking. On a headset it comes from `arkitd`, which here is off, as it waits forever for a
-  camera calibration that never comes and holds up backboardd. None of the environments'
-  scenes (from 20 MB to 500 MB each, downloaded on demand from Apple) is downloaded either:
-  with none of them available, nothing asks for one.
+  only so far; and Environments do not open. Their list shows, but choosing one does nothing.
+  Four things stand in the way, one after another. visionOS counts every environment
+  Unavailable in a virtual machine. The scene waits for a floor that world tracking would find
+  (`arkitd` is off). Its meshes do not load. And, with those three got around on a test device,
+  the environment opens but is drawn black, because RealityKit needs tile pipelines and
+  pipelines the GPU path does not build yet. The Mac's scroll wheel is not the Digital Crown
+  either, so immersion cannot be changed. What was found, and what is next:
+  [Environments on the Apple Vision Pro](docs/vision-environments.md).
 - An Apple TV 4K (since 0.10.29) runs tvOS 27.3, a newer build than the other models' 27.2.1,
   from the update Apple's servers give an Apple TV (there is no restore image to download):
   its first start downloads about 5 GB and unpacks it with the help of the Mac (macOS 27's
