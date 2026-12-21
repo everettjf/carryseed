@@ -1,5 +1,5 @@
 ---
-title: "Carryseed 0.10.30: where a tweak hangs"
+title: "Carryseed 0.10.17 to 0.10.30: developing tweaks, and where they hang"
 slug: where-a-tweak-hangs
 authors: [everett]
 tags: [release, tweaks, tools]
@@ -8,15 +8,40 @@ date: 2026-12-20T23:30:00Z
 
 {/* SPDX-License-Identifier: GPL-3.0-or-later */}
 
-A tweak that crashes SpringBoard leaves a crash report, and `carryseed crash show` has read
-those since 0.9.11. A tweak that *hangs* SpringBoard left nothing: the Home Screen stops
-answering, and you guess. 0.10.30 adds `carryseed stacks`, which asks a running process where
-each of its threads is, and two fixes found while porting tweaks for
-[Modern Tweaks](https://mtweak.dev/tweaks/).
+Since the [last post](/blog/tools-on-the-device) (0.10.16), the tweak development environment
+got its first step working again, an honest Off switch, a way to see where a tweak hangs, and
+two fixes found by porting real tweaks. This post goes through them in the order you meet them
+when you make a tweak. What changed for AI agents in the same releases (Apple Vision Pro, Apple
+TV, MCP) is in [the other post](/blog/agents-drive-every-device).
 
 {/* truncate */}
 
-## `carryseed stacks`
+## The first step works again (0.10.17)
+
+`carryseed tweak setup` (and `npx mtweak setup`, which calls it) installs what a rootless device
+needs to load tweaks. Since Irisin became the package manager in 0.9.11, it stopped on every new
+device with "Unmet dependencies", so the [tweak guide](/docs/tweak-development) and the
+[Modern Tweaks course](https://mtweak.dev/docs/learn/) failed at their first command. Setup now
+installs ElleKit by itself, which needs nothing else. Devices set up before 0.9.11 were never
+affected.
+
+## Off is off (0.10.18)
+
+**Settings > Packages** can be turned Off, keeping the packages on the disk without using them.
+Until 0.10.18, Off was only half true: `tweak install` wrote a tweak where nothing would load it
+and then said "not loaded", `tweak list` and `tweak remove` acted on the dormant packages, and
+`exec` ran programs under `/var/jb`. They now say that packages are off and how to turn them on.
+The two helpers packages need (the package client and libroot) are no longer copied into iOS
+while packages are off. If you want nothing left at all, **Remove Packages…** does that.
+
+When you test a tweak, this matters: Off now gives you an iOS with no trace of tweaks running,
+to compare against.
+
+## Where a tweak hangs: `carryseed stacks` (0.10.30)
+
+A tweak that crashes SpringBoard leaves a crash report, and `carryseed crash show` has read
+those since 0.9.11. A tweak that *hangs* SpringBoard left nothing: the Home Screen stops
+answering, and you guess.
 
 Here is a tweak that hangs SpringBoard on purpose. Twelve seconds after it loads, the main
 thread waits for a flag that nobody sets:
@@ -62,11 +87,14 @@ froze SpringBoard: Atria reported a grid of 32,767 by 32,767 cells and SpringBoa
 It took a probe tweak of our own to see that; `stacks` now does the same from the Mac.
 
 `stacks` takes `bundle=` for an app and `name=` for a daemon. The process goes on running.
+And while SpringBoard is stuck, the device still answers: since 0.10.18 and 0.10.19 a hung
+SpringBoard no longer holds up `exec`, `tweak install`, a paste or Restart SpringBoard, so you
+can look, then take the tweak out.
 Frames are image + offset, as in a crash report. Agents have it as the `stacks` tool. It
 works by the signal ikernel already had for dumping a process's threads into its log; the dump
 now names each frame's image and also goes to a file the panel reads back.
 
-## `launchctl unload` ends the daemon
+## `launchctl unload` ends the daemon (0.10.30)
 
 When launchd unloads a job, it ends the job's process with a call that libproc names
 `proc_terminate_delegate`: the `proc_info` system call with two audit tokens, its own and the
@@ -75,18 +103,18 @@ service, and the daemon kept running. A package whose scripts unload and load it
 does, on every upgrade) ended up with two. ikernel now answers that call and its three relatives,
 which signal or end a process named by an audit token, as XNU does.
 
-## No false "crashed" after safe mode
+## No false "crashed" after safe mode (0.10.30)
 
 When SpringBoard crashes twice with tweaks, Carryseed starts it without them: safe mode. The
 next `tweak install` restarted SpringBoard, saw the note safe mode had left, and took that for
 a new crash: it called the tweak crashed and took it out again. The restart of an install now
 ends safe mode too, and only a note written after it counts.
 
-## The tweaks it was used on
+## The tweaks it was tried on
 
-All of this came from porting four open-source tweaks to iOS 27 for
+The last three came from porting four open-source tweaks to iOS 27 for
 [mtweak.dev](https://mtweak.dev/tweaks/): Cylinder Reborn, Kayoko, BatteryBuddy and Atria,
-each forked with its original credited first. Since today they come in RootHide too, tried on a
+each forked with its original credited first. They now come in RootHide too, tried on a
 RootHide iPhone 14 in Carryseed:
 
 <div className="cs-pair">
@@ -100,7 +128,15 @@ RootHide iPhone 14 in Carryseed:
   </figure>
 </div>
 
-More pictures of each are on its page at [mtweak.dev](https://mtweak.dev/tweaks/).
+More pictures of each, on rootless, RootHide and the iPhone Duo, are on its page at
+[mtweak.dev](https://mtweak.dev/tweaks/).
+
+## Learning to make one
+
+If you are starting out: Modern Tweaks has a [course of seven lessons](https://mtweak.dev/docs/learn/)
+and an [Examples page](https://mtweak.dev/examples/), each example with a picture and the
+commands to build and install it in Carryseed. The [tweak guide](/docs/tweak-development) lists
+every command, `stacks` included, and what to do when a tweak hangs or crashes.
 
 Update with `brew upgrade --cask carryseed`, or download 0.10.30 from
 [GitHub](https://github.com/everettjf/carryseed/releases/tag/v0.10.30).

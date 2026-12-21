@@ -37,3 +37,6 @@
 .cs-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; max-width: 560px; margin: 0 auto 1.5rem; }
 .cs-pair figure { margin: 0; font-size: 0.85rem; color: var(--ifm-color-emphasis-700); text-align: center; }
 .cs-pair img { display: block; width: 100%; border-radius: 16px; margin-bottom: 6px; }
+.cs-pair.cs-wide { max-width: 100%; }
+.cs-pair.cs-wide img { border-radius: 10px; }
+@media (max-width: 600px) { .cs-pair.cs-wide { grid-template-columns: 1fr; } }

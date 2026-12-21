@@ -1,0 +1,137 @@
+---
+title: "Carryseed 0.10.17 to 0.10.30: an agent drives every device"
+slug: agents-drive-every-device
+authors: [everett]
+tags: [release, agents, mcp]
+date: 2026-12-20T23:00:00Z
+---
+
+{/* SPDX-License-Identifier: GPL-3.0-or-later */}
+
+The [last post](/blog/tools-on-the-device) ended at 0.10.16. Fourteen releases followed, and most
+of them were about one thing: an AI agent, connected over MCP or using the `carryseed` command,
+should be able to drive whatever device you make, keep driving it when iOS stops answering,
+and do it on more Macs, cheaply. This post covers that. The other half of those releases, the
+tweak development environment, has [its own post](/blog/where-a-tweak-hangs).
+
+{/* truncate */}
+
+## Connecting an agent
+
+Nothing about this changed, so briefly: turn it on in **Settings > Agents**, then either teach
+your agent the command with `carryseed skill install`, or connect it to the MCP server:
+
+```sh
+claude mcp add carryseed -- /Applications/Carryseed.app/Contents/MacOS/carryseed mcp
+```
+
+Any MCP client takes the same command. The [agents guide](/docs/agents) has the rest, and what
+you stay in charge of (confirmations, Stop).
+
+## 27 tools
+
+The MCP server now has 27 tools. They fall into four groups:
+
+| Group | Tools |
+| --- | --- |
+| See | `screen` (a picture and the text on it with positions), `apps`, `log`, `crash`, `stacks` |
+| Act | `tap`, `press`, `swipe`, `drag`, `type`, `key`, `open`, `rotate`, `tilt`, `shake`, `hinge` |
+| Devices | `devices`, `start`, `stop`, `install`, `wait` |
+| Develop | `tweak`, `exec`, `push`, `pull`, `forward`, `kill` |
+
+New since 0.10.16 is `stacks` (0.10.30): where each thread of a running process is right now.
+With `crash`, which says why a process died, an agent can now tell a hang from a crash and say
+where either happened. The [other post](/blog/where-a-tweak-hangs) shows it on a real hang.
+
+## Apple Vision Pro: the pointer is the eyes
+
+Apple Vision Pro came in 0.10.20, from a contribution by @OnyxAxisOwO (#14). At first an agent
+could do nothing with it: `open` and `tap` were ignored, and only the mouse in its window worked.
+In 0.10.21 the same tools drive it. A `tap` lands as a click does on a Vision Pro in Carryseed:
+a look at the point, then a pinch. `type` takes any text, Chinese too. `exec`, `push` and `pull`
+work on it, because the installer daemon behind them now has a visionOS build. So does the DNS
+stand-in that gives visionOS its network, which it lacked in 0.10.20.
+
+<div className="cs-pair cs-wide">
+  <figure>
+    <img src="/img/blog/vision-home.jpg" alt="The visionOS Home View in Carryseed" />
+    <figcaption>The Home View, as the agent's `screen` sees it.</figcaption>
+  </figure>
+  <figure>
+    <img src="/img/blog/vision-safari.jpg" alt="Safari on a Vision Pro in Carryseed, opened with carryseed open" />
+    <figcaption>`open bundle=com.apple.mobilesafari`: Safari, on the network.</figcaption>
+  </figure>
+</div>
+
+Two later fixes matter to an agent. 0.10.22 draws the view at 2560×1440 instead of 1280×720,
+so the text an agent reads off the screen is sharp. And a Vision Pro has no lock button: what
+Lock used to press is its top button, the camera, which opened a pink test pattern. Since 0.10.23
+`key name=lock` on a Vision Pro is refused, with the reason, instead of doing something
+surprising.
+
+## Apple TV: the keys are the remote
+
+0.10.29 added the Apple TV 4K with tvOS 27.3. A TV has no touch screen, so an agent drives it as
+you do, with keys: arrows move the focus, `return` chooses, `escape` goes back, `home` is the
+remote's TV button.
+
+```sh
+carryseed key name=down
+carryseed key name=right
+carryseed key name=return
+```
+
+<div className="cs-pair cs-wide">
+  <figure>
+    <img src="/img/blog/tv-home.jpg" alt="The tvOS Home Screen with the focus on FaceTime" />
+    <figcaption>Two keys: the focus on FaceTime.</figcaption>
+  </figure>
+  <figure>
+    <img src="/img/blog/tv-settings.jpg" alt="tvOS Settings, opened with the keys" />
+    <figcaption>Two more and `return`: Settings.</figcaption>
+  </figure>
+</div>
+
+`screen` returns the text on the TV with positions, as on a phone, so the agent can see where
+the focus is and which row it is in.
+
+## More Macs: iPhone 18 Pro and Duo on M1 to M4
+
+These two models' iOS uses CSSC instructions, which only M5 and later have. Since 0.10.28, from
+#21 by @atvrd with parts of #23 by @G5t4r, Carryseed rewrites the system once, at the first start
+on an older Mac, so they run on an M1, M2, M3 or M4. An agent that develops for the iPhone Duo
+no longer needs the newest Mac.
+
+## Commands keep working when iOS doesn't
+
+An agent's commands go through the device. Before 0.10.18, if SpringBoard hung (a tweak in a
+loop, for example), one question to it, "which app is in front", held up every command after
+it: `exec`, `tweak install`, Restart SpringBoard. The agent could not even take the tweak out.
+That question is now asked on its own (0.10.18), and so is the one a paste asks (0.10.19). When
+iOS does not answer, the command says so, and the others still get through. This is what makes
+`stacks` useful: it is asked exactly when SpringBoard is stuck.
+
+## Cheaper to leave running
+
+An agent may keep a device running for hours. 0.10.25 added a way to measure that
+(`scripts/perf.py`, `tests/perf/rtbench`, [Measuring performance](/docs/performance)), and it
+found that an idle iPhone 14 kept a Mac core busy. The cause was a kqueue that stayed readable
+after its events were taken, so configd woke some 5,200 times a second for nothing. Since 0.10.26
+an idle device takes about 20 % of a core instead of 104 %. 0.10.27 made `vm_region` about 23
+times faster, and 0.10.24 brought the first pieces of @ryannair05's performance work (#9),
+among them audio that pauses when iOS is silent.
+
+## The site, for agents
+
+The site now has [llms.txt](https://carryseed.com/llms.txt), llms-full.txt, and a Markdown copy
+of every page beside it, so an agent can read the docs without a browser.
+
+## What is next
+
+0.11 is about your own agent getting better at a device: sharper screen reading, a record of
+every step, and push-to-talk that hands what you say to it. The known gaps are listed in [KNOWN-ISSUES](https://github.com/everettjf/carryseed/blob/main/KNOWN-ISSUES.md):
+on a Vision Pro, Environments do not open (they need head tracking) and there are no packages
+yet; on an Apple TV, no App Store or app installs.
+
+Carryseed 0.10.30 is on the [releases page](https://github.com/everettjf/carryseed/releases/latest),
+or `brew upgrade --cask carryseed`.
