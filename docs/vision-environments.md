@@ -154,6 +154,17 @@ SurfaceShaderTransparent failed compilation"). It is likely the same gaps.
   and goes points at a lifetime or at the failed lookup above leaving a buffer unbound, more than
   at a layout.
 
+**Ruled out since** (host-side tracing, not kept): about three boots in four fault, some
+twenty times each, and the rest not at all, with nothing changed between them, so one boot
+proves little either way. Not the cause: a heap or a heap's buffer at another address than the
+guest picked (none); an object destroyed while a command buffer still on the GPU uses it
+(holding every destroy 200 ms longer changes nothing, and no make is refused for an address
+still in use); a pointer in an argument buffer outside the heaps made resident (none); the
+host's copy of an argument buffer differing from the guest's (the same, word for word); Metal's
+shader validation (reports nothing). The faulting encoder draws RealityKit's material pipelines;
+`vsGeometryModifier` reads its mesh's streams through a table of pointers in a vertex buffer,
+which is right in both copies at the draws seen.
+
 ## Other gaps found on the way
 
 - **The Digital Crown.** On an Apple Vision Pro the Mac's scroll wheel is sent as a scroll event,

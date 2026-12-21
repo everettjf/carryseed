@@ -112,8 +112,9 @@ Also known:
   Unavailable in a virtual machine. The scene waits for a floor that world tracking would find
   (`arkitd` is off). Its meshes do not load. And the environment is drawn black. 0.10.32 gives
   the scene a simulated floor, makes the meshes load and carries the GPU pipelines RealityKit
-  needs (tile pipelines, large pipelines) to the Mac; what is left is that RealityKit turns
-  argument buffers off in a virtual machine, and turned on they fault the GPU. The Mac's scroll
+  needs (tile pipelines, large pipelines) to the Mac, and 0.10.33 reflects its materials as
+  Metal does; what is left is that RealityKit turns argument buffers off in a virtual machine,
+  and turned on they fault the GPU now and then (most boots), for a reason not found yet. The Mac's scroll
   wheel is not the Digital Crown either, so immersion cannot be changed; so the environments
   stay Unavailable until both work. What was found, and what is next:
   [Environments on the Apple Vision Pro](docs/vision-environments.md).
