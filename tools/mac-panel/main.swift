@@ -4657,6 +4657,9 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
         case #selector(chooseHinge(_:)):
             item.state = Int(hingeTarget) == item.tag ? .on : .off
             return vm.device.model.hasHinge
+        case #selector(remoteButton(_:)):
+            item.isHidden = vm.device.model.family != .tv
+            return vm.device.model.family == .tv
         case #selector(chooseApp): return vm.device.model.supportsAppInstall
         case #selector(restartSpringBoard): return vm.device.model.supportsAppInstall && vm.webPanelURL != nil
         default: break
@@ -4841,6 +4844,26 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
         // An Apple TV's Home is its remote's TV button: its Menu button (0x40) is Back, which
         // the Mac's Escape key is.
         press(tag == 0x40 && vm.device.model.family == .tv ? 0x60 : tag)
+    }
+
+    // An Apple TV's remote, past what the toolbar and keyboard have: Play/Pause (1), the TV
+    // button pressed twice (2, the app switcher) and held (3, Control Center).
+    @objc func remoteButton(_ sender: Any) {
+        guard vm.device.model.family == .tv, let session = view.session else { return }
+        switch (sender as? NSMenuItem)?.tag ?? 0 {
+        case 1: press(0xcd)
+        case 2: press(0x60); press(0x60)
+        case 3:
+            guard buttonsDown[0x60] == nil,
+                  panel.send(inputRecord(keyMagic, 0x0c, 0x60, 1, 0), session: session) else { return }
+            buttonsDown[0x60] = session
+            DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(1)) {
+                guard self.buttonsDown[0x60] == session else { return }
+                self.buttonsDown[0x60] = nil
+                _ = self.panel.send(inputRecord(keyMagic, 0x0c, 0x60, 0, 0), session: session)
+            }
+        default: break
+        }
     }
 
     @objc private func pasteMacClipboardItem(_ sender: Any) {
@@ -5304,6 +5327,13 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, HomeWindowDele
             let item = device.addItem(withTitle: command.title, action: command.action, keyEquivalent: command.key == "o" ? "" : command.key)
             item.tag = command.tag
             item.image = NSImage(systemSymbolName: command.symbol, accessibilityDescription: command.title)
+        }
+        // An Apple TV's remote (shown for one alone).
+        for (title, symbol, key, tag) in [("Play/Pause", "playpause", "p", 1), ("App Switcher", "square.stack", "", 2),
+                                          ("Control Center", "switch.2", "", 3)] {
+            let item = device.addItem(withTitle: title, action: #selector(DeviceController.remoteButton(_:)), keyEquivalent: key)
+            item.tag = tag
+            item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)
         }
         device.addItem(.separator())
         _ = device.addItem(withTitle: "Two-Finger Drag", action: #selector(DeviceController.togglePinchDrags(_:)),

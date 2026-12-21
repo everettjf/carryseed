@@ -139,8 +139,10 @@ let tools: [[String: Any]] = [
     tool("type", "Type text", "Type into the field that has the cursor (tap a field first). Any text: letters, digits, punctuation, Chinese, accents, emoji; \\n is Return. Text a US keyboard has is typed key by key as a connected keyboard would; anything else is pasted in whole (which replaces what was on the device's pasteboard). Look at the result: if typed text came out in another script, the device's keyboard is set to another language; delete it and type again with paste=true.",
          ["text": ["type": "string", "description": "What to type."] as [String: Any],
           "paste": ["type": "boolean", "description": "Paste the text in whole even where its keys could be typed."] as [String: Any]], required: ["text"]),
-    tool("key", "Press a button or key", "A button of the device (home, lock, volume_up, volume_down) or a key of its keyboard (return, escape, delete, tab, space, left, right, up, down; next_keyboard turns the keyboard to the device's next keyboard language).",
-         ["name": ["type": "string", "enum": ["home", "lock", "volume_up", "volume_down", "return", "escape", "delete", "tab", "space", "left", "right", "up", "down", "next_keyboard"]] as [String: Any]],
+    tool("key", "Press a button or key", "A button of the device (home, lock, volume_up, volume_down, play_pause) or a key of its keyboard (return, escape, delete, tab, space, left, right, up, down; next_keyboard turns the keyboard to the device's next keyboard language). On an Apple TV these are its remote: arrows swipe (move the focus), return clicks, escape is Back, home the TV button, lock the power button; home with count 2 opens the app switcher, held (duration 1) Control Center.",
+         ["name": ["type": "string", "enum": ["home", "lock", "volume_up", "volume_down", "play_pause", "return", "escape", "delete", "tab", "space", "left", "right", "up", "down", "next_keyboard"]] as [String: Any],
+          "count": ["type": "integer", "description": "Pressed this many times in a row, 1 to 3 (default 1)."] as [String: Any],
+          "duration": ["type": "number", "description": "Held this many seconds (default a press)."] as [String: Any]],
          required: ["name"]),
     tool("open", "Open an app", "Open an app by its bundle identifier (`apps` lists them), for example com.apple.Preferences (Settings) or com.apple.mobilesafari (Safari).",
          ["bundle": ["type": "string", "description": "The app's bundle identifier."] as [String: Any]], required: ["bundle"]),
@@ -404,7 +406,8 @@ func usage() -> Never {
       swipe x=X y=Y x1=X y1=Y [duration=SECONDS]
       drag x=X y=Y x1=X y1=Y
       type text=TEXT [paste=true]               any text; what a US keyboard lacks is pasted in
-      key name=home|lock|volume_up|volume_down|return|escape|delete|tab|space|left|right|up|down|next_keyboard
+      key name=home|lock|volume_up|volume_down|play_pause|return|escape|delete|tab|space|left|right|up|down|next_keyboard
+          [count=1-3] [duration=SECONDS]       pressed again (home twice on an Apple TV: apps) or held
       rotate to=portrait|left|right
       tilt [pitch=DEGREES] [roll=DEGREES]       how it is held: pitch 0 flat, 90 upright (15 at
                                                 first); roll positive: right edge down

@@ -62,7 +62,7 @@ carryseed swipe x=362 y=1100 x1=362 y1=400    # a finger moved up: the page scro
 carryseed drag x=100 y=300 x1=400 y1=300      # pick up, carry, drop
 carryseed type text="hello world"     # into the field with the cursor; tap the field first
 carryseed type text="你好 café 🙂"      # any language, accents, emoji
-carryseed key name=home               # home lock volume_up volume_down return escape delete tab space left right up down next_keyboard
+carryseed key name=home               # home lock volume_up volume_down play_pause return escape delete tab space left right up down next_keyboard; count=2 presses twice, duration=1 holds
 carryseed open bundle=com.apple.Preferences   # an app by its bundle identifier
 carryseed apps                        # the apps on the device, with bundle identifiers
 carryseed rotate to=left              # portrait, left or right; then look again: width and height change
@@ -134,8 +134,10 @@ Where several devices are running, add `device=NAME` (or the id) to every comman
   View up in front of them. It has no packages, tweaks or app installs.
 - An Apple TV has no touch: move its focus with `key name=left|right|up|down`, choose with
   `key name=return`, go back with `key name=escape` (the remote's Back) and to the Home Screen
-  with `key name=home` (the remote's TV button). `tap`, `swipe` and `open` do nothing useful
-  there; read the screen after each key to see where the focus is (the focused item is drawn
+  with `key name=home` (the remote's TV button); `key name=home count=2` shows the app
+  switcher and `key name=home duration=1` Control Center, `key name=play_pause` is the
+  remote's Play/Pause. `open bundle=...` opens an app; `tap` and `swipe` do nothing useful
+  there. Read the screen after each key to see where the focus is (the focused item is drawn
   larger and lighter). `type` types into a focused text field, plain English text only. It
   has no packages, tweaks or app installs.
 

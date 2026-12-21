@@ -1486,10 +1486,10 @@ final class ControlService: @unchecked Sendable {
             Thread.sleep(forTimeInterval: held)
             try finger(2, p)
         }
-        func chord(_ modifier: UInt32?, page: UInt32 = 7, _ usage: UInt32) throws {
+        func chord(_ modifier: UInt32?, page: UInt32 = 7, _ usage: UInt32, held: Double = 0.06) throws {
             if let modifier { try key(link, page: 7, usage: modifier, down: true); Thread.sleep(forTimeInterval: 0.03) }
             try key(link, page: page, usage: usage, down: true)
-            Thread.sleep(forTimeInterval: 0.06)
+            Thread.sleep(forTimeInterval: held)
             try key(link, page: page, usage: usage, down: false)
             if let modifier { Thread.sleep(forTimeInterval: 0.03); try key(link, page: 7, usage: modifier, down: false) }
         }
@@ -1548,12 +1548,21 @@ final class ControlService: @unchecked Sendable {
             guard name != "lock" || device.family != "vision" else {
                 throw ControlError(message: "Apple Vision Pro has no lock button: its top button takes photos, which needs the headset's cameras. Nothing was pressed. Use \"home\" (the Digital Crown) to go to the Home View.")
             }
-            try permit(device, "press the key \(name)", request, label: nil)
-            show(device, ControlMark(text: "Key \(name)", from: nil, to: nil))
+            // count: pressed twice or three times, as quickly as a hand does (an Apple TV's TV
+            // button twice: the app switcher); duration: held that long, in seconds (its TV
+            // button held: Control Center).
+            let count = Int(number(request, "count") ?? 1)
+            guard (1...3).contains(count) else { throw ControlError(message: "`key` takes count 1, 2 (pressed twice) or 3.") }
+            let held = min(10, max(0.06, number(request, "duration") ?? 0.06))
+            try permit(device, "press the key \(name)" + (count > 1 ? " \(count) times" : held > 0.06 ? " and hold it" : ""), request, label: nil)
+            show(device, ControlMark(text: "Key \(name)" + (count > 1 ? " ×\(count)" : held > 0.06 ? " (held)" : ""), from: nil, to: nil))
             watching = link.watch()
             // next_keyboard: Control-Space, which on iOS turns a connected keyboard to the next
             // of the device's keyboard languages.
-            try chord(name == "next_keyboard" ? 0xE0 : nil, page: page, usage)
+            for i in 0..<count {
+                if i > 0 { Thread.sleep(forTimeInterval: 0.12) }
+                try chord(name == "next_keyboard" ? 0xE0 : nil, page: page, usage, held: held)
+            }
         case "type":
             guard let string = request["text"] as? String, !string.isEmpty else { throw ControlError(message: "`type` needs \"text\".") }
             // Text a US keyboard has is typed key by key, as a connected keyboard would. Any
