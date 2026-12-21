@@ -579,9 +579,13 @@ var visionNonfatalLabels = map[string]bool{
 //     for CVCalibrationSnapshot (which cvcalibrationd does not publish under V201 virtual
 //     product type 0x90532c43), stalling backboardd's synchronous _ARCSLAMIsTravelModeEnabledFastCheck
 //     XPC call before _RSRenderServerCreateWithConfiguration can complete.
+//   - com.apple.makod aborts at launch ("Failed to Instantiate MSGController": AppleMSG finds
+//     none of the headset's hardware it drives), and its clients launch it again about every
+//     ten seconds, each time leaving a crash report.
 var visionDisabledLabels = []string{
 	"com.apple.realitycamerad",
 	"com.apple.arkitd",
+	"com.apple.makod",
 }
 
 // isWatch says whether the root's firmware is watchOS (SystemVersion.plist's ProductName).

@@ -1192,6 +1192,10 @@ def _jb_prefix(data=None):
 
 _TWEAK_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,63}\Z")
 SPRINGBOARD = "com.apple.springboard"
+# Each system's own Home Screen program and its bundle: what `stacks` and `log` look at when
+# not told otherwise. tvOS's is PineBoard, visionOS's SurfBoard, watchOS's Carousel.
+HOME_APPS = (("SpringBoard", SPRINGBOARD), ("PineBoard", "com.apple.PineBoard"),
+             ("SurfBoard", "com.apple.SurfBoard"), ("Carousel", "com.apple.Carousel"))
 
 
 def _filter_bundles(plist):
@@ -1224,6 +1228,15 @@ def reload_bundles(bundles, fifo=None, data=None):
         except ValueError:
             done[bundle] = "not a bundle identifier"
     return done
+
+
+def home_bundle(proc="/proc"):
+    """The bundle of the Home Screen program running here (SpringBoard on an iPhone or iPad,
+    PineBoard on an Apple TV, SurfBoard on an Apple Vision Pro); SpringBoard's if none is."""
+    for program, bundle in HOME_APPS:
+        if guest_processes(program, proc):
+            return bundle
+    return SPRINGBOARD
 
 
 def guest_processes(name, proc="/proc"):
@@ -1423,8 +1436,9 @@ def read_crash(file=None, root=None, name=None, frames=40):
 def bundle_processes(bundle, proc="/proc"):
     """The VM's process ids of an app's processes: those whose program is in an app bundle
     (its first mapped .app folder, as the guest's root names it) with this identifier."""
-    if bundle == SPRINGBOARD:
-        return guest_processes("SpringBoard", proc)
+    for program, home in HOME_APPS:
+        if bundle == home:
+            return guest_processes(program, proc)
     found, bundles = [], {}
     try:
         entries = os.listdir(proc)
@@ -1462,11 +1476,11 @@ def read_stacks(bundle=None, name=None, root=None, proc="/proc", wait=10.0, kill
     """Where each thread of a running process is now: ikernel's dump of its threads
     (kDumpSignal, kernel/signals.cpp), each frame as image + offset, the main thread first.
     For a process that hangs (a tweak stuck in a loop or waiting on itself), the main thread's
-    frames say where. bundle: an app's (default SpringBoard), or name: a program's name."""
+    frames say where. bundle: an app's (default the Home Screen's), or name: a program's name."""
     if name:
         pids = guest_processes(name, proc)
     else:
-        bundle = bundle or SPRINGBOARD
+        bundle = bundle or home_bundle(proc)
         _validate_bundle(bundle)
         pids = bundle_processes(bundle, proc)
     if not pids:
@@ -2144,7 +2158,7 @@ def make_handler(bridge: PanelBridge, battery: Battery, location: "Location" = N
             if what == "stacks":
                 return read_stacks(data.get("bundle"), data.get("name"))
             if what == "log":
-                return read_log(data.get("bundle", SPRINGBOARD), data.get("lines", 200), data.get("match"), bool(data.get("previous")))
+                return read_log(data.get("bundle") or home_bundle(), data.get("lines", 200), data.get("match"), bool(data.get("previous")))
             raise ValueError("no such development request")
 
         def do_GET(self):

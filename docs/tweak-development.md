@@ -179,7 +179,7 @@ it waits on itself) leaves no report. `carryseed stacks` (since 0.10.30) asks th
 where each of its threads is now, and it goes on running:
 
 ```sh
-carryseed stacks                                # SpringBoard
+carryseed stacks                                # the Home Screen: SpringBoard (PineBoard on a TV)
 carryseed stacks bundle=com.apple.mobilenotes   # an app
 carryseed stacks name=kayokod                   # a daemon, by its program's name
 ```
@@ -211,7 +211,7 @@ device set up before 0.10).
 | `tweak install file=X.dylib [filter=X.plist] [name=NAME]` | Puts a loose tweak in, restarts what its filter names, and says how SpringBoard took it. |
 | `tweak install file=X.deb` | The same for a package. |
 | `tweak list`, `tweak remove name=NAME` | The tweaks, with the programs each is loaded in; takes one out (one that a package installed, by removing the package). |
-| `log [bundle=B] [lines=N] [match=TEXT] [previous=true]` | What SpringBoard (or an app) printed. |
+| `log [bundle=B] [lines=N] [match=TEXT] [previous=true]` | What the Home Screen (SpringBoard; PineBoard on an Apple TV, SurfBoard on a Vision Pro) or an app printed. |
 | `crash list`, `crash show [name=N]` | iOS's crash reports: why a program ended, and where. |
 | `stacks [bundle=B \| name=PROGRAM]` | Where each thread of a running program is: what a hang is in. |
 | `exec [user=mobile] [timeout=S] -- /path/of/program ARGS` | Runs a program in iOS, as root unless `user=mobile`; answers with its output and how it ended. |

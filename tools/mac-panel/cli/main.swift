@@ -15,7 +15,7 @@
 
 import Foundation
 
-let serverVersion = "0.10.30"
+let serverVersion = "0.10.31"
 
 var socketPath: String {
     if let path = ProcessInfo.processInfo.environment["CARRYSEED_CONTROL_SOCKET"], !path.isEmpty { return path }
@@ -188,7 +188,7 @@ let tools: [[String: Any]] = [
          ["path": ["type": "string", "description": "The file's absolute path in iOS."] as [String: Any],
           "file": ["type": "string", "description": "Where to save it on this Mac."] as [String: Any]],
          required: ["path", "file"]),
-    tool("log", "Read what an app printed", "The last lines SpringBoard (the default) or an app printed since it started: NSLog and what it wrote to stderr and stdout (not what it logged with os_log alone), a tweak's lines among them. `match` keeps only the lines containing a text (a tweak's own prefix, \"error\", \"exception\"). previous=true reads the run before the current one, which is where a crash's last words are.",
+    tool("log", "Read what an app printed", "The last lines the Home Screen (the default: SpringBoard; PineBoard on an Apple TV, SurfBoard on an Apple Vision Pro) or an app printed since it started: NSLog and what it wrote to stderr and stdout (not what it logged with os_log alone), a tweak's lines among them. `match` keeps only the lines containing a text (a tweak's own prefix, \"error\", \"exception\"). previous=true reads the run before the current one, which is where a crash's last words are.",
          ["bundle": ["type": "string", "description": "The app's bundle identifier (default com.apple.springboard)."] as [String: Any],
           "lines": ["type": "integer", "description": "How many lines, from the end (default 200, up to 5000)."] as [String: Any],
           "match": ["type": "string", "description": "Only lines containing this text."] as [String: Any],
@@ -205,8 +205,8 @@ let tools: [[String: Any]] = [
           "frames": ["type": "integer", "description": "For show: how many frames of the crashed thread (default 40)."] as [String: Any],
           "full": ["type": "boolean", "description": "For show: also the whole report."] as [String: Any]],
          readOnly: true),
-    tool("stacks", "See where a running process is", "Where each thread of a running process is now, its frames as image + offset (as a crash report gives them), the main thread first. For SpringBoard (the default) or an app that hangs, or a tweak stuck in a loop or waiting on itself, the main thread's frames say where: a tweak's own image near the top is the likely cause. The process goes on running.",
-         ["bundle": ["type": "string", "description": "An app's bundle identifier (default: SpringBoard)."] as [String: Any],
+    tool("stacks", "See where a running process is", "Where each thread of a running process is now, its frames as image + offset (as a crash report gives them), the main thread first. For the Home Screen (the default: SpringBoard; PineBoard on an Apple TV, SurfBoard on an Apple Vision Pro) or an app that hangs, or a tweak stuck in a loop or waiting on itself, the main thread's frames say where: a tweak's own image near the top is the likely cause. The process goes on running.",
+         ["bundle": ["type": "string", "description": "An app's bundle identifier (default: the Home Screen's)."] as [String: Any],
           "name": ["type": "string", "description": "Instead: a program's name (a daemon, as ps shows it)."] as [String: Any]],
          readOnly: true),
     tool("kill", "End an app", "End a running app's processes by its bundle identifier, so that `open` starts it afresh (with a tweak installed since).",
@@ -423,7 +423,7 @@ func usage() -> Never {
                                                 that crashes or hangs it is taken out again
       tweak list | tweak remove name=NAME
       log [bundle=BUNDLE] [lines=N] [match=TEXT] [previous=true]
-                                                what SpringBoard (or an app) printed: NSLog,
+                                                what the Home Screen (or an app) printed: NSLog,
                                                 stderr, stdout; previous: the run before
       forward port=N [local=M]                  this Mac's 127.0.0.1:M (N, or 10000+N below 1024) reaches the device's port N
       forward list | forward remove local=M     a device's forwards; end one
@@ -431,8 +431,8 @@ func usage() -> Never {
       crash show [name=PROCESS] [report=FILE.ips] [out=FILE]
                                                 one report (the newest): why, and the crashed
                                                 thread's frames; out saves the whole report
-      stacks [bundle=BUNDLE | name=PROGRAM]     where each thread of a running process is (SpringBoard
-                                                by default), the main thread first: what a hang is in
+      stacks [bundle=BUNDLE | name=PROGRAM]     where each thread of a running process is (the Home
+                                                Screen's by default), the main thread first: what a hang is in
       exec [user=mobile] [timeout=SECONDS] -- /path/of/program [ARGUMENT...]
       exec sh="a shell line"                    with the packages' shell
       push file=FILE path=/path/in/ios [owner=mobile] [mode=755]

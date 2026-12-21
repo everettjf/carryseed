@@ -1045,9 +1045,10 @@ final class ControlService: @unchecked Sendable {
             guard let bundle = request["bundle"] as? String else { throw ControlError(message: "`kill` needs \"bundle\".") }
             answer = try ask("kill", ["bundle": bundle])
         case "log":
-            // What SpringBoard (the default) or an app printed since it started.
-            var body: [String: Any] = ["bundle": request["bundle"] as? String ?? "com.apple.springboard",
-                                       "lines": Int(request["lines"] as? Double ?? 200)]
+            // What the Home Screen (the default: SpringBoard, or PineBoard, SurfBoard) or an app
+            // printed since it started.
+            var body: [String: Any] = ["lines": Int(request["lines"] as? Double ?? 200)]
+            if let bundle = request["bundle"] as? String, !bundle.isEmpty { body["bundle"] = bundle }
             if let match = request["match"] as? String, !match.isEmpty { body["match"] = match }
             if request["previous"] as? Bool == true { body["previous"] = true }
             answer = try ask("log", body)

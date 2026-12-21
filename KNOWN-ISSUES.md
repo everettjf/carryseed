@@ -103,9 +103,17 @@ Also known:
   as they do an iPhone: `open`, `tap`, `swipe` and `type` (any text) work, and so do Paste and
   the development commands (`exec`, `push`, `pull`); before, it had none of these, as iDroid's
   helpers in iOS (the DNS stand-in and the installer) were built for iOS alone. Mindfulness's
-  Get Started, which did not react without the network, starts a session. Still: `makod` stops
-  and is started again over and over (nothing it does is missed so far); it has no packages,
-  tweaks or app installs; and it is tried on an M6 only so far.
+  Get Started, which did not react without the network, starts a session. Until 0.10.31
+  `makod` aborted at launch (it finds none of the headset's hardware it drives) and was
+  started again about every ten seconds, each time leaving a crash report; it is now off, as
+  `realitycamerad` is. Still: it has no packages, tweaks or app installs; it is tried on an M6
+  only so far; and Environments do not open. Their list shows, but choosing one does nothing:
+  an environment is placed in the room by world tracking, and RealityEnvironment reports
+  "The specified scene is not anchored" (`ERROR_SCENE_NOT_ANCHORED`), as there is no world
+  tracking. On a headset it comes from `arkitd`, which here is off, as it waits forever for a
+  camera calibration that never comes and holds up backboardd. None of the environments'
+  scenes (from 20 MB to 500 MB each, downloaded on demand from Apple) is downloaded either:
+  with none of them available, nothing asks for one.
 - An Apple TV 4K (since 0.10.29) runs tvOS 27.3, a newer build than the other models' 27.2.1,
   from the update Apple's servers give an Apple TV (there is no restore image to download):
   its first start downloads about 5 GB and unpacks it with the help of the Mac (macOS 27's
@@ -113,7 +121,8 @@ Also known:
   (arrows, Return, Escape for Back) and the toolbar's Home is the remote's TV button. It has
   no Apple Account, App Store, packages, tweaks or app installs, no HDMI television's
   settings (Match Frame Rate and the like do nothing), and it is tried on an M6 only so far.
-  The Home Screen's focused app in the top row is drawn black (the others show their icons).
+  On the Home Screen, Photos' tile in the top row is drawn black while it has the focus (the
+  other apps' tiles, focused or not, show their icons).
 - An iPhone Duo (since 0.6.6) folds and unfolds since 0.8.5 (Device > Unfold, or the button at
   the top of its window): the hinge, the inner screen and its touches are there, and the
   window takes the shape of the screen in use. Since 0.8.7 the hinge also stays anywhere in

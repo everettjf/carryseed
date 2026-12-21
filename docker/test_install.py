@@ -341,6 +341,24 @@ class DevelopTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             panel.read_stacks("com.example.none", None, self.root, proc, wait=2.0, kill=kill)
 
+    def test_stacks_and_log_default_to_the_systems_home_screen(self):
+        # An Apple TV runs PineBoard and an Apple Vision Pro SurfBoard, not SpringBoard.
+        for program, bundle in (("PineBoard", "com.apple.PineBoard"), ("SurfBoard", "com.apple.SurfBoard")):
+            proc = self._proc({21: (program, ""), 22: ("backboardd", "")})
+            self.assertEqual(panel.home_bundle(proc), bundle)
+            self.assertEqual(panel.bundle_processes(bundle, proc), [21])
+            sent = []
+
+            def kill(pid, sig):
+                sent.append(pid)
+                (self.root / f"private/var/idroid/stacks/{pid}.txt").write_text(
+                    f"ikernel: thread {pid} main (/x pid 3): running pc 0x5 lr 0x6 x16 0 x0 0x0 x1 0x0 x2 0x0\n  frame  0 0x5 X + 0x1\n")
+
+            self.assertEqual(panel.read_stacks(None, None, self.root, proc, wait=2.0, kill=kill)["processes"][0]["process"], 21)
+            self.assertEqual(sent, [21])
+        self.assertEqual(panel.home_bundle(self._proc({5: ("SpringBoard", "")})), "com.apple.springboard")
+        self.assertEqual(panel.home_bundle(self._proc({})), "com.apple.springboard")
+
     def test_a_tweak_that_hangs_springboard_is_taken_out_and_springboard_ended(self):
         dylib = b"\xca\xfe\xba\xbe" + b"\0" * 64
         plist = b'{ Filter = { Bundles = ( "com.apple.springboard" ); }; }'
