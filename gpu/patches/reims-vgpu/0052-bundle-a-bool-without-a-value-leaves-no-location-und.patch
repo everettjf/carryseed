@@ -1,0 +1,87 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Everett <everettjf@live.com>
+Date: Sun, 20 Dec 2026 22:11:46 -0800
+Subject: [PATCH] bundle: a bool without a value leaves no location undecided
+
+Metal refuses a function whose argument index an int constant without a
+value computes, but makes one whose index a bool without a value computes
+(measured on this Mac's Metal: tests/undecided_locations.metal's
+k_boolidx). The bundle filled every lacking constant to find undecided
+locations, so it refused the second kind too. RealityKit's fsSurfacePbr
+and vsGeometryModifier sum bool constants into the bent normal map's
+texture index and leave EnableTangentMap and others without values; the
+bundle refused them ('texture argument textureBentNormal has invalid
+location') and visionOS's environments drew black. Only lacking constants
+of other types are filled now.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: Everett <everettjf@live.com>
+---
+ guest/bundle/src/RgfxLibrary.mm              | 7 ++++++-
+ guest/bundle/tests/shell_tests.mm            | 4 +++-
+ guest/bundle/tests/undecided_locations.metal | 8 ++++++++
+ 3 files changed, 17 insertions(+), 2 deletions(-)
+
+diff --git a/guest/bundle/src/RgfxLibrary.mm b/guest/bundle/src/RgfxLibrary.mm
+index c0f92826c3ee3775594cb2233e9f84db7dc5571d..ebc45f9679ab3996aca9c008e50a44348e9a3d86 100644
+--- a/guest/bundle/src/RgfxLibrary.mm
++++ b/guest/bundle/src/RgfxLibrary.mm
+@@ -1046,6 +1046,11 @@ - (bool)rgfxAirConstantsOf:(const MetallibFunction &)entry into:(std::vector<Rgf
+ 	// arguments may overlap at all (RgfxAirFunction's locationsMayOverlap, which an index or count
+ 	// constants compute makes true, or arguments that did not read), under the values given: a
+ 	// required constant given none is no 0 here, though the host's compile takes its record's 0.
++	// A bool the values lack leaves nothing undecided: Metal makes a function whose index a bool
++	// without a value computes (measured: tests/undecided_locations.metal's k_boolidx on the M6
++	// under macOS 27.3, and RealityKit's fsSurfacePbr and vsGeometryModifier, whose bent normal
++	// map's texture index sums bool constants, EnableTangentMap among them, which RealityKit
++	// leaves without a value), so only the lacking constants of other types are filled.
+ 	std::vector<RgfxFunctionConstant> valued, lacking;
+ 	for (const RgfxFunctionConstant &k : constants)
+ 		if (std::find(unvalued.begin(), unvalued.end(), k.index) == unvalued.end())
+@@ -1055,7 +1060,7 @@ - (bool)rgfxAirConstantsOf:(const MetallibFunction &)entry into:(std::vector<Rgf
+ 			bool given = false;
+ 			for (const RgfxFunctionConstant &k : valued)
+ 				given = given || k.index == d.index;
+-			if (!given) {
++			if (!given && d.type != MTLDataTypeBool) {
+ 				RgfxFunctionConstant k = {};
+ 				k.index = d.index;
+ 				k.data_type = d.type;
+diff --git a/guest/bundle/tests/shell_tests.mm b/guest/bundle/tests/shell_tests.mm
+index 7c373a8eceaf7ccb0423d8812a15cc4d6a5e3790..1faf579ededb4098b901056de129bad9fcc2666d 100644
+--- a/guest/bundle/tests/shell_tests.mm
++++ b/guest/bundle/tests/shell_tests.mm
+@@ -10473,6 +10473,8 @@ void test_undecided_locations_refused_as_metal()
+ 	// Made: an index of a default where its constant has no value, an argument whose predicate the
+ 	// values leave undecided or false, and every index decided.
+ 	madeWith(@"k_opt", "none");
++	madeWith(@"k_boolidx", "none");
++	madeWith(@"k_boolidx", "btrue");
+ 	madeWith(@"k_predidx", "none");
+ 	madeWith(@"k_predidx", "bfalse");
+ 	madeWith(@"k_predidx", "idx");
+@@ -10483,7 +10485,7 @@ void test_undecided_locations_refused_as_metal()
+ 	// Every function under every taking, by each way, as this Mac's Metal answers.
+ 	NSArray *functions = @[
+ 		@"k_tex", @"k_smp", @"k_texarr", @"k_tg", @"k_two", @"k_mixed", @"k_unused", @"k_opt", @"k_predidx",
+-		@"v_idx", @"f_tex"
++		@"v_idx", @"f_tex", @"k_boolidx"
+ 	];
+ 	int refused = 0;
+ 	for (const Taking &t : takings) {
+diff --git a/guest/bundle/tests/undecided_locations.metal b/guest/bundle/tests/undecided_locations.metal
+index 8f93f916a10d0d562aea892110998b1401aa076e..f6b84200b77db25a5f4bf2923c399d755e62fff6 100644
+--- a/guest/bundle/tests/undecided_locations.metal
++++ b/guest/bundle/tests/undecided_locations.metal
+@@ -90,3 +90,11 @@ fragment float4 f_tex(VO in [[stage_in]], texture2d<float> t [[texture(kT)]])
+ {
+ 	return t.read(uint2(in.p.xy));
+ }
++
++// An index a bool without a value computes: Metal makes it (measured on the M6 under macOS 27.3).
++// Last in the file, so the globals above keep their numbers.
++kernel void k_boolidx(device float *out [[buffer(0)]], texture2d<float> t [[texture(int(kB) + 1)]],
++                      uint2 gid [[thread_position_in_grid]])
++{
++	out[gid.x] = t.read(gid).x;
++}

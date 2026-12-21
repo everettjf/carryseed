@@ -1,0 +1,1138 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Everett <everettjf@live.com>
+Date: Sun, 20 Dec 2026 22:52:39 -0800
+Subject: [PATCH] graphics: linked-function sets for pipelines past the ring's
+ message cap
+
+RealityKit's SurfaceShader pipelines link 70 to 228 functions per stage;
+their creates measured 19840 to 47952 bytes against the control ring's
+16 KiB message cap, so the bundle refused them and visionOS's
+Environments drew black. LINKED_SET_CREATE stores an ordered list of
+linked functions under an id, and a LINKED_SET record in a pipeline's
+list (or another set's) expands it in place. The bundle splits a list
+that does not fit into chained sets, reused by content, where the device
+offers FEATURES_EXT LINKED_SETS. Pipelines made through sets are not
+shared by answer key.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: Everett <everettjf@live.com>
+---
+ crates/reims-vgpu-graphics/cbindgen.toml      |   1 +
+ .../include/reims_graphics_wire.h             |  33 ++-
+ .../include/reims_graphics_wire_sizes.h       |   1 +
+ crates/reims-vgpu-graphics/src/wire.rs        |  36 ++-
+ crates/reims-vgpu-graphics/tests/header.rs    |   6 +
+ crates/reims-vgpu/src/graphics.rs             |   1 +
+ crates/reims-vgpu/src/graphics/decode/fuzz.rs |  15 +-
+ crates/reims-vgpu/src/graphics/decode/mod.rs  | 240 ++++++++++++++----
+ .../reims-vgpu/src/graphics/decode/refused.rs |  14 +-
+ crates/reims-vgpu/src/graphics/tests.rs       |   4 +
+ guest/bundle/src/RgfxMetalDevice.mm           |   1 +
+ guest/bundle/src/RgfxSerializer.cpp           | 207 +++++++++++++--
+ guest/bundle/src/RgfxSerializer.hpp           |   6 +
+ guest/bundle/tests/create_tests.mm            |  72 ++++++
+ guest/bundle/tests/shell_tests.mm             |   6 +
+ .../src/RgfxAcceleratorUserClientContexts.cpp |   2 +
+ guest/kext/src/RgfxUserClientABI.hpp          |   2 +
+ 17 files changed, 570 insertions(+), 77 deletions(-)
+
+diff --git a/crates/reims-vgpu-graphics/cbindgen.toml b/crates/reims-vgpu-graphics/cbindgen.toml
+index 18af427acfaf81a21880005eb9ae69b137cca372..ef9835d18688f664399914a30db45a801a05eadb 100644
+--- a/crates/reims-vgpu-graphics/cbindgen.toml
++++ b/crates/reims-vgpu-graphics/cbindgen.toml
+@@ -173,6 +173,7 @@ include = [
+     "RgfxLibraryLookup",
+     "RgfxLinearTextureFromBuffer",
+     "RgfxLinkedFunction",
++    "RgfxLinkedSetCreate",
+     "RgfxManagedBufferCreate",
+     "RgfxManagedBufferZero",
+     "RgfxManagedTextureCreate",
+diff --git a/crates/reims-vgpu-graphics/include/reims_graphics_wire.h b/crates/reims-vgpu-graphics/include/reims_graphics_wire.h
+index c2b8c45fa4646e6f8edebf9b4a58beb7200c624e..c995c578bbd3398f81a22e25a75bd246a8c280cc 100644
+--- a/crates/reims-vgpu-graphics/include/reims_graphics_wire.h
++++ b/crates/reims-vgpu-graphics/include/reims_graphics_wire.h
+@@ -1870,8 +1870,9 @@
+ // the others may send the messages it names, and the host carries out nothing else for a guest
+ // that does, so a guest that never reads it gets the wire it had before. It reads
+ // [`RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES`], [`RGFX_FEATURE_EXT_SURFACE_HOLD`],
+-// [`RGFX_FEATURE_EXT_DISPLAY_RATE`] and [`RGFX_FEATURE_EXT_STOP_REQUEST`] where the host offers
+-// them; 0 from a host older than it, as at any offset a host does not know. A write is ignored.
++// [`RGFX_FEATURE_EXT_DISPLAY_RATE`], [`RGFX_FEATURE_EXT_STOP_REQUEST`] and
++// [`RGFX_FEATURE_EXT_LINKED_SETS`] where the host offers them; 0 from a host older than it, as
++// at any offset a host does not know. A write is ignored.
+ // Bit 1 is offered by no host: hosts built before the hold word left the block's header offered
+ // `SURFACE_HOLD` there, with the word in the header, and kexts built before it take it; a write of
+ // it takes nothing, so such a kext and this host, or this kext and such a host, take no hold.
+@@ -1895,6 +1896,12 @@
+ // [`RGFX_CMD_SHARED_TEXTURE_UNNAME`]. Every host offers it.
+ #define RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES (1 << 0)
+ 
++// `FEATURES_EXT` bit 6, `LINKED_SETS`: ring 0 carries
++// [`RGFX_CMD_LINKED_SET_CREATE`], a reusable ordered list of linked functions. A
++// [`RGFX_LINKED_SET`] record in a pipeline or another set expands that list in place.
++// Every host offers it; the operation only decodes existing linked functions.
++#define RGFX_FEATURE_EXT_LINKED_SETS (1 << 6)
++
+ // `FEATURES_EXT` bit 2, feature bit 66, `SURFACE_HOLD`, taken in
+ // [`RGFX_REG_DRIVER_FEATURES_EXT`]. A host whose GPU's memory is its own (a device of one
+ // memory) may make an image in place over guest pages it imports by their pointer by copying the
+@@ -2614,6 +2621,11 @@
+ // host without the feature refuses the message as one it does not know.
+ #define RGFX_CMD_SHARED_EVENT_UNNAME 561
+ 
++// Command `LINKED_SET_CREATE` ([`RgfxLinkedSetCreate`]): stores an ordered list of
++// linked functions under `obj_id`. A `LINKED_SET` record may name a previously
++// created set in the same context. `OBJECT_DESTROY` drops it. Not answered.
++#define RGFX_CMD_LINKED_SET_CREATE 578
++
+ // Command `TEXTURE_DID_MODIFY_DATA` ([`RgfxTextureDidModifyData`]), where the guest took
+ // [`RGFX_FEATURE_TEXTURE_DID_MODIFY_DATA`]: the CPU changed the bytes a texture over a buffer lies
+ // over (`didModifyData`, SPI). A mipmapped one (`TEXTURE_FROM_BUFFER` of more than one level)
+@@ -3881,6 +3893,10 @@
+ // `group_*` name.
+ #define RGFX_LINKED_GROUP 3
+ 
++// [`RgfxLinkedFunction`] `list`: splice the linked set named by
++// `library_obj_id` here. All other fields of the record are zero.
++#define RGFX_LINKED_SET 4
++
+ // Where a [`RGFX_PIPELINE_KIND_MESH`] reply's [`RgfxMeshPipelineReflection`] starts: right after
+ // its [`RgfxPipelineReflection`].
+ #define RGFX_PIPELINE_REFLECTION_MESH_OFFSET 80
+@@ -5581,6 +5597,19 @@ typedef struct {
+   uint8_t value[RGFX_FUNCTION_CONSTANT_VALUE_BYTES];
+ } RgfxFunctionConstant;
+ 
++// `LINKED_SET_CREATE`: `linked_count` linked function records at
++// `linked_offset`, with their names and constants in the message tail.
++typedef struct {
++  // The message's tag, size and sequence number.
++  RgfxMsgHeader header;
++  // The guest-picked id of the set.
++  uint64_t obj_id;
++  // The linked records' byte offset from the message start.
++  uint32_t linked_offset;
++  // The number of linked records.
++  uint32_t linked_count;
++} RgfxLinkedSetCreate;
++
+ // One function a pipeline stage links (`MTLLinkedFunctions`), named as a stage's
+ // function is: a library `obj_id`, an entry-point name in the message tail and a run
+ // of [`RgfxFunctionConstant`] in the tail, with the `MTLFunctionOptions` the guest
+diff --git a/crates/reims-vgpu-graphics/include/reims_graphics_wire_sizes.h b/crates/reims-vgpu-graphics/include/reims_graphics_wire_sizes.h
+index 014d0c0d9330be4523a9a655973e2501c654f385..ec93e02cbb547bb4669feba9f42cc345e9a6293b 100644
+--- a/crates/reims-vgpu-graphics/include/reims_graphics_wire_sizes.h
++++ b/crates/reims-vgpu-graphics/include/reims_graphics_wire_sizes.h
+@@ -165,6 +165,7 @@ RGFX_WIRE_SIZE(RgfxLibraryFromRegion, 112)
+ RGFX_WIRE_SIZE(RgfxLibraryLookup, 64)
+ RGFX_WIRE_SIZE(RgfxLinearTextureFromBuffer, 112)
+ RGFX_WIRE_SIZE(RgfxLinkedFunction, 48)
++RGFX_WIRE_SIZE(RgfxLinkedSetCreate, 32)
+ RGFX_WIRE_SIZE(RgfxManagedBufferCreate, 56)
+ RGFX_WIRE_SIZE(RgfxManagedBufferZero, 8)
+ RGFX_WIRE_SIZE(RgfxManagedTextureCreate, 112)
+diff --git a/crates/reims-vgpu-graphics/src/wire.rs b/crates/reims-vgpu-graphics/src/wire.rs
+index cc16c4ea2801f7062ad604f5d1c9af48d0bd31a2..0199e10b43a6029fb7a9e0d5b5d178dfcbce4b18 100644
+--- a/crates/reims-vgpu-graphics/src/wire.rs
++++ b/crates/reims-vgpu-graphics/src/wire.rs
+@@ -733,8 +733,9 @@ pub const RGFX_REG_GUEST_BUNDLE: u32 = 0x054;
+ /// the others may send the messages it names, and the host carries out nothing else for a guest
+ /// that does, so a guest that never reads it gets the wire it had before. It reads
+ /// [`RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES`], [`RGFX_FEATURE_EXT_SURFACE_HOLD`],
+-/// [`RGFX_FEATURE_EXT_DISPLAY_RATE`] and [`RGFX_FEATURE_EXT_STOP_REQUEST`] where the host offers
+-/// them; 0 from a host older than it, as at any offset a host does not know. A write is ignored.
++/// [`RGFX_FEATURE_EXT_DISPLAY_RATE`], [`RGFX_FEATURE_EXT_STOP_REQUEST`] and
++/// [`RGFX_FEATURE_EXT_LINKED_SETS`] where the host offers them; 0 from a host older than it, as
++/// at any offset a host does not know. A write is ignored.
+ /// Bit 1 is offered by no host: hosts built before the hold word left the block's header offered
+ /// `SURFACE_HOLD` there, with the word in the header, and kexts built before it take it; a write of
+ /// it takes nothing, so such a kext and this host, or this kext and such a host, take no hold.
+@@ -755,6 +756,11 @@ pub const RGFX_REG_DRIVER_FEATURES_EXT: u32 = 0x05c;
+ /// by which another process's new texture is the same host texture, and
+ /// [`RGFX_CMD_SHARED_TEXTURE_UNNAME`]. Every host offers it.
+ pub const RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES: u32 = 1 << 0;
++/// `FEATURES_EXT` bit 6, `LINKED_SETS`: ring 0 carries
++/// [`RGFX_CMD_LINKED_SET_CREATE`], a reusable ordered list of linked functions. A
++/// [`RGFX_LINKED_SET`] record in a pipeline or another set expands that list in place.
++/// Every host offers it; the operation only decodes existing linked functions.
++pub const RGFX_FEATURE_EXT_LINKED_SETS: u32 = 1 << 6;
+ /// `FEATURES_EXT` bit 2, feature bit 66, `SURFACE_HOLD`, taken in
+ /// [`RGFX_REG_DRIVER_FEATURES_EXT`]. A host whose GPU's memory is its own (a device of one
+ /// memory) may make an image in place over guest pages it imports by their pointer by copying the
+@@ -1418,6 +1424,10 @@ pub const RGFX_CMD_SHARED_EVENT_IMPORT: u32 = 0x230;
+ /// its last name and its last holder are gone. Context 0's, which no process is. Not answered. A
+ /// host without the feature refuses the message as one it does not know.
+ pub const RGFX_CMD_SHARED_EVENT_UNNAME: u32 = 0x231;
++/// Command `LINKED_SET_CREATE` ([`RgfxLinkedSetCreate`]): stores an ordered list of
++/// linked functions under `obj_id`. A `LINKED_SET` record may name a previously
++/// created set in the same context. `OBJECT_DESTROY` drops it. Not answered.
++pub const RGFX_CMD_LINKED_SET_CREATE: u32 = 0x242;
+ /// Command `TEXTURE_DID_MODIFY_DATA` ([`RgfxTextureDidModifyData`]), where the guest took
+ /// [`RGFX_FEATURE_TEXTURE_DID_MODIFY_DATA`]: the CPU changed the bytes a texture over a buffer lies
+ /// over (`didModifyData`, SPI). A mipmapped one (`TEXTURE_FROM_BUFFER` of more than one level)
+@@ -5834,6 +5844,26 @@ pub const RGFX_LINKED_BINARY_FUNCTIONS: u32 = 2;
+ /// [`RgfxLinkedFunction`] `list`: one of `MTLLinkedFunctions.groups`, the group its
+ /// `group_*` name.
+ pub const RGFX_LINKED_GROUP: u32 = 3;
++/// [`RgfxLinkedFunction`] `list`: splice the linked set named by
++/// `library_obj_id` here. All other fields of the record are zero.
++pub const RGFX_LINKED_SET: u32 = 4;
++
++/// `LINKED_SET_CREATE`: `linked_count` linked function records at
++/// `linked_offset`, with their names and constants in the message tail.
++#[repr(C)]
++#[derive(
++    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
++)]
++pub struct RgfxLinkedSetCreate {
++    /// The message's tag, size and sequence number.
++    pub header: RgfxMsgHeader,
++    /// The guest-picked id of the set.
++    pub obj_id: u64,
++    /// The linked records' byte offset from the message start.
++    pub linked_offset: u32,
++    /// The number of linked records.
++    pub linked_count: u32,
++}
+ 
+ /// One function a pipeline stage links (`MTLLinkedFunctions`), named as a stage's
+ /// function is: a library `obj_id`, an entry-point name in the message tail and a run
+@@ -6373,6 +6403,8 @@ const _: () = {
+     assert!(size_of::<RgfxVertexBufferLayout>() == 16);
+     assert!(size_of::<RgfxVertexAttribute>() == 16);
+     assert!(size_of::<RgfxLinkedFunction>() == 48);
++    assert!(size_of::<RgfxLinkedSetCreate>() == 32);
++    assert!(core::mem::offset_of!(RgfxLinkedSetCreate, linked_offset) == 24);
+     assert!(size_of::<RgfxRenderPipelineCreate>() == 496);
+     assert!(core::mem::offset_of!(RgfxRenderPipelineCreate, colors) == 128);
+     assert!(size_of::<RgfxComputePipelineCreate>() == 96);
+diff --git a/crates/reims-vgpu-graphics/tests/header.rs b/crates/reims-vgpu-graphics/tests/header.rs
+index 041540665249338c3a221bd711b3c8decdb1ea2a..569e0bf32ce97e38f12ebf9bbf2c952a5d90b73d 100644
+--- a/crates/reims-vgpu-graphics/tests/header.rs
++++ b/crates/reims-vgpu-graphics/tests/header.rs
+@@ -369,6 +369,12 @@ CHECK(RGFX_CMD_FUNCTION_TABLE_CREATE == 0x237);
+ CHECK(RGFX_CMD_FUNCTION_TABLE_SET == 0x238);
+ CHECK(RGFX_EVT_FUNCTION_POINTER_STATE == 0x40c);
+ CHECK(sizeof(RgfxLinkedFunction) == 48);
++CHECK(RGFX_FEATURE_EXT_LINKED_SETS == (1 << 6));
++CHECK(RGFX_CMD_LINKED_SET_CREATE == 0x242);
++CHECK(RGFX_LINKED_SET == 4);
++CHECK(sizeof(RgfxLinkedSetCreate) == 32);
++CHECK(offsetof(RgfxLinkedSetCreate, obj_id) == 16);
++CHECK(offsetof(RgfxLinkedSetCreate, linked_offset) == 24);
+ CHECK(sizeof(RgfxFunctionHandleCreate) == 80);
+ CHECK(offsetof(RgfxFunctionHandleCreate, obj_id) == 16);
+ CHECK(offsetof(RgfxFunctionHandleCreate, pipeline_obj_id) == 24);
+diff --git a/crates/reims-vgpu/src/graphics.rs b/crates/reims-vgpu/src/graphics.rs
+index 34ee7b5b2e572b686c21c10b53c06933a32e58ee..c67038cf54ceec140ebe9bba1644a7443ea421c2 100644
+--- a/crates/reims-vgpu/src/graphics.rs
++++ b/crates/reims-vgpu/src/graphics.rs
+@@ -1353,6 +1353,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
+             // (`DISPLAY_RATE`), and asks the guest to shut down where its user stops the VM
+             // (`STOP_REQUEST`).
+             let features_ext = RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES
++                | reims_vgpu_graphics::wire::RGFX_FEATURE_EXT_LINKED_SETS
+                 | RGFX_FEATURE_EXT_DISPLAY_RATE
+                 | RGFX_FEATURE_EXT_STOP_REQUEST
+                 | if unified_memory && decoder.surface_pages_available() {
+diff --git a/crates/reims-vgpu/src/graphics/decode/fuzz.rs b/crates/reims-vgpu/src/graphics/decode/fuzz.rs
+index 33b8da0fb2bfc022b74d496d3951493f7aa976c3..12cc2e1367fd5fe78abad645e1213ed988824038 100644
+--- a/crates/reims-vgpu/src/graphics/decode/fuzz.rs
++++ b/crates/reims-vgpu/src/graphics/decode/fuzz.rs
+@@ -61,7 +61,7 @@ use reims_vgpu_graphics::wire::{
+     RGFX_CMD_HEAP_OVER_POOL, RGFX_CMD_HEAP_TEXTURE_SIZE_AND_ALIGN, RGFX_CMD_ICB_CREATE,
+     RGFX_CMD_ICB_SLOTS_IN_PAGES, RGFX_CMD_ICB_WRITE, RGFX_CMD_LIBRARY_CREATE,
+     RGFX_CMD_LIBRARY_FROM_REGION, RGFX_CMD_LIBRARY_LOOKUP, RGFX_CMD_LINEAR_TEXTURE_FROM_BUFFER,
+-    RGFX_CMD_MANAGED_BUFFER_CREATE, RGFX_CMD_MANAGED_TEXTURE_CREATE,
++    RGFX_CMD_LINKED_SET_CREATE, RGFX_CMD_MANAGED_BUFFER_CREATE, RGFX_CMD_MANAGED_TEXTURE_CREATE,
+     RGFX_CMD_MESH_RENDER_PIPELINE_CREATE, RGFX_CMD_PAGES_BUFFER_ADDRESS, RGFX_CMD_PIPELINE_ANSWERS,
+     RGFX_CMD_QUEUE_CREATE, RGFX_CMD_RATE_MAP_CREATE, RGFX_CMD_RATE_MAP_QUERY,
+     RGFX_CMD_RATE_MAP_RESET, RGFX_CMD_RENDER_PIPELINE_CREATE, RGFX_CMD_SAMPLER_CREATE,
+@@ -84,7 +84,7 @@ use reims_vgpu_graphics::wire::{
+     RgfxDynamicLibraryCreate, RgfxFunctionHandleCreate, RgfxFunctionTableCreate,
+     RgfxFunctionTableSet, RgfxHeapCreate, RgfxHeapOverHostMemory, RgfxHeapOverPages, RgfxIcbCreate,
+     RgfxIcbWrite, RgfxLibraryCreate, RgfxLibraryFromRegion, RgfxLibraryLookup,
+-    RgfxLinearTextureFromBuffer, RgfxLinkedFunction, RgfxManagedBufferCreate,
++    RgfxLinearTextureFromBuffer, RgfxLinkedFunction, RgfxLinkedSetCreate, RgfxManagedBufferCreate,
+     RgfxManagedTextureCreate, RgfxMeshRenderPipelineCreate, RgfxMsgHeader, RgfxObjectCreate,
+     RgfxPageRun, RgfxPagesBufferAddress, RgfxQueueCreate, RgfxRateMapCreate, RgfxRateMapLayer,
+     RgfxRateMapQuery, RgfxRenderPipelineCreate, RgfxSamplerCreate, RgfxSharedEventCreate,
+@@ -933,13 +933,14 @@ fn sized(mut m: Vec<u8>) -> Vec<u8> {
+ /// message names are rarely right at random. The fuzz seeds its messages with them well-formed
+ /// ([`seeded`]), over `setup`'s objects and video, so each is carried out, and later messages are
+ /// mutated from them.
+-const SEEDED: [u32; 36] = [
++const SEEDED: [u32; 37] = [
+     RGFX_CMD_TEXTURE_CREATE,
+     RGFX_CMD_BUFFER_AT_OFFSET,
+     RGFX_CMD_TEXTURE_FROM_BUFFER,
+     RGFX_CMD_RENDER_PIPELINE_CREATE,
+     RGFX_CMD_COMPUTE_PIPELINE_CREATE,
+     RGFX_CMD_MESH_RENDER_PIPELINE_CREATE,
++    RGFX_CMD_LINKED_SET_CREATE,
+     // Over the guest's own memory: its pages, its surfaces and its pool.
+     RGFX_CMD_BUFFER_OVER_PAGES,
+     RGFX_CMD_HEAP_OVER_PAGES,
+@@ -1055,6 +1056,14 @@ fn seeded(rng: &mut Rng, made: &Made) -> Vec<u8> {
+         .as_bytes()
+         .to_vec(),
+         RGFX_CMD_RENDER_PIPELINE_CREATE => render_pipeline(obj_id),
++        RGFX_CMD_LINKED_SET_CREATE => RgfxLinkedSetCreate {
++            header: header(r#type, 0),
++            obj_id,
++            linked_offset: std::mem::size_of::<RgfxLinkedSetCreate>() as u32,
++            linked_count: 0,
++        }
++        .as_bytes()
++        .to_vec(),
+         RGFX_CMD_VIDEO_SESSION_CREATE => RgfxVideoSessionCreate {
+             header: header(r#type, 0),
+             obj_id,
+diff --git a/crates/reims-vgpu/src/graphics/decode/mod.rs b/crates/reims-vgpu/src/graphics/decode/mod.rs
+index 6e0b801916565c0a8cc57f9e9888d8d2c5f9ac15..fe12f69600421085a19164ae40113a20d83c3b6e 100644
+--- a/crates/reims-vgpu/src/graphics/decode/mod.rs
++++ b/crates/reims-vgpu/src/graphics/decode/mod.rs
+@@ -113,7 +113,7 @@ use reims_vgpu_graphics::wire::{
+     RGFX_CMD_HEAP_OVER_HOST_MEMORY, RGFX_CMD_HEAP_OVER_PAGES, RGFX_CMD_HEAP_OVER_POOL,
+     RGFX_CMD_ICB_CREATE, RGFX_CMD_ICB_SLOTS, RGFX_CMD_ICB_SLOTS_IN_PAGES, RGFX_CMD_ICB_WRITE,
+     RGFX_CMD_LIBRARY_CREATE, RGFX_CMD_LIBRARY_FROM_REGION, RGFX_CMD_LINEAR_TEXTURE_FROM_BUFFER,
+-    RGFX_CMD_MANAGED_BUFFER_CREATE, RGFX_CMD_MANAGED_TEXTURE_CREATE,
++    RGFX_CMD_LINKED_SET_CREATE, RGFX_CMD_MANAGED_BUFFER_CREATE, RGFX_CMD_MANAGED_TEXTURE_CREATE,
+     RGFX_CMD_MESH_RENDER_PIPELINE_CREATE, RGFX_CMD_OBJECT_DESTROY, RGFX_CMD_QUEUE_CREATE,
+     RGFX_CMD_RENDER_PIPELINE_CREATE, RGFX_CMD_RESOURCE_ID_CHUNK, RGFX_CMD_RESOURCE_ID_SMALL_CHUNK,
+     RGFX_CMD_SAMPLER_CREATE, RGFX_CMD_SHARED_EVENT_CREATE, RGFX_CMD_SHARED_EVENT_SET_VALUE,
+@@ -124,7 +124,8 @@ use reims_vgpu_graphics::wire::{
+     RGFX_CONTEXT_ALLOCATIONS_OFFSET, RGFX_CONTEXT_OBJ_ID_SHIFT, RGFX_CURSOR_SPAN,
+     RGFX_EVT_PIPELINE_REFLECTION, RGFX_EVT_SAMPLER_STATE, RGFX_EVT_SIZE_AND_ALIGN,
+     RGFX_LINKED_BINARY_FUNCTIONS, RGFX_LINKED_FUNCTIONS, RGFX_LINKED_GROUP,
+-    RGFX_LINKED_PRIVATE_FUNCTIONS, RGFX_MESH_PIPELINE_MESH_TG_MULTIPLE_OF_EXEC_WIDTH,
++    RGFX_LINKED_PRIVATE_FUNCTIONS, RGFX_LINKED_SET,
++    RGFX_MESH_PIPELINE_MESH_TG_MULTIPLE_OF_EXEC_WIDTH,
+     RGFX_MESH_PIPELINE_OBJECT_TG_MULTIPLE_OF_EXEC_WIDTH, RGFX_PAGE_RUN_ZEROS,
+     RGFX_PIPELINE_KIND_COMPUTE, RGFX_PIPELINE_KIND_MESH, RGFX_PIPELINE_KIND_RENDER,
+     RGFX_PIPELINE_OK, RGFX_PIPELINE_REFLECT_KEYED, RGFX_PIPELINE_REFLECT_SUPPORT_ICB,
+@@ -147,15 +148,15 @@ use reims_vgpu_graphics::wire::{
+     RgfxCbScheduled, RgfxCbSubmitted, RgfxColorAttachmentDesc, RgfxComputePipelineCreate,
+     RgfxDepthStencilCreate, RgfxEventSignalled, RgfxFunctionConstant, RgfxHeapCreate,
+     RgfxHeapOverHostMemory, RgfxHeapOverPages, RgfxHeapTextureSizeAndAlign,
+-    RgfxLinearTextureFromBuffer, RgfxLinkedFunction, RgfxMeshPipelineReflection,
+-    RgfxMeshRenderPipelineCreate, RgfxMsgHeader, RgfxObjectCreate, RgfxObjectDestroy, RgfxPageRun,
+-    RgfxPipelineReflection, RgfxQueueCreate, RgfxRenderPipelineCreate,
+-    RgfxRenderPipelinePrivateState, RgfxResourceIdChunk, RgfxSamplerCreate, RgfxSamplerCreateExt,
+-    RgfxSamplerState, RgfxSharedEventCreate, RgfxSharedEventSetValue, RgfxSizeAndAlign,
+-    RgfxStencilDescriptor, RgfxSurfaceFacts, RgfxSurfacePages, RgfxSurfacePagesLayout,
+-    RgfxSurfaceWriter, RgfxSurfaceWriters, RgfxTextureCreate, RgfxTextureDescriptor,
+-    RgfxTextureDidModifyData, RgfxTextureFromBuffer, RgfxTextureFromIOSurface, RgfxVertexAttribute,
+-    RgfxVertexBufferLayout, RgfxVideoSessionCreate,
++    RgfxLinearTextureFromBuffer, RgfxLinkedFunction, RgfxLinkedSetCreate,
++    RgfxMeshPipelineReflection, RgfxMeshRenderPipelineCreate, RgfxMsgHeader, RgfxObjectCreate,
++    RgfxObjectDestroy, RgfxPageRun, RgfxPipelineReflection, RgfxQueueCreate,
++    RgfxRenderPipelineCreate, RgfxRenderPipelinePrivateState, RgfxResourceIdChunk,
++    RgfxSamplerCreate, RgfxSamplerCreateExt, RgfxSamplerState, RgfxSharedEventCreate,
++    RgfxSharedEventSetValue, RgfxSizeAndAlign, RgfxStencilDescriptor, RgfxSurfaceFacts,
++    RgfxSurfacePages, RgfxSurfacePagesLayout, RgfxSurfaceWriter, RgfxSurfaceWriters,
++    RgfxTextureCreate, RgfxTextureDescriptor, RgfxTextureDidModifyData, RgfxTextureFromBuffer,
++    RgfxTextureFromIOSurface, RgfxVertexAttribute, RgfxVertexBufferLayout, RgfxVideoSessionCreate,
+ };
+ use reims_vgpu_video::core::device_memory::{DeviceMemory, MemoryLife};
+ use reims_vgpu_vulkan::core::host::HostPtr;
+@@ -1102,6 +1103,8 @@ pub(crate) struct Shared<P: Platform> {
+     pool: OnceLock<PoolLedger>,
+     /// The libraries' chunks, makes and cache (`library`).
+     libraries: Mutex<Libraries<P>>,
++    /// Expanded linked sets by object id, freed with their context.
++    linked_sets: Mutex<HashMap<u64, Vec<LinkedRef<P>>>>,
+     /// The context holding each small chunk of the texture resource ids
+     /// ([`RGFX_RESOURCE_ID_SMALL_CHUNK`] ids), by small chunk, as `RESOURCE_ID_SMALL_CHUNK` gave
+     /// it, or `RESOURCE_ID_CHUNK` the four of its chunk, until its `CONTEXT_CLOSE`: every
+@@ -1292,6 +1295,11 @@ impl<P: Platform> super::summary::kept::Source for Shared<P> {
+ impl<P: Platform> Shared<P> {
+     /// [`GraphicsDecoder::drain_context`].
+     fn drain_context(&self, context: u32, closed: bool, answer: DrainAnswer) -> Arc<Drain> {
++        if closed {
++            self.linked_sets
++                .lock()
++                .retain(|id, _| context_of(*id) != context);
++        }
+         let (drain, closing) = {
+             let mut contexts = self.contexts.lock();
+             if closed {
+@@ -1816,6 +1824,7 @@ impl<P: Platform> GraphicsDecoder<P> {
+             pool: OnceLock::new(),
+             listener: OnceLock::new(),
+             libraries: Mutex::new(Libraries::new()),
++            linked_sets: Mutex::new(HashMap::new()),
+             id_chunks: Mutex::new(
+                 vec![None; RGFX_RESOURCE_ID_SMALL_CHUNKS as usize].into_boxed_slice(),
+             ),
+@@ -4931,6 +4940,7 @@ impl<P: Platform> GraphicsDecoder<P> {
+     /// view of a table is open and every object goes here.
+     pub(crate) fn reset(&self, device: &P::Device) -> (Vec<u32>, usize) {
+         let shared = &self.shared;
++        shared.linked_sets.lock().clear();
+         let mut contexts: Vec<u32> = shared.contexts.lock().keys().copied().collect();
+         contexts.extend(shared.libraries.lock().contexts());
+         contexts.extend(shared.id_chunks.lock().iter().flatten().copied());
+@@ -5173,6 +5183,7 @@ impl<P: Platform> GraphicsDecoder<P> {
+                 }
+                 // A shared texture's view: its hold of the storage goes ([`shared_textures`]).
+                 self.shared.shared_textures.forget(m.obj_id);
++                self.shared.linked_sets.lock().remove(&m.obj_id);
+                 self.remove(m.obj_id);
+                 Ok(Ok(()))
+             }
+@@ -6058,6 +6069,21 @@ impl<P: Platform> GraphicsDecoder<P> {
+                 let hold = video::SessionHold::new(m.obj_id, session, &self.shared.video_worker);
+                 self.insert(m.obj_id, ObjHandle::VideoSession(hold))
+             }
++            RGFX_CMD_LINKED_SET_CREATE => {
++                let Some(m) = read::<RgfxLinkedSetCreate>(message) else {
++                    return Ok(Err(DecodeError::Malformed));
++                };
++                if !self.owned(m.obj_id) {
++                    return Ok(Err(DecodeError::BadReference));
++                }
++                let refs = match self.linked_tail(message, m.linked_offset, m.linked_count) {
++                    Ok(refs) => refs,
++                    Err(error) => return Ok(Err(error)),
++                };
++                self.shared.linked_sets.lock().insert(m.obj_id, refs);
++                self.open_for_create(m.obj_id);
++                Ok(Ok(()))
++            }
+             RGFX_CMD_RENDER_PIPELINE_CREATE
+             | RGFX_CMD_MESH_RENDER_PIPELINE_CREATE
+             | RGFX_CMD_COMPUTE_PIPELINE_CREATE => self.decode_pipeline(device, message),
+@@ -6912,41 +6938,63 @@ impl<P: Platform> GraphicsDecoder<P> {
+     ) -> Result<Vec<LinkedRef<P>>, DecodeError> {
+         let records = records_tail::<RgfxLinkedFunction>(message, offset, count)
+             .ok_or(DecodeError::Malformed)?;
+-        records
+-            .iter()
+-            .map(|r| {
+-                let list = match r.list {
+-                    RGFX_LINKED_FUNCTIONS => LinkedList::Functions,
+-                    RGFX_LINKED_BINARY_FUNCTIONS => LinkedList::Binary,
+-                    RGFX_LINKED_PRIVATE_FUNCTIONS => LinkedList::Private,
+-                    RGFX_LINKED_GROUP => LinkedList::Group(
+-                        str_tail(message, r.group_offset, r.group_len)
+-                            .ok_or(DecodeError::Malformed)?
+-                            .to_owned(),
+-                    ),
+-                    _ => return Err(DecodeError::Malformed),
+-                };
+-                Ok(LinkedRef {
+-                    library: self.library_ref(r.library_obj_id)?,
+-                    name: str_tail(message, r.name_offset, r.name_len)
++        let mut out = Vec::new();
++        for r in &records {
++            if r.list == RGFX_LINKED_SET {
++                if r.name_offset != 0
++                    || r.name_len != 0
++                    || r.constants_offset != 0
++                    || r.constant_count != 0
++                    || r.options != 0
++                    || r.group_offset != 0
++                    || r.group_len != 0
++                    || r.specialized_name_offset != 0
++                    || r.specialized_name_len != 0
++                {
++                    return Err(DecodeError::Malformed);
++                }
++                if !self.owned(r.library_obj_id) {
++                    return Err(DecodeError::BadReference);
++                }
++                let sets = self.shared.linked_sets.lock();
++                let set = sets
++                    .get(&r.library_obj_id)
++                    .ok_or(DecodeError::BadReference)?;
++                out.extend(set.iter().map(LinkedRef::clone_ref));
++                continue;
++            }
++            let list = match r.list {
++                RGFX_LINKED_FUNCTIONS => LinkedList::Functions,
++                RGFX_LINKED_BINARY_FUNCTIONS => LinkedList::Binary,
++                RGFX_LINKED_PRIVATE_FUNCTIONS => LinkedList::Private,
++                RGFX_LINKED_GROUP => LinkedList::Group(
++                    str_tail(message, r.group_offset, r.group_len)
+                         .ok_or(DecodeError::Malformed)?
+                         .to_owned(),
+-                    constants: constants_tail(message, r.constants_offset, r.constant_count)
+-                        .ok_or(DecodeError::Malformed)?,
+-                    options: r.options.into(),
+-                    specialized_name: if r.specialized_name_len == 0 {
+-                        None
+-                    } else {
+-                        Some(
+-                            str_tail(message, r.specialized_name_offset, r.specialized_name_len)
+-                                .ok_or(DecodeError::Malformed)?
+-                                .to_owned(),
+-                        )
+-                    },
+-                    list,
+-                })
+-            })
+-            .collect()
++                ),
++                _ => return Err(DecodeError::Malformed),
++            };
++            out.push(LinkedRef {
++                library: self.library_ref(r.library_obj_id)?,
++                name: str_tail(message, r.name_offset, r.name_len)
++                    .ok_or(DecodeError::Malformed)?
++                    .to_owned(),
++                constants: constants_tail(message, r.constants_offset, r.constant_count)
++                    .ok_or(DecodeError::Malformed)?,
++                options: r.options.into(),
++                specialized_name: if r.specialized_name_len == 0 {
++                    None
++                } else {
++                    Some(
++                        str_tail(message, r.specialized_name_offset, r.specialized_name_len)
++                            .ok_or(DecodeError::Malformed)?
++                            .to_owned(),
++                    )
++                },
++                list,
++            });
++        }
++        Ok(out)
+     }
+ 
+     /// The last step of a pipeline create: stores the compiled pipeline under its id, or, for a
+@@ -12649,6 +12697,110 @@ lacks {part}"
+         );
+     }
+ 
++    #[test]
++    fn linked_sets_expand_in_order_and_destroy_removes_the_name() {
++        let (p, mut dec, replies) = pipeline_decoder();
++        let device = p.device();
++        let make_set = |id: u64, prior: Option<u64>, names: &[&str]| {
++            let head = size_of::<RgfxLinkedSetCreate>();
++            let mut bytes = RgfxLinkedSetCreate {
++                header: RgfxMsgHeader {
++                    r#type: RGFX_CMD_LINKED_SET_CREATE,
++                    size: 0,
++                    seqno: 0,
++                },
++                obj_id: id,
++                linked_offset: head as u32,
++                linked_count: 0,
++            }
++            .as_bytes()
++            .to_vec();
++            let specs: Vec<_> = names
++                .iter()
++                .map(|name| (*name, RGFX_LINKED_FUNCTIONS, 0, "", &[][..], ""))
++                .collect();
++            let (offset, count) = append_linked(&mut bytes, 1, &specs);
++            if let Some(prior) = prior {
++                let records = bytes.split_off(offset as usize);
++                bytes.extend_from_slice(
++                    RgfxLinkedFunction {
++                        library_obj_id: prior,
++                        list: RGFX_LINKED_SET,
++                        ..RgfxLinkedFunction::default()
++                    }
++                    .as_bytes(),
++                );
++                bytes.extend_from_slice(&records);
++            }
++            let size = bytes.len() as u32;
++            edit_head(&mut bytes, |m: &mut RgfxLinkedSetCreate| {
++                m.header.size = size;
++                m.linked_offset = offset;
++                m.linked_count = count + u32::from(prior.is_some());
++            });
++            bytes
++        };
++        assert_eq!(
++            dec.decode(&device, &make_set(200, None, &["fa"])).unwrap(),
++            Ok(())
++        );
++        assert_eq!(
++            dec.decode(&device, &make_set(201, Some(200), &["fb"]))
++                .unwrap(),
++            Ok(())
++        );
++        let mut create = compute_create(100);
++        create.resize(create.len().next_multiple_of(8), 0);
++        let offset = create.len() as u32;
++        create.extend_from_slice(
++            RgfxLinkedFunction {
++                library_obj_id: 201,
++                list: RGFX_LINKED_SET,
++                ..RgfxLinkedFunction::default()
++            }
++            .as_bytes(),
++        );
++        let size = create.len() as u32;
++        edit_head(&mut create, |m: &mut RgfxComputePipelineCreate| {
++            m.header.size = size;
++            m.linked_offset = offset;
++            m.linked_count = 1;
++        });
++        assert_eq!(dec.decode(&device, &create).unwrap(), Ok(()));
++        assert_eq!(replies.lock()[0].status, RGFX_PIPELINE_OK);
++        let made = p
++            .call_log()
++            .calls_to("newFunctionWithName:constantValues:error:");
++        let names: Vec<_> = made
++            .iter()
++            .filter_map(|call| match &call.args[0] {
++                Arg::Str(name) => Some(name.as_str()),
++                _ => None,
++            })
++            .collect();
++        assert!(names.ends_with(&["fa", "fb"]), "{names:?}");
++        let calls = p
++            .call_log()
++            .calls_to("newComputePipelineStateWithDescriptor:options:reflection:error:");
++        let Arg::Val(logged) = &calls[0].args[0] else {
++            panic!("{:?}", calls[0].args)
++        };
++        assert_eq!(ids_after(logged, "functions: [").len(), 2, "{logged}");
++        let destroy = RgfxObjectDestroy {
++            header: RgfxMsgHeader {
++                r#type: RGFX_CMD_OBJECT_DESTROY,
++                size: size_of::<RgfxObjectDestroy>() as u32,
++                seqno: 0,
++            },
++            obj_id: 201,
++        };
++        assert_eq!(dec.decode(&device, destroy.as_bytes()).unwrap(), Ok(()));
++        assert_eq!(
++            dec.decode(&device, &create).unwrap(),
++            Err(DecodeError::BadReference)
++        );
++    }
++
+     /// A linked function naming no library is a bad reference and one in no list Metal has is
+     /// malformed, neither reaching the platform; a linked function the platform ends the process
+     /// at refuses the create
+diff --git a/crates/reims-vgpu/src/graphics/decode/refused.rs b/crates/reims-vgpu/src/graphics/decode/refused.rs
+index cfabbf5c38c1a5aa8e24b615b53782104a36fc14..6b12f68ad8c9000b6e8ded768f8042199f3e5f04 100644
+--- a/crates/reims-vgpu/src/graphics/decode/refused.rs
++++ b/crates/reims-vgpu/src/graphics/decode/refused.rs
+@@ -44,12 +44,12 @@ use reims_vgpu_graphics::wire::{
+     RGFX_CMD_BUFFER_OVER_SURFACE_PAGES, RGFX_CMD_COMPUTE_PIPELINE_CREATE,
+     RGFX_CMD_DEPTH_STENCIL_CREATE, RGFX_CMD_EVENT_CREATE, RGFX_CMD_FENCE_CREATE,
+     RGFX_CMD_HEAP_CREATE, RGFX_CMD_HEAP_OVER_HOST_MEMORY, RGFX_CMD_HEAP_OVER_PAGES,
+-    RGFX_CMD_HEAP_OVER_POOL, RGFX_CMD_LINEAR_TEXTURE_FROM_BUFFER, RGFX_CMD_MANAGED_BUFFER_CREATE,
+-    RGFX_CMD_MANAGED_TEXTURE_CREATE, RGFX_CMD_MESH_RENDER_PIPELINE_CREATE,
+-    RGFX_CMD_RENDER_PIPELINE_CREATE, RGFX_CMD_SAMPLER_CREATE, RGFX_CMD_SHARED_EVENT_CREATE,
+-    RGFX_CMD_SHARED_TEXTURE_CREATE, RGFX_CMD_TEXTURE_CREATE, RGFX_CMD_TEXTURE_FROM_BUFFER,
+-    RGFX_CMD_TEXTURE_FROM_IOSURFACE, RGFX_CMD_TEXTURE_VIEW, RGFX_CMD_VIDEO_SESSION_CREATE,
+-    RgfxObjectCreate,
++    RGFX_CMD_HEAP_OVER_POOL, RGFX_CMD_LINEAR_TEXTURE_FROM_BUFFER, RGFX_CMD_LINKED_SET_CREATE,
++    RGFX_CMD_MANAGED_BUFFER_CREATE, RGFX_CMD_MANAGED_TEXTURE_CREATE,
++    RGFX_CMD_MESH_RENDER_PIPELINE_CREATE, RGFX_CMD_RENDER_PIPELINE_CREATE, RGFX_CMD_SAMPLER_CREATE,
++    RGFX_CMD_SHARED_EVENT_CREATE, RGFX_CMD_SHARED_TEXTURE_CREATE, RGFX_CMD_TEXTURE_CREATE,
++    RGFX_CMD_TEXTURE_FROM_BUFFER, RGFX_CMD_TEXTURE_FROM_IOSURFACE, RGFX_CMD_TEXTURE_VIEW,
++    RGFX_CMD_VIDEO_SESSION_CREATE, RgfxObjectCreate,
+ };
+ use reims_vgpu_vulkan::core::raise::{Origin, Raise, RaiseResult};
+ 
+@@ -212,6 +212,7 @@ pub(crate) fn posted_create(message: &[u8]) -> Option<(u32, u64)> {
+             | RGFX_CMD_LINEAR_TEXTURE_FROM_BUFFER
+             | RGFX_CMD_TEXTURE_FROM_IOSURFACE
+             | RGFX_CMD_VIDEO_SESSION_CREATE
++            | RGFX_CMD_LINKED_SET_CREATE
+             | RGFX_CMD_RENDER_PIPELINE_CREATE
+             | RGFX_CMD_MESH_RENDER_PIPELINE_CREATE
+             | RGFX_CMD_COMPUTE_PIPELINE_CREATE
+@@ -535,6 +536,7 @@ mod tests {
+             RGFX_CMD_SHARED_EVENT_CREATE,
+             RGFX_CMD_RENDER_PIPELINE_CREATE,
+             RGFX_CMD_MESH_RENDER_PIPELINE_CREATE,
++            RGFX_CMD_LINKED_SET_CREATE,
+         ] {
+             assert_eq!(posted_create(&create(kind, 5)), Some((kind, 5)));
+         }
+diff --git a/crates/reims-vgpu/src/graphics/tests.rs b/crates/reims-vgpu/src/graphics/tests.rs
+index 3073613d94e643f77f0b3eaaf1e1ffecbab79288..39f01d42b7442b67550e638b4d59541f88327e22 100644
+--- a/crates/reims-vgpu/src/graphics/tests.rs
++++ b/crates/reims-vgpu/src/graphics/tests.rs
+@@ -56,6 +56,10 @@ fn a_headless_device_answers_its_guest() {
+     assert_eq!(device.region_size(), reims_vgpu_graphics::REGION_SIZE);
+     assert!(!device.region_base().is_null());
+     assert_eq!(device.mmio_read(RGFX_REG_MAGIC.into()), RGFX_MAGIC);
++    assert_ne!(
++        device.mmio_read(RGFX_REG_FEATURES_EXT.into()) & RGFX_FEATURE_EXT_LINKED_SETS,
++        0
++    );
+     assert_eq!(
+         device.mmio_read(RGFX_REG_REGION_SIZE_LO.into()),
+         (reims_vgpu_graphics::REGION_SIZE & 0xffff_ffff) as u32
+diff --git a/guest/bundle/src/RgfxMetalDevice.mm b/guest/bundle/src/RgfxMetalDevice.mm
+index fa4b61b0c7ebebfb74d5d92cbc58808da060e23e..efa5a8d811e672834e7bf14eab5f9b55d63623af 100644
+--- a/guest/bundle/src/RgfxMetalDevice.mm
++++ b/guest/bundle/src/RgfxMetalDevice.mm
+@@ -1351,6 +1351,7 @@ - (instancetype)initWithAcceleratorPort:(mach_port_t)port
+ 	_serializer->setCarriesBufferEscaped((_caps.features() & RGFX_FEATURE_BUFFER_ESCAPED) != 0);
+ 	_serializer->setCarriesRateMaps((_caps.features() & RGFX_FEATURE_RATE_MAPS) != 0);
+ 	_serializer->setSharesPipelines(_controlRing->shares());
++	_serializer->setCarriesLinkedSets((_caps.kextFeatures() & kRgfxKextFeatureLinkedSets) != 0);
+ 	_serializer->setCarriesFunctionPointers((_caps.features() & RGFX_FEATURE_FUNCTION_POINTERS) !=
+ 	                                        0);
+ 	_serializer->setCarriesDynamicLibraries((_caps.features() & RGFX_FEATURE_DYNAMIC_LIBRARIES) !=
+diff --git a/guest/bundle/src/RgfxSerializer.cpp b/guest/bundle/src/RgfxSerializer.cpp
+index 9113979e4c4f96eec697cf3b67acbbc233c0ef6d..bafd1f15532eafd13582f0bf824eac33fbda7724 100644
+--- a/guest/bundle/src/RgfxSerializer.cpp
++++ b/guest/bundle/src/RgfxSerializer.cpp
+@@ -1536,6 +1536,10 @@ RgfxLinkedFunction linkedFunctionRecord(Append &append, const RgfxLinkedFunction
+ {
+ 	RgfxLinkedFunction m = {};
+ 	m.library_obj_id = r.function.library;
++	if (r.list == RGFX_LINKED_SET) {
++		m.list = RGFX_LINKED_SET;
++		return m;
++	}
+ 	const uint32_t len =
+ 	    r.function.entry_point ? static_cast<uint32_t>(std::strlen(r.function.entry_point)) : 0;
+ 	m.name_offset = append(r.function.entry_point, len);
+@@ -1567,8 +1571,90 @@ uint32_t appendLinkedFunctions(Append &append, const RgfxLinkedFunctionRef *refs
+ 	return append(records.data(), count * sizeof(RgfxLinkedFunction));
+ }
+ 
++size_t linkedBytes(const RgfxLinkedFunctionRef *refs, uint32_t count)
++{
++	size_t bytes = count * sizeof(RgfxLinkedFunction);
++	for (uint32_t i = 0; i < count; i++) {
++		const auto &r = refs[i];
++		if (r.function.entry_point)
++			bytes += std::strlen(r.function.entry_point);
++		bytes += r.function.constant_count * sizeof(RgfxFunctionConstant);
++		if (r.list == RGFX_LINKED_GROUP && r.group)
++			bytes += std::strlen(r.group);
++		if (r.specialized_name)
++			bytes += std::strlen(r.specialized_name);
++	}
++	return bytes;
++}
++
+ } // namespace
+ 
++RgfxObjId RgfxSerializer::linkedSet(const RgfxLinkedFunctionRef *refs, uint32_t count)
++{
++	const uint32_t head = sizeof(RgfxLinkedSetCreate);
++	auto makeTail = [&](const RgfxLinkedFunctionRef *from, uint32_t n, RgfxObjId prior,
++	                    std::vector<uint8_t> &tail) {
++		tail.clear();
++		auto append = [&](const void *data, size_t size) -> uint32_t {
++			const uint32_t at = static_cast<uint32_t>(head + tail.size());
++			if (size) {
++				const auto *bytes = static_cast<const uint8_t *>(data);
++				tail.insert(tail.end(), bytes, bytes + size);
++			}
++			return at;
++		};
++		std::vector<RgfxLinkedFunction> records;
++		if (prior) {
++			RgfxLinkedFunction link = {};
++			link.library_obj_id = prior;
++			link.list = RGFX_LINKED_SET;
++			records.push_back(link);
++		}
++		for (uint32_t i = 0; i < n; i++)
++			records.push_back(linkedFunctionRecord(append, from[i]));
++		const uint32_t offset = append(records.data(), records.size() * sizeof(records[0]));
++		return offset;
++	};
++	std::vector<uint8_t> tail;
++	makeTail(refs, count, 0, tail);
++	std::lock_guard<std::mutex> hold(m_linkedSetsLock);
++	if (auto found = m_linkedSetCache.find(tail); found != m_linkedSetCache.end())
++		return found->second;
++	const std::vector<uint8_t> key = tail;
++	const uint32_t cap = m_control.fits(m_control.dataSize()) ? m_control.dataSize()
++	                                                     : m_control.dataSize() / 2;
++	RgfxObjId prior = 0;
++	for (uint32_t first = 0; first < count;) {
++		uint32_t n = 0;
++		uint32_t offset = 0;
++		for (; first + n < count; n++) {
++			std::vector<uint8_t> candidate;
++			const uint32_t candidateOffset = makeTail(refs + first, n + 1, prior, candidate);
++			if (roundUp8(head + candidate.size()) > cap)
++				break;
++			tail = std::move(candidate);
++			offset = candidateOffset;
++		}
++		if (n == 0)
++			return 0;
++		const RgfxObjId id = m_ids.allocObjId();
++		RgfxLinkedSetCreate msg = {};
++		msg.obj_id = id;
++		msg.linked_offset = offset;
++		msg.linked_count = n + (prior ? 1 : 0);
++		const uint32_t size = static_cast<uint32_t>(roundUp8(head + tail.size()));
++		std::vector<uint8_t> bytes(size, 0);
++		std::memcpy(bytes.data(), &msg, head);
++		std::memcpy(bytes.data() + head, tail.data(), tail.size());
++		if (!m_control.tryPost(RGFX_CMD_LINKED_SET_CREATE, bytes.data(), size, nullptr))
++			return 0;
++		prior = id;
++		first += n;
++	}
++	m_linkedSetCache.emplace(key, prior);
++	return prior;
++}
++
+ void RgfxSerializer::setLibraryKey(RgfxObjId obj_id, const uint8_t *key)
+ {
+ 	RgfxLibraryContentKey k;
+@@ -1664,11 +1750,36 @@ RgfxCreated RgfxSerializer::createRenderPipeline(const RgfxRenderPipelineParams
+ 	msg.vertex_attributes_offset =
+ 	    append(p.vertex_attributes, p.vertex_attribute_count * sizeof(RgfxVertexAttribute));
+ 	msg.vertex_attribute_count = p.vertex_attribute_count;
+-	msg.vertex_linked_offset = appendLinkedFunctions(append, p.vertex_linked, p.vertex_linked_count);
+-	msg.vertex_linked_count = p.vertex_linked_count;
+-	msg.fragment_linked_offset =
+-	    appendLinkedFunctions(append, p.fragment_linked, p.fragment_linked_count);
+-	msg.fragment_linked_count = p.fragment_linked_count;
++	const bool useSets = m_linkedSets &&
++	                     !m_control.fits(static_cast<uint32_t>(roundUp8(
++	                         head + tail.size() + linkedBytes(p.vertex_linked, p.vertex_linked_count) +
++	                         linkedBytes(p.fragment_linked, p.fragment_linked_count))));
++	RgfxLinkedFunctionRef vertexSet = {}, fragmentSet = {};
++	const RgfxLinkedFunctionRef *vertexRefs = p.vertex_linked;
++	const RgfxLinkedFunctionRef *fragmentRefs = p.fragment_linked;
++	uint32_t vertexCount = p.vertex_linked_count, fragmentCount = p.fragment_linked_count;
++	if (useSets) {
++		if (vertexCount) {
++			vertexSet.function.library = linkedSet(vertexRefs, vertexCount);
++			if (!vertexSet.function.library)
++				return out;
++			vertexSet.list = RGFX_LINKED_SET;
++			vertexRefs = &vertexSet;
++			vertexCount = 1;
++		}
++		if (fragmentCount) {
++			fragmentSet.function.library = linkedSet(fragmentRefs, fragmentCount);
++			if (!fragmentSet.function.library)
++				return out;
++			fragmentSet.list = RGFX_LINKED_SET;
++			fragmentRefs = &fragmentSet;
++			fragmentCount = 1;
++		}
++	}
++	msg.vertex_linked_offset = appendLinkedFunctions(append, vertexRefs, vertexCount);
++	msg.vertex_linked_count = vertexCount;
++	msg.fragment_linked_offset = appendLinkedFunctions(append, fragmentRefs, fragmentCount);
++	msg.fragment_linked_count = fragmentCount;
+ 
+ 	msg.raster_sample_count = p.raster_sample_count;
+ 	uint32_t ncolor = p.color_attachment_count > 8 ? 8 : p.color_attachment_count;
+@@ -1678,7 +1789,7 @@ RgfxCreated RgfxSerializer::createRenderPipeline(const RgfxRenderPipelineParams
+ 	msg.depth_pixel_format = p.depth_pixel_format;
+ 	msg.stencil_pixel_format = p.stencil_pixel_format;
+ 	msg.flags = p.flags | (p.private_state != nullptr ? RGFX_RENDER_PIPELINE_PRIVATE_STATE : 0) |
+-	            (m_sharesPipelines ? RGFX_RENDER_PIPELINE_ANSWER_KEY : 0);
++	            (m_sharesPipelines && !useSets ? RGFX_RENDER_PIPELINE_ANSWER_KEY : 0);
+ 	msg.input_primitive_topology = p.input_primitive_topology;
+ 	msg.max_vertex_amplification_count = p.max_vertex_amplification_count;
+ 	msg.tessellation_partition_mode = p.tessellation_partition_mode;
+@@ -1691,7 +1802,7 @@ RgfxCreated RgfxSerializer::createRenderPipeline(const RgfxRenderPipelineParams
+ 	msg.max_fragment_call_stack_depth = p.max_fragment_call_stack_depth;
+ 
+ 	uint64_t total = roundUp8(head + tail.size());
+-	if (total > m_control.dataSize() || total > UINT32_MAX) {
++	if (total > UINT32_MAX || !m_control.fits(static_cast<uint32_t>(total))) {
+ 		out.posted = false;
+ 		return out;
+ 	}
+@@ -1700,7 +1811,7 @@ RgfxCreated RgfxSerializer::createRenderPipeline(const RgfxRenderPipelineParams
+ 	if (!tail.empty())
+ 		std::memcpy(buf.data() + head, tail.data(), tail.size());
+ 	postPipeline(RGFX_CMD_RENDER_PIPELINE_CREATE, buf.data(),
+-	             static_cast<uint32_t>(total), out, post);
++	             static_cast<uint32_t>(total), out, useSets ? nullptr : post);
+ 	return out;
+ }
+ 
+@@ -1751,13 +1862,48 @@ RgfxCreated RgfxSerializer::createMeshRenderPipeline(const RgfxMeshRenderPipelin
+ 	msg.fragment_constants_offset =
+ 	    append(p.fragment.constants, p.fragment.constant_count * sizeof(RgfxFunctionConstant));
+ 	msg.fragment_constant_count = p.fragment.constant_count;
+-	msg.object_linked_offset = appendLinkedFunctions(append, p.object_linked, p.object_linked_count);
+-	msg.object_linked_count = p.object_linked_count;
+-	msg.mesh_linked_offset = appendLinkedFunctions(append, p.mesh_linked, p.mesh_linked_count);
+-	msg.mesh_linked_count = p.mesh_linked_count;
+-	msg.fragment_linked_offset =
+-	    appendLinkedFunctions(append, p.fragment_linked, p.fragment_linked_count);
+-	msg.fragment_linked_count = p.fragment_linked_count;
++	const bool useSets = m_linkedSets &&
++	                     !m_control.fits(static_cast<uint32_t>(roundUp8(
++	                         head + tail.size() + linkedBytes(p.object_linked, p.object_linked_count) +
++	                         linkedBytes(p.mesh_linked, p.mesh_linked_count) +
++	                         linkedBytes(p.fragment_linked, p.fragment_linked_count))));
++	RgfxLinkedFunctionRef objectSet = {}, meshSet = {}, fragmentSet = {};
++	const RgfxLinkedFunctionRef *objectRefs = p.object_linked, *meshRefs = p.mesh_linked;
++	const RgfxLinkedFunctionRef *fragmentRefs = p.fragment_linked;
++	uint32_t objectCount = p.object_linked_count, meshCount = p.mesh_linked_count;
++	uint32_t fragmentCount = p.fragment_linked_count;
++	if (useSets) {
++		if (objectCount) {
++			objectSet.function.library = linkedSet(objectRefs, objectCount);
++			if (!objectSet.function.library)
++				return out;
++			objectSet.list = RGFX_LINKED_SET;
++			objectRefs = &objectSet;
++			objectCount = 1;
++		}
++		if (meshCount) {
++			meshSet.function.library = linkedSet(meshRefs, meshCount);
++			if (!meshSet.function.library)
++				return out;
++			meshSet.list = RGFX_LINKED_SET;
++			meshRefs = &meshSet;
++			meshCount = 1;
++		}
++		if (fragmentCount) {
++			fragmentSet.function.library = linkedSet(fragmentRefs, fragmentCount);
++			if (!fragmentSet.function.library)
++				return out;
++			fragmentSet.list = RGFX_LINKED_SET;
++			fragmentRefs = &fragmentSet;
++			fragmentCount = 1;
++		}
++	}
++	msg.object_linked_offset = appendLinkedFunctions(append, objectRefs, objectCount);
++	msg.object_linked_count = objectCount;
++	msg.mesh_linked_offset = appendLinkedFunctions(append, meshRefs, meshCount);
++	msg.mesh_linked_count = meshCount;
++	msg.fragment_linked_offset = appendLinkedFunctions(append, fragmentRefs, fragmentCount);
++	msg.fragment_linked_count = fragmentCount;
+ 
+ 	msg.raster_sample_count = p.raster_sample_count;
+ 	uint32_t ncolor = p.color_attachment_count > 8 ? 8 : p.color_attachment_count;
+@@ -1778,7 +1924,7 @@ RgfxCreated RgfxSerializer::createMeshRenderPipeline(const RgfxMeshRenderPipelin
+ 	}
+ 
+ 	uint64_t total = roundUp8(head + tail.size());
+-	if (total > m_control.dataSize() || total > UINT32_MAX) {
++	if (total > UINT32_MAX || !m_control.fits(static_cast<uint32_t>(total))) {
+ 		out.posted = false;
+ 		return out;
+ 	}
+@@ -1830,8 +1976,29 @@ RgfxCreated RgfxSerializer::createComputePipeline(const RgfxComputePipelineParam
+ 	msg.stage_input_attribute_count = p.stage_input_attribute_count;
+ 	msg.stage_input_index_type = p.stage_input_index_type;
+ 	msg.stage_input_index_buffer_index = p.stage_input_index_buffer_index;
+-	msg.linked_offset = appendLinkedFunctions(append, p.linked, p.linked_count);
+-	msg.linked_count = p.linked_count;
++	size_t libraryBytes = p.library_count ? p.library_count * sizeof(RgfxPipelineLibrary) + 7 : 0;
++	for (uint32_t i = 0; i < p.library_count; i++)
++		if (p.libraries[i].install_name)
++			libraryBytes += std::strlen(p.libraries[i].install_name);
++	const bool useSets = m_linkedSets &&
++	                     !m_control.fits(static_cast<uint32_t>(roundUp8(
++	                         head + tail.size() + linkedBytes(p.linked, p.linked_count) +
++	                         libraryBytes)));
++	RgfxLinkedFunctionRef set = {};
++	const RgfxLinkedFunctionRef *refs = p.linked;
++	uint32_t count = p.linked_count;
++	if (useSets && count) {
++		set.function.library = linkedSet(refs, count);
++		if (!set.function.library)
++			return out;
++		set.list = RGFX_LINKED_SET;
++		refs = &set;
++		count = 1;
++	}
++	if (useSets)
++		msg.flags &= ~RGFX_COMPUTE_PIPELINE_ANSWER_KEY;
++	msg.linked_offset = appendLinkedFunctions(append, refs, count);
++	msg.linked_count = count;
+ 	// The dynamic libraries end the message: their install names first, then, from a multiple of
+ 	// 8, the run of records the host reads from the message's end.
+ 	if (p.library_count > 0) {
+@@ -1850,7 +2017,7 @@ RgfxCreated RgfxSerializer::createComputePipeline(const RgfxComputePipelineParam
+ 	}
+ 
+ 	uint64_t total = roundUp8(head + tail.size());
+-	if (total > m_control.dataSize() || total > UINT32_MAX) {
++	if (total > UINT32_MAX || !m_control.fits(static_cast<uint32_t>(total))) {
+ 		out.posted = false;
+ 		return out;
+ 	}
+@@ -1859,7 +2026,7 @@ RgfxCreated RgfxSerializer::createComputePipeline(const RgfxComputePipelineParam
+ 	if (!tail.empty())
+ 		std::memcpy(buf.data() + head, tail.data(), tail.size());
+ 	postPipeline(RGFX_CMD_COMPUTE_PIPELINE_CREATE, buf.data(),
+-	             static_cast<uint32_t>(total), out, post);
++	             static_cast<uint32_t>(total), out, useSets ? nullptr : post);
+ 	return out;
+ }
+ 
+diff --git a/guest/bundle/src/RgfxSerializer.hpp b/guest/bundle/src/RgfxSerializer.hpp
+index 3d0c9a2115e23fee21bc92a5827ed5be97d9a389..a4cb3ef51d56982d69f03dd478aa974cda858822 100644
+--- a/guest/bundle/src/RgfxSerializer.hpp
++++ b/guest/bundle/src/RgfxSerializer.hpp
+@@ -420,6 +420,8 @@ public:
+ 	/// route shares answers. Set once, before the first create; off by default.
+ 	void setSharesPipelines(bool shares) { m_sharesPipelines = shares; }
+ 	bool sharesPipelines() const { return m_sharesPipelines; }
++	/// The host takes LINKED_SET_CREATE and linked-set records in pipeline lists.
++	void setCarriesLinkedSets(bool carries) { m_linkedSets = carries; }
+ 	/// Keeps library `obj_id`'s content key (32 bytes, RgfxLibraryKey.hpp), which the keys of the
+ 	/// pipelines made of it name (rgfxSharedPipelineKey), until its destroy.
+ 	void setLibraryKey(RgfxObjId obj_id, const uint8_t *key);
+@@ -1014,6 +1016,10 @@ private:
+ 	bool m_managedAtCopy = false;
+ 	bool m_pagesLater = false;
+ 	bool m_sharesPipelines = false;
++	bool m_linkedSets = false;
++	std::mutex m_linkedSetsLock;
++	std::map<std::vector<uint8_t>, RgfxObjId> m_linkedSetCache;
++	RgfxObjId linkedSet(const RgfxLinkedFunctionRef *refs, uint32_t count);
+ 	void *m_eventContext = nullptr;
+ 
+ 	// Each keyed library's content key (setLibraryKey), by its id, under m_libraryKeysLock.
+diff --git a/guest/bundle/tests/create_tests.mm b/guest/bundle/tests/create_tests.mm
+index 38e2b88bfd139564525e2de370fb71ceec955b98..b981a789a368fcbe2d46894a18863fb238f75050 100644
+--- a/guest/bundle/tests/create_tests.mm
++++ b/guest/bundle/tests/create_tests.mm
+@@ -12,6 +12,7 @@
+ 
+ #include <cstdint>
+ #include <cstring>
++#include <string>
+ #include <vector>
+ 
+ #import "RgfxBuffer.h"
+@@ -567,10 +568,81 @@ void test_refused_destroy_waits()
+ 	}
+ }
+ 
++// A RealityKit-sized list is split into linked sets under the lifecycle cap. The
++// second pipeline reuses the same set and posts only its create.
++void test_long_linked_render_pipeline_posts_sets()
++{
++	struct Capture {
++		std::vector<std::vector<uint8_t>> messages;
++		static bool forward(void *context, const void *message, uint32_t size, uint64_t *seqno,
++		                    uint32_t *status)
++		{
++			(void)status;
++			auto &c = *static_cast<Capture *>(context);
++			const auto *bytes = static_cast<const uint8_t *>(message);
++			c.messages.emplace_back(bytes, bytes + size);
++			*seqno = c.messages.size();
++			return true;
++		}
++	} capture;
++	RgfxRingWriter writer(&Capture::forward, &capture, RGFX_CONTROL_RING_DATA_SIZE / 2);
++	RgfxIdSpace ids;
++	RgfxSerializer ser(writer, ids);
++	ser.setCarriesLinkedSets(true);
++	std::vector<std::string> names;
++	std::vector<RgfxLinkedFunctionRef> refs(300);
++	names.reserve(refs.size());
++	for (size_t i = 0; i < refs.size(); i++) {
++		names.push_back("linked_helper_" + std::to_string(i) + std::string(60, 'x'));
++		refs[i].function.library = 10;
++		refs[i].function.entry_point = names.back().c_str();
++		refs[i].list = RGFX_LINKED_FUNCTIONS;
++	}
++	RgfxRenderPipelineParams p = {};
++	p.vertex.library = 10;
++	p.vertex.entry_point = "vmain";
++	p.fragment.library = 10;
++	p.fragment.entry_point = "fmain";
++	p.vertex_linked = refs.data();
++	p.vertex_linked_count = refs.size();
++	CHECK(ser.createRenderPipeline(p).posted);
++	const size_t first = capture.messages.size();
++	CHECK(first >= 3); // at least two set chunks, then the pipeline
++	for (size_t i = 0; i + 1 < first; i++) {
++		RgfxLinkedSetCreate set = {};
++		std::memcpy(&set, capture.messages[i].data(), sizeof(set));
++		CHECK(set.header.type == RGFX_CMD_LINKED_SET_CREATE);
++		CHECK(set.header.size <= RGFX_CONTROL_RING_DATA_SIZE / 2);
++		if (i > 0) {
++			RgfxLinkedFunction link = {};
++			std::memcpy(&link, capture.messages[i].data() + set.linked_offset, sizeof(link));
++			CHECK(link.list == RGFX_LINKED_SET);
++		}
++	}
++	RgfxRenderPipelineCreate create = {};
++	std::memcpy(&create, capture.messages.back().data(), sizeof(create));
++	CHECK(create.header.type == RGFX_CMD_RENDER_PIPELINE_CREATE);
++	CHECK(create.vertex_linked_count == 1);
++	CHECK(create.header.size <= RGFX_CONTROL_RING_DATA_SIZE / 2);
++	CHECK(ser.createRenderPipeline(p).posted);
++	CHECK(capture.messages.size() == first + 1);
++	Capture old;
++	RgfxRingWriter oldWriter(&Capture::forward, &old, RGFX_CONTROL_RING_DATA_SIZE / 2);
++	RgfxSerializer oldSerializer(oldWriter, ids);
++	CHECK(!oldSerializer.createRenderPipeline(p).posted);
++	CHECK(old.messages.empty());
++}
++
+ } // namespace
+ 
++void rgfxLinkedSetTests()
++{
++	test_long_linked_render_pipeline_posts_sets();
++}
++
+ void rgfxCreateTests()
+ {
++	test_long_linked_render_pipeline_posts_sets();
+ 	test_refused_buffer_create_is_nil();
+ 	test_refused_heap_create_is_nil();
+ 	test_refused_texture_create_is_nil();
+diff --git a/guest/bundle/tests/shell_tests.mm b/guest/bundle/tests/shell_tests.mm
+index 1faf579ededb4098b901056de129bad9fcc2666d..0bea3a7ae79c1ad3eee2ed4c9ca4c952d9d70d76 100644
+--- a/guest/bundle/tests/shell_tests.mm
++++ b/guest/bundle/tests/shell_tests.mm
+@@ -23960,6 +23960,7 @@ void test_reply_reader_close()
+ int rgfxResidencyDiesCase(const char *name);
+ int rgfxQueueTimings(int rounds);
+ void rgfxCreateTests();
++void rgfxLinkedSetTests();
+ void rgfxKnownPipelineTests();
+ void rgfxIcbTests();
+ void rgfxGLTests();
+@@ -24019,6 +24020,11 @@ void test_block_call()
+ int main(int argc, char **argv)
+ {
+ 	g_self = argv[0];
++	if (argc == 2 && std::strcmp(argv[1], "--linked-sets") == 0) {
++		rgfxLinkedSetTests();
++		std::printf("shell_tests --linked-sets: OK (%d checks)\n", g_checks.load());
++		return 0;
++	}
+ 	if (argc == 3 && std::strcmp(argv[1], "--dies") == 0)
+ 		return dies_case(argv[2]);
+ 	if (argc == 2 && std::strcmp(argv[1], "--log-line") == 0) {
+diff --git a/guest/kext/src/RgfxAcceleratorUserClientContexts.cpp b/guest/kext/src/RgfxAcceleratorUserClientContexts.cpp
+index efe10309899fda0cbbb42d8b1c29a68a6d592fd8..7514ab6c5cbd60262c656feba7c4cb3ba1d720c8 100644
+--- a/guest/kext/src/RgfxAcceleratorUserClientContexts.cpp
++++ b/guest/kext/src/RgfxAcceleratorUserClientContexts.cpp
+@@ -487,6 +487,8 @@ IOReturn RgfxAcceleratorUserClient::contextMethod(uint32_t selector,
+ 			kext &= ~static_cast<uint64_t>(kRgfxKextFeatureGpuTime);
+ 		out[1] = rgfxHoldKextWord(rgfxShtexKextWord(kext, owner->featureExt()),
+ 		                          owner->surfaceHold() ? RGFX_FEATURE_EXT_SURFACE_HOLD : 0);
++		if (owner->featureExt() & RGFX_FEATURE_EXT_LINKED_SETS)
++			out[1] |= kRgfxKextFeatureLinkedSets;
+ 		out[2] = kRgfxSelectorMap;
+ 		return kIOReturnSuccess;
+ 	}
+diff --git a/guest/kext/src/RgfxUserClientABI.hpp b/guest/kext/src/RgfxUserClientABI.hpp
+index 4b803d2d8181c84d5aeab35e5a0e12df3e19979d..48a5d50e5bfb38be4ebe19bbf6ed96cceb75f813 100644
+--- a/guest/kext/src/RgfxUserClientABI.hpp
++++ b/guest/kext/src/RgfxUserClientABI.hpp
+@@ -533,6 +533,8 @@ enum {
+ 	// command buffers completed since its last call, which the kext charges to the process
+ 	// (RgfxGpuTime.hpp); set only on macOS 26 (Darwin 25) and later; the x86-64 and arm64e kexts.
+ 	kRgfxKextFeatureGpuTime = 1 << 23,
++	// The device offers RGFX_FEATURE_EXT_LINKED_SETS; the bundle may post linked sets.
++	kRgfxKextFeatureLinkedSets = 1 << 24,
+ };
+ 
+ // Where a cached block's header holds its surface's CPU generation, a 64-bit count the kext

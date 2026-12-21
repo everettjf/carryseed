@@ -1815,7 +1815,11 @@ class Host {
         out[0] = word;
         out[1] = rgfxShtexKextWord(
             kRgfxKextFeatureZeroedBlocks | kRgfxKextFeatureContextSpan | batch_features_ |
-                (taken_ & RGFX_FEATURE_SHARED_EVENT_NAMES ? uint64_t{kRgfxKextFeatureSharedEvents} : 0),
+                (taken_ & RGFX_FEATURE_SHARED_EVENT_NAMES ? uint64_t{kRgfxKextFeatureSharedEvents} : 0) |
+                // Linked-function sets: pipelines whose linked lists pass the message cap.
+                (features_ext_ & RGFX_FEATURE_EXT_LINKED_SETS ? uint64_t{kRgfxKextFeatureLinkedSets} : 0) |
+                // Tile render pipelines (visionOS's Environments draw with them).
+                (features_ext_ & RGFX_FEATURE_EXT_TILE_PIPELINES ? uint64_t{kRgfxKextFeatureTilePipelines} : 0),
             features_ext_);
         out[2] = kRgfxSelectorMap;
         return kIOReturnSuccess;

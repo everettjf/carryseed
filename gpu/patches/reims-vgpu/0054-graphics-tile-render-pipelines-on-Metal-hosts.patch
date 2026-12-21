@@ -1,0 +1,2521 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Everett <everettjf@live.com>
+Date: Sun, 20 Dec 2026 23:03:08 -0800
+Subject: [PATCH] graphics: tile render pipelines on Metal hosts
+
+visionOS's RealitySimulation draws Environments with tile pipelines
+(newRenderPipelineStateWithTileDescriptor:), which the bundle answered nil;
+its environment passes then drew black. TILE_RENDER_PIPELINE_CREATE (0x243)
+carries a tile descriptor, answered by a reflection of
+RGFX_PIPELINE_KIND_TILE, where the host offers FEATURES_EXT TILE_PIPELINES
+(bit 7: Metal hosts only). Tile dispatches are carried out when a tile
+pipeline is bound and still refused otherwise, where AGX faults in
+bindTilePipelineResources.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: Everett <everettjf@live.com>
+---
+ .../include/reims_graphics_wire.h             |  50 ++++
+ .../include/reims_graphics_wire_sizes.h       |   1 +
+ crates/reims-vgpu-graphics/src/wire.rs        |  81 ++++++
+ crates/reims-vgpu-graphics/tests/header.rs    |   6 +
+ crates/reims-vgpu-metal/src/gpu/desc.rs       |  49 +++-
+ crates/reims-vgpu-metal/src/gpu/device.rs     |  88 +++++-
+ .../reims-vgpu-metal/src/gpu/encode_render.rs |  96 +++++--
+ crates/reims-vgpu-metal/src/gpu/icb.rs        |   2 +-
+ crates/reims-vgpu-metal/src/gpu/rate_map.rs   |   1 +
+ crates/reims-vgpu-metal/src/gpu/resource.rs   |  75 +++++-
+ .../src/core/platform/device.rs               |  19 +-
+ .../src/core/platform/values.rs               |  38 +++
+ .../src/core/testkit/impls/device.rs          |  34 ++-
+ crates/reims-vgpu/src/graphics.rs             |  29 +-
+ crates/reims-vgpu/src/graphics/answers.rs     |   6 +-
+ .../reims-vgpu/src/graphics/create_waits.rs   |   3 +-
+ crates/reims-vgpu/src/graphics/decode/fuzz.rs |  69 +++--
+ crates/reims-vgpu/src/graphics/decode/mod.rs  | 252 ++++++++++++++++--
+ .../reims-vgpu/src/graphics/decode/refused.rs |   4 +-
+ .../src/graphics/decode/surface_cache.rs      |  10 +-
+ guest/bundle/src/RgfxCommandObjects.h         |   7 +
+ guest/bundle/src/RgfxCommandObjects.mm        |  53 ++--
+ guest/bundle/src/RgfxMetalDevice+Pipelines.mm |  42 +++
+ .../bundle/src/RgfxMetalDevice+Unsupported.mm |  29 --
+ guest/bundle/src/RgfxMetalDevice.h            |   2 +
+ guest/bundle/src/RgfxMetalDevice.mm           |   5 +
+ guest/bundle/src/RgfxPipelineReflection.h     |   2 +
+ guest/bundle/src/RgfxPipelineReflection.mm    |   2 +
+ guest/bundle/src/RgfxPipelineReflectionOf.mm  |  17 +-
+ guest/bundle/src/RgfxRenderPipelineState.h    |   9 +
+ guest/bundle/src/RgfxRenderPipelineState.mm   |  87 +++++-
+ guest/bundle/src/RgfxSerializer.cpp           |  47 ++++
+ guest/bundle/src/RgfxSerializer.hpp           |  16 ++
+ guest/bundle/tests/gl_tests.mm                |   4 +-
+ guest/bundle/tests/shell_tests.mm             |  94 ++++++-
+ .../src/RgfxAcceleratorUserClientContexts.cpp |   2 +
+ guest/kext/src/RgfxSubmitGate.hpp             |   2 +
+ guest/kext/src/RgfxUserClientABI.hpp          |   2 +
+ 38 files changed, 1172 insertions(+), 163 deletions(-)
+
+diff --git a/crates/reims-vgpu-graphics/include/reims_graphics_wire.h b/crates/reims-vgpu-graphics/include/reims_graphics_wire.h
+index c995c578bbd3398f81a22e25a75bd246a8c280cc..027f8503e7d8657cdcc06e13ee5a69ee417d7d22 100644
+--- a/crates/reims-vgpu-graphics/include/reims_graphics_wire.h
++++ b/crates/reims-vgpu-graphics/include/reims_graphics_wire.h
+@@ -2005,6 +2005,9 @@
+ // and the arm64e kext does not.
+ #define RGFX_FEATURE_EXT_STOP_REQUEST (1 << 5)
+ 
++// `FEATURES_EXT` bit 6: the Metal platform makes tile render pipelines.
++#define RGFX_FEATURE_EXT_TILE_PIPELINES (1 << 7)
++
+ // A [`RGFX_REG_GUEST_BUNDLE`] value's bundle field: the kext's own version's bundle is on disk,
+ // and the accelerator registered for it.
+ #define RGFX_GUEST_BUNDLE_OURS 1
+@@ -2779,6 +2782,9 @@
+ // storage goes once no texture lies over it. Context 0's, which no process is. Not answered.
+ #define RGFX_CMD_SHARED_TEXTURE_UNNAME 577
+ 
++// A tile render pipeline from `RgfxTileRenderPipelineCreate`.
++#define RGFX_CMD_TILE_RENDER_PIPELINE_CREATE 579
++
+ // `CONTEXT_CLOSE` ([`RgfxContextClose`]), on ring 0 from the accelerator kext: the process that
+ // held context `context` closed the device or died. The host ends the context's command queues
+ // and drops every object whose id lies in its range ([`RGFX_CONTEXT_OBJ_ID_SHIFT`]), then answers
+@@ -3792,6 +3798,9 @@
+ // plain reply.
+ #define RGFX_PIPELINE_KIND_MESH 2
+ 
++// A tile render pipeline's reflection.
++#define RGFX_PIPELINE_KIND_TILE 3
++
+ // [`RgfxPipelineReflection`] `flags`: the state supports indirect command
+ // buffers (`supportIndirectCommandBuffers`).
+ #define RGFX_PIPELINE_REFLECT_SUPPORT_ICB (1 << 0)
+@@ -3862,6 +3871,9 @@
+ // `meshThreadgroupSizeIsMultipleOfThreadExecutionWidth`.
+ #define RGFX_MESH_PIPELINE_MESH_TG_MULTIPLE_OF_EXEC_WIDTH (1 << 5)
+ 
++// A tile pipeline descriptor whose threadgroup size matches the tile size.
++#define RGFX_TILE_PIPELINE_THREADGROUP_MATCHES_TILE 1
++
+ // [`RgfxComputePipelineCreate`] `flags`:
+ // `threadGroupSizeIsMultipleOfThreadExecutionWidth`.
+ #define RGFX_COMPUTE_PIPELINE_TG_MULTIPLE_OF_EXEC_WIDTH (1 << 0)
+@@ -6476,6 +6488,44 @@ typedef struct {
+   RgfxColorAttachmentDesc colors[8];
+ } RgfxMeshRenderPipelineCreate;
+ 
++// `TILE_RENDER_PIPELINE_CREATE`: a tile render pipeline from
++// `MTLTileRenderPipelineDescriptor`. Its function's name, constants, linked
++// functions and optional label follow the fixed head, rounded to eight bytes.
++typedef struct {
++  // `RGFX_CMD_TILE_RENDER_PIPELINE_CREATE`.
++  RgfxMsgHeader header;
++  // The guest-picked pipeline id.
++  uint64_t obj_id;
++  // The tile function's library id.
++  uint64_t library_obj_id;
++  // The tile entry-point name in the message tail.
++  uint32_t name_offset;
++  // The name's byte length.
++  uint32_t name_len;
++  // The optional label in the message tail.
++  uint32_t label_offset;
++  // The label's byte length.
++  uint32_t label_len;
++  // A run of `RgfxFunctionConstant` in the tail.
++  uint32_t constants_offset;
++  // The number of constants.
++  uint32_t constant_count;
++  // A run of `RgfxLinkedFunction` in the tail.
++  uint32_t linked_offset;
++  // The number of linked functions.
++  uint32_t linked_count;
++  // `rasterSampleCount`.
++  uint32_t raster_sample_count;
++  // The number of colour attachment pixel formats in use, at most eight.
++  uint32_t color_attachment_count;
++  // `maxTotalThreadsPerThreadgroup`; 0 leaves Metal's default.
++  uint32_t max_total_threads_per_threadgroup;
++  // `threadgroupSizeMatchesTileSize` (bit 0).
++  uint32_t flags;
++  // The first `color_attachment_count` pixel formats, the rest zero.
++  uint32_t color_pixel_formats[8];
++} RgfxTileRenderPipelineCreate;
++
+ // One mode of a display in a `DISPLAYS` message.
+ typedef struct {
+   // Pixels a row.
+diff --git a/crates/reims-vgpu-graphics/include/reims_graphics_wire_sizes.h b/crates/reims-vgpu-graphics/include/reims_graphics_wire_sizes.h
+index ec93e02cbb547bb4669feba9f42cc345e9a6293b..8c16139a05c9c04539a4c2c34ea06c9d12407a15 100644
+--- a/crates/reims-vgpu-graphics/include/reims_graphics_wire_sizes.h
++++ b/crates/reims-vgpu-graphics/include/reims_graphics_wire_sizes.h
+@@ -356,6 +356,7 @@ RGFX_WIRE_SIZE(RgfxTextureFromBuffer, 104)
+ RGFX_WIRE_SIZE(RgfxTextureFromIOSurface, 120)
+ RGFX_WIRE_SIZE(RgfxTextureReplaceRegion, 56)
+ RGFX_WIRE_SIZE(RgfxTextureView, 72)
++RGFX_WIRE_SIZE(RgfxTileRenderPipelineCreate, 112)
+ RGFX_WIRE_SIZE(RgfxUploadWritten, 16)
+ RGFX_WIRE_SIZE(RgfxVblank, 40)
+ RGFX_WIRE_SIZE(RgfxVertexAttribute, 16)
+diff --git a/crates/reims-vgpu-graphics/src/wire.rs b/crates/reims-vgpu-graphics/src/wire.rs
+index 0199e10b43a6029fb7a9e0d5b5d178dfcbce4b18..65399cbf9edcb9720947067e1f0f3ba0db40063d 100644
+--- a/crates/reims-vgpu-graphics/src/wire.rs
++++ b/crates/reims-vgpu-graphics/src/wire.rs
+@@ -858,6 +858,12 @@ pub const RGFX_FEATURE_EXT_DISPLAY_CONNECT: u32 = 1 << 4;
+ /// guest that does not take it is never asked. Every host offers it; the x86-64 kext takes it,
+ /// and the arm64e kext does not.
+ pub const RGFX_FEATURE_EXT_STOP_REQUEST: u32 = 1 << 5;
++/// `FEATURES_EXT` bit 7, feature bit 71, `TILE_PIPELINES`: ring 0 carries
++/// [`RGFX_CMD_TILE_RENDER_PIPELINE_CREATE`], answered by a
++/// [`RgfxPipelineReflection`] of [`RGFX_PIPELINE_KIND_TILE`]. A host without this
++/// offer refuses the create as an unknown command. Only Apple's Metal platform
++/// offers it; tile resource bindings and dispatch commands use the render ring.
++pub const RGFX_FEATURE_EXT_TILE_PIPELINES: u32 = 1 << 7;
+ /// A [`RGFX_REG_GUEST_BUNDLE`] value's bundle field: the kext's own version's bundle is on disk,
+ /// and the accelerator registered for it.
+ pub const RGFX_GUEST_BUNDLE_OURS: u32 = 1;
+@@ -1565,6 +1571,10 @@ pub const RGFX_CMD_SHARED_TEXTURE_IMPORT: u32 = 0x240;
+ /// [`RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES`]: no process can open the name from then on, and the
+ /// storage goes once no texture lies over it. Context 0's, which no process is. Not answered.
+ pub const RGFX_CMD_SHARED_TEXTURE_UNNAME: u32 = 0x241;
++/// A tile render pipeline from [`RgfxTileRenderPipelineCreate`], where the host
++/// offers [`RGFX_FEATURE_EXT_TILE_PIPELINES`]. Its answer is a pipeline reflection
++/// of [`RGFX_PIPELINE_KIND_TILE`].
++pub const RGFX_CMD_TILE_RENDER_PIPELINE_CREATE: u32 = 0x243;
+ 
+ /// `CONTEXT_CLOSE` ([`RgfxContextClose`]), on ring 0 from the accelerator kext: the process that
+ /// held context `context` closed the device or died. The host ends the context's command queues
+@@ -5676,6 +5686,8 @@ pub const RGFX_PIPELINE_KIND_COMPUTE: u32 = 1;
+ /// [`RGFX_PIPELINE_REFLECTION_MESH_OFFSET`], and its header's `size` says so; a refusal is the
+ /// plain reply.
+ pub const RGFX_PIPELINE_KIND_MESH: u32 = 2;
++/// A tile render pipeline's reflection.
++pub const RGFX_PIPELINE_KIND_TILE: u32 = 3;
+ 
+ /// [`RgfxPipelineReflection`] `flags`: the state supports indirect command
+ /// buffers (`supportIndirectCommandBuffers`).
+@@ -6208,6 +6220,52 @@ pub struct RgfxMeshRenderPipelineCreate {
+     pub colors: [RgfxColorAttachmentDesc; 8],
+ }
+ 
++/// `TILE_RENDER_PIPELINE_CREATE`: a tile render pipeline from
++/// `MTLTileRenderPipelineDescriptor`. Its function's name, constants, linked
++/// functions and optional label follow the fixed head. A zero count has no tail.
++/// The whole message is rounded to eight bytes.
++#[repr(C)]
++#[derive(
++    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
++)]
++pub struct RgfxTileRenderPipelineCreate {
++    /// [`RGFX_CMD_TILE_RENDER_PIPELINE_CREATE`].
++    pub header: RgfxMsgHeader,
++    /// The guest-picked pipeline id.
++    pub obj_id: u64,
++    /// The tile function's library id.
++    pub library_obj_id: u64,
++    /// The tile entry-point name in the message tail.
++    pub name_offset: u32,
++    /// The name's byte length.
++    pub name_len: u32,
++    /// The optional label in the message tail.
++    pub label_offset: u32,
++    /// The label's byte length.
++    pub label_len: u32,
++    /// A run of [`RgfxFunctionConstant`] in the tail.
++    pub constants_offset: u32,
++    /// The number of constants.
++    pub constant_count: u32,
++    /// A run of [`RgfxLinkedFunction`] in the tail.
++    pub linked_offset: u32,
++    /// The number of linked functions.
++    pub linked_count: u32,
++    /// `rasterSampleCount`.
++    pub raster_sample_count: u32,
++    /// The number of colour attachment pixel formats in use, at most eight.
++    pub color_attachment_count: u32,
++    /// `maxTotalThreadsPerThreadgroup`; 0 leaves Metal's default.
++    pub max_total_threads_per_threadgroup: u32,
++    /// `threadgroupSizeMatchesTileSize` (bit 0).
++    pub flags: u32,
++    /// The first `color_attachment_count` pixel formats, the rest zero.
++    pub color_pixel_formats: [u32; 8],
++}
++
++/// Tile pipeline descriptor flag for `threadgroupSizeMatchesTileSize`.
++pub const RGFX_TILE_PIPELINE_THREADGROUP_MATCHES_TILE: u32 = 1;
++
+ /// Where a [`RGFX_PIPELINE_KIND_MESH`] reply's [`RgfxMeshPipelineReflection`] starts: right after
+ /// its [`RgfxPipelineReflection`].
+ pub const RGFX_PIPELINE_REFLECTION_MESH_OFFSET: u32 = 80;
+@@ -6764,5 +6822,28 @@ mod tests {
+             RgfxMeshPipelineReflection::read_from_bytes(rest).unwrap(),
+             tail
+         );
++        let tile = RgfxTileRenderPipelineCreate {
++            header: RgfxMsgHeader {
++                r#type: RGFX_CMD_TILE_RENDER_PIPELINE_CREATE,
++                size: size_of::<RgfxTileRenderPipelineCreate>() as u32,
++                seqno: 12,
++            },
++            obj_id: 0x33,
++            library_obj_id: 0x10,
++            name_offset: size_of::<RgfxTileRenderPipelineCreate>() as u32,
++            name_len: 2,
++            raster_sample_count: 1,
++            color_attachment_count: 1,
++            max_total_threads_per_threadgroup: 256,
++            flags: RGFX_TILE_PIPELINE_THREADGROUP_MATCHES_TILE,
++            color_pixel_formats: [80, 0, 0, 0, 0, 0, 0, 0],
++            ..RgfxTileRenderPipelineCreate::default()
++        };
++        assert_eq!(size_of::<RgfxTileRenderPipelineCreate>(), 112);
++        assert_eq!(&tile.as_bytes()[80..84], &80u32.to_le_bytes());
++        assert_eq!(
++            RgfxTileRenderPipelineCreate::read_from_bytes(tile.as_bytes()).unwrap(),
++            tile
++        );
+     }
+ }
+diff --git a/crates/reims-vgpu-graphics/tests/header.rs b/crates/reims-vgpu-graphics/tests/header.rs
+index 569e0bf32ce97e38f12ebf9bbf2c952a5d90b73d..2fd1e5f870d070dabd88dfc1203ba37bde6509be 100644
+--- a/crates/reims-vgpu-graphics/tests/header.rs
++++ b/crates/reims-vgpu-graphics/tests/header.rs
+@@ -290,6 +290,12 @@ CHECK(RGFX_CMD_MESH_RENDER_PIPELINE_CREATE == 0x22e);
+ CHECK(sizeof(RgfxMeshRenderPipelineCreate) == 512);
+ CHECK(offsetof(RgfxMeshRenderPipelineCreate, colors) == 192);
+ CHECK(RGFX_PIPELINE_KIND_MESH == 2);
++CHECK(RGFX_FEATURE_EXT_TILE_PIPELINES == (1 << 7));
++CHECK(RGFX_CMD_TILE_RENDER_PIPELINE_CREATE == 0x243);
++CHECK(RGFX_PIPELINE_KIND_TILE == 3);
++CHECK(RGFX_TILE_PIPELINE_THREADGROUP_MATCHES_TILE == 1);
++CHECK(sizeof(RgfxTileRenderPipelineCreate) == 112);
++CHECK(offsetof(RgfxTileRenderPipelineCreate, color_pixel_formats) == 80);
+ CHECK(RGFX_PIPELINE_REFLECTION_MESH_OFFSET == sizeof(RgfxPipelineReflection));
+ CHECK(sizeof(RgfxPipelineReflection) + sizeof(RgfxMeshPipelineReflection) == 104);
+ CHECK(RGFX_OP_RENDER_SET_OBJECT_BUFFERS == 0x1051);
+diff --git a/crates/reims-vgpu-metal/src/gpu/desc.rs b/crates/reims-vgpu-metal/src/gpu/desc.rs
+index 2207ff47a7a67a7f04f354d469a57b59479fa0ac..5f77384daba599c71aed228b913e01ad319c9125 100644
+--- a/crates/reims-vgpu-metal/src/gpu/desc.rs
++++ b/crates/reims-vgpu-metal/src/gpu/desc.rs
+@@ -36,9 +36,9 @@ use reims_vgpu_vulkan::core::platform::types::{MtlSamplePosition, MtlSize};
+ use reims_vgpu_vulkan::core::platform::values::{
+     AttachmentState, BufferDeallocator, BufferDesc, ColorAttachmentDesc, ColorAttachmentSet,
+     ComputePassDesc, DepthAttachmentSet, DepthStencilDesc, FullComputePipelineDesc,
+-    FullMeshRenderPipelineDesc, FullRenderPipelineDesc, HeapDesc, IcbDesc, LinkedFunctionsDesc,
+-    OptionSet, PassSet, PrivateRenderDesc, RenderPipelineDesc, SamplerDesc, StageInputDesc,
+-    StencilAttachmentSet, StencilDesc, TextureDesc, VertexDesc,
++    FullMeshRenderPipelineDesc, FullRenderPipelineDesc, FullTileRenderPipelineDesc, HeapDesc,
++    IcbDesc, LinkedFunctionsDesc, OptionSet, PassSet, PrivateRenderDesc, RenderPipelineDesc,
++    SamplerDesc, StageInputDesc, StencilAttachmentSet, StencilDesc, TextureDesc, VertexDesc,
+ };
+ use reims_vgpu_vulkan::core::raise::{OnFault, RaiseResult};
+ use reims_vgpu_vulkan::core::sync::Mutex;
+@@ -261,6 +261,8 @@ pub type MetalComputePipelineDescriptor = Obj<MTLComputePipelineDescriptor>;
+ 
+ /// `MTLMeshRenderPipelineDescriptor *`.
+ pub type MetalMeshRenderPipelineDescriptor = Obj<MTLMeshRenderPipelineDescriptor>;
++/// `MTLTileRenderPipelineDescriptor *`.
++pub type MetalTileRenderPipelineDescriptor = Obj<MTLTileRenderPipelineDescriptor>;
+ 
+ /// `MTLIndirectCommandBufferDescriptor *`.
+ pub type MetalIcbDescriptor = Obj<MTLIndirectCommandBufferDescriptor>;
+@@ -842,6 +844,47 @@ pub fn private_render_state_available() -> bool {
+     })
+ }
+ 
++/// Applies a tile render pipeline's function, formats, sizing and links to Metal's descriptor.
++pub fn apply_full_tile_render_pipeline(
++    desc: &FullTileRenderPipelineDesc<'_, MetalPlatform>,
++    d: &MetalTileRenderPipelineDescriptor,
++) {
++    let o = d.get();
++    if let Some(label) = desc.label {
++        let label = msg::new_string(label);
++        msg::get("setLabel:", || o.setLabel(Some(&label)));
++    }
++    // SAFETY: the function belongs to this device and Metal validates its stage.
++    msg::get("setTileFunction:", || unsafe {
++        o.setTileFunction(desc.tile.get())
++    });
++    let attachments = o.colorAttachments();
++    for &(index, format) in &desc.color_pixel_formats {
++        // SAFETY: the decoder bounds colour indices to the eight descriptor slots.
++        let attachment = unsafe { attachments.objectAtIndexedSubscript(index.to_usize()) };
++        msg::get("setPixelFormat:", || {
++            attachment.setPixelFormat(MTLPixelFormat(format.to_usize()))
++        });
++    }
++    // SAFETY: Metal checks the raw sample count.
++    msg::get("setRasterSampleCount:", || unsafe {
++        o.setRasterSampleCount(desc.raster_sample_count.to_usize())
++    });
++    msg::get("setThreadgroupSizeMatchesTileSize:", || {
++        o.setThreadgroupSizeMatchesTileSize(desc.threadgroup_size_matches_tile_size)
++    });
++    if desc.max_total_threads_per_threadgroup != 0 {
++        msg::get("setMaxTotalThreadsPerThreadgroup:", || {
++            o.setMaxTotalThreadsPerThreadgroup(desc.max_total_threads_per_threadgroup.to_usize())
++        });
++    }
++    if let Some(linked) = linked_functions(&desc.tile_linked) {
++        msg::get("setLinkedFunctions:", || {
++            o.setLinkedFunctions(Some(&linked))
++        });
++    }
++}
++
+ /// Applies the whole mesh render pipeline value `desc` to the fresh descriptor `d`, in the
+ /// value's order ([`FullMeshRenderPipelineDesc`]). A maximum, payload length or required size of
+ /// 0 is left as Metal's descriptor has it; every other raw value goes to Metal unvalidated, and
+diff --git a/crates/reims-vgpu-metal/src/gpu/device.rs b/crates/reims-vgpu-metal/src/gpu/device.rs
+index d99f993a77cf65b65393ba69ecb178de199e7346..790120a2a9abbae15c3897dc8970b8e5410148e8 100644
+--- a/crates/reims-vgpu-metal/src/gpu/device.rs
++++ b/crates/reims-vgpu-metal/src/gpu/device.rs
+@@ -43,8 +43,8 @@ use reims_vgpu_vulkan::core::platform::types::{
+ };
+ use reims_vgpu_vulkan::core::platform::values::{
+     ArgumentDesc, BufferDesc, DepthStencilDesc, FullComputePipelineDesc,
+-    FullMeshRenderPipelineDesc, FullRenderPipelineDesc, HeapDesc, HeapMade, IcbDesc,
+-    RenderPipelineDesc, SamplerDesc,
++    FullMeshRenderPipelineDesc, FullRenderPipelineDesc, FullTileRenderPipelineDesc, HeapDesc,
++    HeapMade, IcbDesc, RenderPipelineDesc, SamplerDesc,
+ };
+ use reims_vgpu_vulkan::core::raise::death::DeathKind;
+ use reims_vgpu_vulkan::core::raise::{OnFault, RaiseResult};
+@@ -254,7 +254,9 @@ fn unversioned_air(data: &[u8]) -> Option<NsErrorText> {
+     };
+     let found = contains(NAME) || {
+         let mut record = [0u8; 18];
+-        let fields = [4, 11].into_iter().chain(NAME.iter().flat_map(|&c| [32 | (c & 31), c >> 5]));
++        let fields = [4, 11]
++            .into_iter()
++            .chain(NAME.iter().flat_map(|&c| [32 | (c & 31), c >> 5]));
+         for (i, field) in fields.enumerate() {
+             let bit = i * 6;
+             record[bit / 8] |= field << (bit % 8);
+@@ -858,6 +860,33 @@ impl GpuDevice<MetalPlatform> for MetalDevice {
+                 )
+             },
+         )
++        .map(|made| made.map(|p| MetalRenderPipeline::from_obj(p, false)))
++    }
++
++    fn makes_tile_pipelines(&self) -> bool {
++        true
++    }
++
++    fn new_tile_render_pipeline_state_full(
++        &self,
++        desc: &FullTileRenderPipelineDesc<'_, MetalPlatform>,
++    ) -> Result<Option<MetalRenderPipeline>, NsErrorText> {
++        let d = crate::platform::class_new(objc2_metal::MTLTileRenderPipelineDescriptor::new);
++        desc::apply_full_tile_render_pipeline(desc, &d);
++        let (device, descriptor) = (self.get(), d.get());
++        // SAFETY: `create_or_die` owns the out-parameter for the NSError.
++        create_or_die(
++            "newRenderPipelineStateWithTileDescriptor:options:reflection:error:",
++            |error| unsafe {
++                DeviceSpi::newRenderPipelineStateWithTileDescriptor_options_reflection_error(
++                    device,
++                    Some(descriptor),
++                    0,
++                    error,
++                )
++            },
++        )
++        .map(|made| made.map(|p| MetalRenderPipeline::from_obj(p, true)))
+     }
+ 
+     /// Metal accepts preloads but has no descriptor setter for an install-name map.
+@@ -967,6 +996,7 @@ fn render_pipeline_state_with_descriptor(
+             DeviceSpi::newRenderPipelineStateWithDescriptor_error(d, descriptor, error)
+         },
+     )
++    .map(|made| made.map(|p| MetalRenderPipeline::from_obj(p, false)))
+ }
+ 
+ /// `newSamplerStateWithDescriptor:`.
+@@ -1332,20 +1362,33 @@ pub(crate) mod tests {
+             out
+         };
+         // The unabbreviated record, and the same with its length 10, which is not the name.
+-        let record = [0xc4, 0x12, 0x0e, 0xe9, 0x20, 0x0f, 0x6e, 0x60, 0x0f,
+-                      0xe5, 0x20, 0x0f, 0xf3, 0x90, 0x0e, 0xef, 0xe0, 0x0e];
++        let record = [
++            0xc4, 0x12, 0x0e, 0xe9, 0x20, 0x0f, 0x6e, 0x60, 0x0f, 0xe5, 0x20, 0x0f, 0xf3, 0x90,
++            0x0e, 0xef, 0xe0, 0x0e,
++        ];
+         let mut bad = record;
+         bad[0] ^= 0x40;
+         for shift in 0..8 {
+-            assert!(super::unversioned_air(&shifted(&record, shift)).is_none(), "{shift}");
+-            assert!(super::unversioned_air(&shifted(&bad, shift)).is_some(), "{shift}");
+-            assert!(super::unversioned_air(&shifted(b"air.version", shift)).is_none(), "{shift}");
+-            assert!(super::unversioned_air(&shifted(b"air.versioN", shift)).is_some(), "{shift}");
++            assert!(
++                super::unversioned_air(&shifted(&record, shift)).is_none(),
++                "{shift}"
++            );
++            assert!(
++                super::unversioned_air(&shifted(&bad, shift)).is_some(),
++                "{shift}"
++            );
++            assert!(
++                super::unversioned_air(&shifted(b"air.version", shift)).is_none(),
++                "{shift}"
++            );
++            assert!(
++                super::unversioned_air(&shifted(b"air.versioN", shift)).is_some(),
++                "{shift}"
++            );
+         }
+         assert!(super::unversioned_air(b"not bitcode at all").is_none());
+     }
+ 
+-
+     use std::sync::Arc;
+     use std::sync::atomic::{AtomicU32, Ordering};
+ 
+@@ -1361,6 +1404,8 @@ pub(crate) mod tests {
+     use super::*;
+     use reims_vgpu_vulkan::core::host::HostPtr;
+     use reims_vgpu_vulkan::core::num::ToUsize;
++    use reims_vgpu_vulkan::core::platform::resource::RenderPipeline as _;
++    use reims_vgpu_vulkan::core::platform::values::LinkedFunctionsDesc;
+ 
+     /// The association lives until the last Objective-C release, even across Rust handles.
+     #[test]
+@@ -2129,6 +2174,29 @@ vertex float4 vmain(uint v [[vertex_id]]) { return float4(0, 0, 0, 1); }
+         );
+     }
+ 
++    /// The whole tile descriptor reaches Metal's tile pipeline creator with its tile kind kept.
++    #[test]
++    fn tile_render_pipeline_from_value() {
++        let d = dev();
++        let library = crate::gpu::resource::testkit::library(&d);
++        let tile = crate::gpu::resource::testkit::function(&library, "tk");
++        let made = d
++            .new_tile_render_pipeline_state_full(&FullTileRenderPipelineDesc {
++                label: Some("tile test"),
++                tile: &tile,
++                color_pixel_formats: vec![(0, 80)],
++                raster_sample_count: 1,
++                threadgroup_size_matches_tile_size: true,
++                max_total_threads_per_threadgroup: 0,
++                tile_linked: LinkedFunctionsDesc::default(),
++            })
++            .unwrap()
++            .unwrap();
++        assert!(made.is_tile());
++        assert!(made.max_total_threads_per_threadgroup() > 0);
++        assert!(made.threadgroup_size_matches_tile_size());
++    }
++
+     use reims_vgpu_vulkan::core::num::ToU64;
+     use reims_vgpu_vulkan::core::platform::values::{ColorAttachmentDesc, PrivateRenderDesc};
+ 
+diff --git a/crates/reims-vgpu-metal/src/gpu/encode_render.rs b/crates/reims-vgpu-metal/src/gpu/encode_render.rs
+index 9fb4834b9c16b06257e839a77843402b9b322a7e..043f3934609170dac99cc12d3f8b4349194313da 100644
+--- a/crates/reims-vgpu-metal/src/gpu/encode_render.rs
++++ b/crates/reims-vgpu-metal/src/gpu/encode_render.rs
+@@ -12,6 +12,7 @@ use reims_vgpu_vulkan::core::platform::Encoded;
+ use reims_vgpu_vulkan::core::platform::render::RenderCmd;
+ use reims_vgpu_vulkan::core::raise::{OnFault, RaiseResult};
+ 
++use crate::gpu::resource::MetalRenderPipeline;
+ use crate::gpu::{array, check_len, objects, resource};
+ use crate::msg::encode::ToMtl;
+ use crate::msg::{self, Policy};
+@@ -25,6 +26,7 @@ use crate::spi::methods::RenderEncoderSpi;
+ pub struct MetalRenderEncoder {
+     inner: Obj<ProtocolObject<dyn MTLRenderCommandEncoder>>,
+     pipeline_bound: std::sync::Arc<std::sync::atomic::AtomicBool>,
++    tile_bound: std::sync::Arc<std::sync::atomic::AtomicBool>,
+ }
+ 
+ impl MetalRenderEncoder {
+@@ -34,6 +36,7 @@ impl MetalRenderEncoder {
+         Self {
+             inner: Obj::from_retained(raw),
+             pipeline_bound: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
++            tile_bound: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+         }
+     }
+ 
+@@ -55,6 +58,7 @@ impl reims_vgpu_vulkan::core::platform::Handle for MetalRenderEncoder {
+         Self {
+             inner: self.inner.clone_ref(),
+             pipeline_bound: std::sync::Arc::clone(&self.pipeline_bound),
++            tile_bound: std::sync::Arc::clone(&self.tile_bound),
+         }
+     }
+ 
+@@ -79,18 +83,20 @@ impl reims_vgpu_vulkan::core::platform::render::RenderEncoder<MetalPlatform>
+         reason = "`useHeaps:count:` and `useResources:count:usage:` are the selectors the guest encodes"
+     )]
+     fn encode(&self, on: OnFault, cmd: RenderCmd<'_, MetalPlatform>) -> RaiseResult<Encoded> {
+-        // The guest's device makes no tile pipeline (its tile pipeline create answers nil), so a
+-        // tile dispatch arrives with no tile pipeline, or a vertex/fragment one, bound: AGX then
+-        // faults in bindTilePipelineResources and gpu-host dies (SIGSEGV at 0x310). Refuse them.
+-        if matches!(
+-            cmd,
+-            RenderCmd::DispatchThreadsPerTile { .. }
+-                | RenderCmd::DispatchThreadsPerTileInRegion { .. }
+-                | RenderCmd::DispatchThreadsPerTileInRegionIndex { .. }
+-        ) {
++        // AGX faults in bindTilePipelineResources without a tile pipeline bound.
++        if !self.tile_bound.load(std::sync::atomic::Ordering::Relaxed)
++            && matches!(
++                cmd,
++                RenderCmd::DispatchThreadsPerTile { .. }
++                    | RenderCmd::DispatchThreadsPerTileInRegion { .. }
++                    | RenderCmd::DispatchThreadsPerTileInRegionIndex { .. }
++            )
++        {
+             return Ok(Encoded::REFUSED);
+         }
+-        if !self.pipeline_bound.load(std::sync::atomic::Ordering::Relaxed)
++        if !self
++            .pipeline_bound
++            .load(std::sync::atomic::Ordering::Relaxed)
+             && matches!(
+                 cmd,
+                 RenderCmd::DispatchThreadsPerTile { .. }
+@@ -909,11 +915,17 @@ impl reims_vgpu_vulkan::core::platform::render::RenderEncoder<MetalPlatform>
+                 })
+             }
+             RenderCmd::SetRenderPipelineState { pipeline_state } => {
+-                let Some(state) = pipeline_state.map(Obj::get) else {
++                let Some(state) = pipeline_state.map(MetalRenderPipeline::get) else {
+                     self.pipeline_bound
+                         .store(false, std::sync::atomic::Ordering::Relaxed);
++                    self.tile_bound
++                        .store(false, std::sync::atomic::Ordering::Relaxed);
+                     return Ok(Encoded::REFUSED);
+                 };
++                self.tile_bound.store(
++                    pipeline_state.is_some_and(MetalRenderPipeline::is_tile),
++                    std::sync::atomic::Ordering::Relaxed,
++                );
+                 self.pipeline_bound
+                     .store(true, std::sync::atomic::Ordering::Relaxed);
+                 msg::send("setRenderPipelineState:", Policy::On(on), || {
+@@ -1988,8 +2000,7 @@ mod tests {
+ 
+     /// dispatchThreadsPerTile:, dispatchThreadsPerTile:inRegion: (SPI) and
+     /// dispatchThreadsPerTile:inRegion:withRenderTargetArrayIndex: (SPI, a 32-bit index) with a
+-    /// tile pipeline bound: refused, since AGX faults without a tile pipeline and the guest's
+-    /// device makes none
++    /// tile pipeline bound: each records and completes on the GPU
+     #[test]
+     fn tile_dispatches() {
+         let k = kit();
+@@ -2011,7 +2022,7 @@ mod tests {
+         );
+         let t = MtlSize::new(x.tile_width(), x.tile_height(), 1);
+         let region = MtlRegion::new(MtlOrigin::new(0, 0, 0), MtlSize::new(16, 16, 1));
+-        assert!(!
++        assert!(
+             x.encode(
+                 OnFault::Return,
+                 RenderCmd::DispatchThreadsPerTile {
+@@ -2021,7 +2032,7 @@ mod tests {
+             .unwrap()
+             .recorded()
+         );
+-        assert!(!
++        assert!(
+             x.encode(
+                 OnFault::Return,
+                 RenderCmd::DispatchThreadsPerTileInRegion {
+@@ -2032,7 +2043,7 @@ mod tests {
+             .unwrap()
+             .recorded()
+         );
+-        assert!(!
++        assert!(
+             x.encode(
+                 OnFault::Return,
+                 RenderCmd::DispatchThreadsPerTileInRegionIndex {
+@@ -2054,6 +2065,54 @@ mod tests {
+         assert_eq!(cb.status(), CommandBufferStatus::COMPLETED);
+     }
+ 
++    /// The encoder never sends tile dispatch to AGX after a raster pipeline replaces tile state.
++    #[test]
++    fn tile_dispatch_requires_a_tile_pipeline() {
++        let k = kit();
++        let raster = render_pipeline(&k.device);
++        let cb = command_buffer(&k.queue);
++        let x = cb
++            .render_encoder(OnFault::Return, &k.render_pass)
++            .unwrap()
++            .unwrap();
++        let t = MtlSize::new(x.tile_width(), x.tile_height(), 1);
++        assert!(
++            x.encode(
++                OnFault::Return,
++                RenderCmd::DispatchThreadsPerTile {
++                    threads_per_tile: t,
++                }
++            )
++            .unwrap()
++                == Encoded::REFUSED
++        );
++        assert!(
++            x.encode(
++                OnFault::Return,
++                RenderCmd::SetRenderPipelineState {
++                    pipeline_state: Some(&raster),
++                }
++            )
++            .unwrap()
++            .recorded()
++        );
++        assert!(
++            x.encode(
++                OnFault::Return,
++                RenderCmd::DispatchThreadsPerTile {
++                    threads_per_tile: t,
++                }
++            )
++            .unwrap()
++                == Encoded::REFUSED
++        );
++        assert!(
++            x.encode(OnFault::Return, RenderCmd::EndEncoding)
++                .unwrap()
++                .recorded()
++        );
++    }
++
+     /// The four patch draws (direct and indirect, indexed and not) with a tessellated pipeline, its
+     /// control points and factors bound (AGX faults without one)
+     #[test]
+@@ -2248,8 +2307,9 @@ fragment float4 f() { return float4(1); }
+         // SAFETY: index 0 of the colour attachments.
+         let ca = unsafe { rd.colorAttachments().objectAtIndexedSubscript(0) };
+         ca.setPixelFormat(MTLPixelFormat::BGRA8Unorm);
+-        let pipeline: MetalRenderPipeline =
+-            Obj::from_retained(d.newRenderPipelineStateWithDescriptor_error(&rd).unwrap());
++        let pipeline: MetalRenderPipeline = MetalRenderPipeline::from_retained(
++            d.newRenderPipelineStateWithDescriptor_error(&rd).unwrap(),
++        );
+         let lines = [[1.0, 3.0], [15.0, 3.0], [1.0, 8.0], [15.0, 15.0]];
+         let strip = [[3.5, 1.0], [3.5, 9.5], [13.5, 14.5]];
+         for (primitive_type, points, drawn) in [
+diff --git a/crates/reims-vgpu-metal/src/gpu/icb.rs b/crates/reims-vgpu-metal/src/gpu/icb.rs
+index 29791008e9139ac7d373ce51b388dcb4a8b9971a..d435408e74cae8fb215d6584846a1a430a346e7e 100644
+--- a/crates/reims-vgpu-metal/src/gpu/icb.rs
++++ b/crates/reims-vgpu-metal/src/gpu/icb.rs
+@@ -247,7 +247,7 @@ impl reims_vgpu_vulkan::core::platform::icb::IndirectRenderCommand<MetalPlatform
+                 })
+             }
+             IcbRenderCmd::SetRenderPipelineState { pipeline_state } => {
+-                let state = pipeline_state.map(Obj::get);
++                let state = pipeline_state.map(super::resource::MetalRenderPipeline::get);
+                 msg::send("setRenderPipelineState:", Policy::Caught, || {
+                     IndirectRenderCommandSpi::setRenderPipelineState(c, state)
+                 })
+diff --git a/crates/reims-vgpu-metal/src/gpu/rate_map.rs b/crates/reims-vgpu-metal/src/gpu/rate_map.rs
+index 36eb2edc75ff24fb48a1329c97e0db608dfcaaf4..368262fd0281c0d98d4239202f11e2208ab12b98 100644
+--- a/crates/reims-vgpu-metal/src/gpu/rate_map.rs
++++ b/crates/reims-vgpu-metal/src/gpu/rate_map.rs
+@@ -467,6 +467,7 @@ fn no_draw_pipeline(device: &ProtocolObject<dyn MTLDevice>) -> MetalRenderPipeli
+             },
+         ),
+     );
++    let pipeline = MetalRenderPipeline::from_obj(pipeline, false);
+     made.push((id, pipeline.clone_ref()));
+     pipeline
+ }
+diff --git a/crates/reims-vgpu-metal/src/gpu/resource.rs b/crates/reims-vgpu-metal/src/gpu/resource.rs
+index b101e89f9be1d1a830c0cab8634f0d9b396f0255..f1a9e98a2fc52c7d8cf0bf8f0e8e4351dddf66d7 100644
+--- a/crates/reims-vgpu-metal/src/gpu/resource.rs
++++ b/crates/reims-vgpu-metal/src/gpu/resource.rs
+@@ -193,7 +193,9 @@ impl reims_vgpu_vulkan::core::platform::resource::Buffer<MetalPlatform> for Meta
+         descriptor: &<MetalPlatform as Platform>::TextureDescriptor,
+         plane: SurfacePlane,
+     ) -> RaiseResult<Option<<MetalPlatform as Platform>::Texture>> {
+-        let format = msg::get("pixelFormat", || descriptor.get().pixelFormat()).0.to_u64();
++        let format = msg::get("pixelFormat", || descriptor.get().pixelFormat())
++            .0
++            .to_u64();
+         if !super::surface_wrap::wraps(format) {
+             return self.new_texture(on, descriptor, plane.offset, plane.bytes_per_row);
+         }
+@@ -821,7 +823,53 @@ impl reims_vgpu_vulkan::core::platform::resource::ComputePipeline<MetalPlatform>
+ }
+ 
+ /// `id<MTLRenderPipelineState>`.
+-pub type MetalRenderPipeline = Obj<ProtocolObject<dyn MTLRenderPipelineState>>;
++#[derive(Debug)]
++pub struct MetalRenderPipeline {
++    inner: Obj<ProtocolObject<dyn MTLRenderPipelineState>>,
++    tile: bool,
++}
++
++impl MetalRenderPipeline {
++    pub(crate) fn from_obj(
++        inner: Obj<ProtocolObject<dyn MTLRenderPipelineState>>,
++        tile: bool,
++    ) -> Self {
++        Self { inner, tile }
++    }
++
++    #[cfg(test)]
++    pub(crate) fn from_retained(
++        raw: objc2::rc::Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
++    ) -> Self {
++        Self::from_obj(Obj::from_retained(raw), false)
++    }
++
++    pub(crate) fn get(&self) -> &ProtocolObject<dyn MTLRenderPipelineState> {
++        self.inner.get()
++    }
++
++    pub(crate) fn is_tile(&self) -> bool {
++        self.tile
++    }
++}
++
++impl std::ops::Deref for MetalRenderPipeline {
++    type Target = Obj<ProtocolObject<dyn MTLRenderPipelineState>>;
++
++    fn deref(&self) -> &Self::Target {
++        &self.inner
++    }
++}
++
++impl reims_vgpu_vulkan::core::platform::Handle for MetalRenderPipeline {
++    fn clone_ref(&self) -> Self {
++        Self::from_obj(self.inner.clone_ref(), self.tile)
++    }
++
++    fn id(&self) -> reims_vgpu_vulkan::core::platform::ObjId {
++        self.inner.id()
++    }
++}
+ 
+ impl reims_vgpu_vulkan::core::platform::resource::RenderPipeline for MetalRenderPipeline {
+     /// Metal finishes the state synchronously at creation.
+@@ -1090,7 +1138,7 @@ fragment float4 f() { return float4(1); }
+ 
+     pub(crate) fn render_pipeline(d: &MetalDevice) -> MetalRenderPipeline {
+         let rd = render_pipeline_descriptor(d);
+-        Obj::from_retained(
++        MetalRenderPipeline::from_retained(
+             d.get()
+                 .newRenderPipelineStateWithDescriptor_error(&rd)
+                 .unwrap(),
+@@ -1107,14 +1155,17 @@ fragment float4 f() { return float4(1); }
+         let ca = unsafe { td.colorAttachments().objectAtIndexedSubscript(0) };
+         ca.setPixelFormat(MTLPixelFormat::BGRA8Unorm);
+         td.setThreadgroupSizeMatchesTileSize(true);
+-        Obj::from_retained(
+-            d.get()
+-                .newRenderPipelineStateWithTileDescriptor_options_reflection_error(
+-                    &td,
+-                    MTLPipelineOption::None,
+-                    None,
+-                )
+-                .unwrap(),
++        MetalRenderPipeline::from_obj(
++            Obj::from_retained(
++                d.get()
++                    .newRenderPipelineStateWithTileDescriptor_options_reflection_error(
++                        &td,
++                        MTLPipelineOption::None,
++                        None,
++                    )
++                    .unwrap(),
++            ),
++            true,
+         )
+     }
+ 
+@@ -1140,7 +1191,7 @@ fragment float4 f() { return float4(1); }
+             rd.setMaxTessellationFactor(16);
+             rd.setTessellationPartitionMode(MTLTessellationPartitionMode::Pow2);
+         }
+-        Obj::from_retained(
++        MetalRenderPipeline::from_retained(
+             d.get()
+                 .newRenderPipelineStateWithDescriptor_error(&rd)
+                 .unwrap(),
+diff --git a/crates/reims-vgpu-vulkan/src/core/platform/device.rs b/crates/reims-vgpu-vulkan/src/core/platform/device.rs
+index 7f9d6d0ff377b6b8c47b47539de557ebbe0baad2..150a9e16d67814d0822deeba78cfa3a73b84def6 100644
+--- a/crates/reims-vgpu-vulkan/src/core/platform/device.rs
++++ b/crates/reims-vgpu-vulkan/src/core/platform/device.rs
+@@ -21,8 +21,8 @@ use super::types::{
+ };
+ use super::values::{
+     ArgumentDesc, BufferDesc, DepthStencilDesc, FullComputePipelineDesc,
+-    FullMeshRenderPipelineDesc, FullRenderPipelineDesc, HeapDesc, HeapMade, IcbDesc, PagesInPlace,
+-    PagesPlane, RenderPipelineDesc, SamplerDesc,
++    FullMeshRenderPipelineDesc, FullRenderPipelineDesc, FullTileRenderPipelineDesc, HeapDesc,
++    HeapMade, IcbDesc, PagesInPlace, PagesPlane, RenderPipelineDesc, SamplerDesc,
+ };
+ use super::{Handle, Platform};
+ use crate::core::raise::{OnFault, RaiseResult};
+@@ -596,6 +596,21 @@ pub trait GpuDevice<P: Platform>: Handle {
+         &self,
+         desc: &FullMeshRenderPipelineDesc<'_, P>,
+     ) -> Result<Option<P::RenderPipeline>, NsErrorText>;
++    /// Whether this platform makes tile render pipelines. Only the Metal platform offers them.
++    fn makes_tile_pipelines(&self) -> bool {
++        false
++    }
++    /// sel: newRenderPipelineStateWithTileDescriptor:options:reflection:error:.
++    fn new_tile_render_pipeline_state_full(
++        &self,
++        _desc: &FullTileRenderPipelineDesc<'_, P>,
++    ) -> Result<Option<P::RenderPipeline>, NsErrorText> {
++        Err(NsErrorText {
++            domain: "MTLLibraryErrorDomain".to_owned(),
++            code: 1,
++            description: "tile pipelines are unavailable on this platform".to_owned(),
++        })
++    }
+     /// sel: newComputePipelineStateWithDescriptor:options:reflection:error: — from a compute
+     /// pipeline descriptor made from the whole value `desc`, the graphics lane's, with no options
+     /// and a nil reflection. A raise inside it, and a refusal Metal answers with no `NSError`, die
+diff --git a/crates/reims-vgpu-vulkan/src/core/platform/values.rs b/crates/reims-vgpu-vulkan/src/core/platform/values.rs
+index 9cf1fc44ae27b9bc55b9db8cddda2432bc717a38..ff3d2a2baeb6046d2dc91bea6ffd41e707101698 100644
+--- a/crates/reims-vgpu-vulkan/src/core/platform/values.rs
++++ b/crates/reims-vgpu-vulkan/src/core/platform/values.rs
+@@ -798,6 +798,44 @@ impl<P: Platform> fmt::Debug for FullMeshRenderPipelineDesc<'_, P> {
+     }
+ }
+ 
++/// A whole `MTLTileRenderPipelineDescriptor` carried by the graphics lane.
++pub struct FullTileRenderPipelineDesc<'a, P: Platform> {
++    /// The descriptor's label, if set.
++    pub label: Option<&'a str>,
++    /// Its tile function.
++    pub tile: &'a P::Function,
++    /// Its colour attachment pixel formats, by index.
++    pub color_pixel_formats: Vec<(u64, u64)>,
++    /// Its raster sample count.
++    pub raster_sample_count: u64,
++    /// Whether a threadgroup matches the tile size.
++    pub threadgroup_size_matches_tile_size: bool,
++    /// The maximum total threads, or 0 to leave Metal's default.
++    pub max_total_threads_per_threadgroup: u64,
++    /// The tile stage's linked functions.
++    pub tile_linked: LinkedFunctionsDesc<P>,
++}
++
++impl<P: Platform> fmt::Debug for FullTileRenderPipelineDesc<'_, P> {
++    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        f.debug_struct("FullTileRenderPipelineDesc")
++            .field("label", &self.label)
++            .field("tile", &self.tile.id())
++            .field("color_pixel_formats", &self.color_pixel_formats)
++            .field("raster_sample_count", &self.raster_sample_count)
++            .field(
++                "threadgroup_size_matches_tile_size",
++                &self.threadgroup_size_matches_tile_size,
++            )
++            .field(
++                "max_total_threads_per_threadgroup",
++                &self.max_total_threads_per_threadgroup,
++            )
++            .field("tile_linked", &self.tile_linked)
++            .finish()
++    }
++}
++
+ /// A whole `MTLComputePipelineDescriptor`, as a value: what the graphics lane carries of a guest's
+ /// descriptor. Order: label, the compute function, whether the threadgroup size is a multiple of
+ /// the execution width, the maximum threads per threadgroup where set, the maximum call stack
+diff --git a/crates/reims-vgpu-vulkan/src/core/testkit/impls/device.rs b/crates/reims-vgpu-vulkan/src/core/testkit/impls/device.rs
+index 512abf31232a3ea7328aaa3882023a99d6bca843..cc79ae6042e38a4c3ee268bd437d2410e3b90082 100644
+--- a/crates/reims-vgpu-vulkan/src/core/testkit/impls/device.rs
++++ b/crates/reims-vgpu-vulkan/src/core/testkit/impls/device.rs
+@@ -28,8 +28,8 @@ use crate::core::platform::types::{
+ };
+ use crate::core::platform::values::{
+     ArgumentDesc, BufferDesc, DepthStencilDesc, FullComputePipelineDesc,
+-    FullMeshRenderPipelineDesc, FullRenderPipelineDesc, HeapDesc, HeapMade, IcbDesc, OptionSet,
+-    PagesInPlace, PagesPlane, RenderPipelineDesc, SamplerDesc,
++    FullMeshRenderPipelineDesc, FullRenderPipelineDesc, FullTileRenderPipelineDesc, HeapDesc,
++    HeapMade, IcbDesc, OptionSet, PagesInPlace, PagesPlane, RenderPipelineDesc, SamplerDesc,
+ };
+ use crate::core::platform::{HostRange, Platform};
+ use crate::core::raise::{OnFault, RaiseResult};
+@@ -159,6 +159,8 @@ pub struct DeviceModel {
+     /// What [`is_integrated`](GpuDevice::is_integrated) answers
+     /// ([`set_integrated`](Fk::set_integrated)).
+     pub integrated: bool,
++    /// Whether the platform makes tile render pipelines.
++    pub tile_pipelines: bool,
+ }
+ 
+ impl Default for DeviceModel {
+@@ -169,6 +171,7 @@ impl Default for DeviceModel {
+             caps: Arc::new(fake_caps()),
+             unified_memory: true,
+             integrated: true,
++            tile_pipelines: true,
+         }
+     }
+ }
+@@ -1025,6 +1028,28 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
+         ))
+     }
+ 
++    fn makes_tile_pipelines(&self) -> bool {
++        self.with_model(|m: &DeviceModel| m.tile_pipelines)
++    }
++
++    fn new_tile_render_pipeline_state_full(
++        &self,
++        desc: &FullTileRenderPipelineDesc<'_, FakePlatform>,
++    ) -> Result<Option<<FakePlatform as Platform>::RenderPipeline>, NsErrorText> {
++        fatal(self.make_or_error(
++            Policy::Fatal,
++            "newRenderPipelineStateWithTileDescriptor:options:reflection:error:",
++            vec![Arg::val(desc), Arg::U64(0)],
++            |w| {
++                Some(new_pipeline::<kind::RenderPipeline>(
++                    w,
++                    Space::RENDER_PIPELINE,
++                    None,
++                ))
++            },
++        ))
++    }
++
+     /// The whole value is the call's first argument, then the options (0). One refused for a
+     /// stage ([`Step::Stage`]) asks for the stage's fill at the make and notes it for the make's
+     /// caller ([`stage::refused_for`]), as the rt platform's make does, and answers
+@@ -1089,6 +1114,11 @@ impl Fk<kind::Device> {
+     pub fn set_integrated(&self, integrated: bool) {
+         self.with_model_mut(|m: &mut DeviceModel| m.integrated = integrated);
+     }
++
++    /// Sets whether the platform makes tile render pipelines.
++    pub fn set_tile_pipelines(&self, offered: bool) {
++        self.with_model_mut(|m: &mut DeviceModel| m.tile_pipelines = offered);
++    }
+ }
+ 
+ /// A new pipeline state with an index in `space` (`forced` when given).
+diff --git a/crates/reims-vgpu/src/graphics.rs b/crates/reims-vgpu/src/graphics.rs
+index c67038cf54ceec140ebe9bba1644a7443ea421c2..7e2352a73ef022fb06b79910eccb4e409df08d39 100644
+--- a/crates/reims-vgpu/src/graphics.rs
++++ b/crates/reims-vgpu/src/graphics.rs
+@@ -101,7 +101,7 @@ use reims_vgpu_graphics::wire::{
+     RGFX_FEATURE_SURFACE_CACHE_EVERY, RGFX_FEATURE_SURFACE_CACHE_REFUSED,
+     RGFX_FEATURE_SURFACE_DEFERRED, RGFX_FEATURE_SURFACE_DEFERRED_ASK,
+     RGFX_FEATURE_SURFACE_DEFERRED_CARRY, RGFX_FEATURE_SURFACE_ORDER, RGFX_FEATURE_SURFACE_PAGES,
+-    RGFX_FEATURE_SURFACE_REFILL, RGFX_FEATURE_TEXTURE_DID_MODIFY_DATA,
++    RGFX_FEATURE_SURFACE_REFILL, RGFX_FEATURE_TEXTURE_DID_MODIFY_DATA, RGFX_FEATURE_EXT_TILE_PIPELINES,
+     RGFX_FEATURE_UNCHANGING_PAGES, RGFX_FEATURE_UNSHARED_QUEUES, RGFX_FEATURE_UPLOADS_WRITTEN,
+     RGFX_FEATURE_VT_MESSAGES, RGFX_RESOURCE_ID_CHUNK, RGFX_RESOURCE_ID_CHUNKS, RGFX_SCANOUTS_SPAN,
+     RGFX_STATUS_INVALID_ARGUMENT, RGFX_STATUS_NOT_FOUND, RGFX_STATUS_OK, RGFX_STATUS_REFUSED,
+@@ -197,13 +197,13 @@ mod fault_walk;
+ #[cfg(any(any(target_os = "linux", target_os = "android"), windows, test))]
+ mod gather;
+ mod guest_drivers;
++#[cfg(all(target_os = "macos", feature = "metal"))]
++mod metal_window;
+ #[cfg(any(any(target_os = "linux", target_os = "android"), windows))]
+ mod nvidia;
+ mod present;
+ mod read;
+ mod rt_window;
+-#[cfg(all(target_os = "macos", feature = "metal"))]
+-mod metal_window;
+ mod sink;
+ mod slow_answers;
+ mod snapshot;
+@@ -1304,6 +1304,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
+                 }
+             }));
+             let answers = PipelineAnswers::open(gpu_device.pipeline_answers_identity().as_deref());
++            let tile_pipelines = gpu_device.makes_tile_pipelines();
+             let control = Arc::new(GraphicsControl {
+                 decoders: decoder.decoders(),
+                 device: gpu_device,
+@@ -1356,6 +1357,11 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
+                 | reims_vgpu_graphics::wire::RGFX_FEATURE_EXT_LINKED_SETS
+                 | RGFX_FEATURE_EXT_DISPLAY_RATE
+                 | RGFX_FEATURE_EXT_STOP_REQUEST
++                | if tile_pipelines {
++                    RGFX_FEATURE_EXT_TILE_PIPELINES
++                } else {
++                    0
++                }
+                 | if unified_memory && decoder.surface_pages_available() {
+                     RGFX_FEATURE_EXT_SURFACE_HOLD
+                 } else {
+@@ -2590,8 +2596,7 @@ struct DisplayHoldAnswers {
+     copied: Option<DrainAnswer>,
+ }
+ 
+-impl<P: Platform> DrawnPresents<P> {
+-}
++impl<P: Platform> DrawnPresents<P> {}
+ 
+ #[cfg(any(target_os = "android", target_os = "macos"))]
+ impl DisplayHold {
+@@ -3985,6 +3990,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
+             }
+             RGFX_CMD_RENDER_PIPELINE_CREATE
+             | RGFX_CMD_MESH_RENDER_PIPELINE_CREATE
++            | reims_vgpu_graphics::wire::RGFX_CMD_TILE_RENDER_PIPELINE_CREATE
+             | RGFX_CMD_COMPUTE_PIPELINE_CREATE => {
+                 let job = decoder.prepare_pipeline(&rec.bytes).map_err(|e| {
+                     log::error!(
+@@ -4182,6 +4188,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
+         match r#type {
+             RGFX_CMD_RENDER_PIPELINE_CREATE
+             | RGFX_CMD_MESH_RENDER_PIPELINE_CREATE
++            | reims_vgpu_graphics::wire::RGFX_CMD_TILE_RENDER_PIPELINE_CREATE
+             | RGFX_CMD_COMPUTE_PIPELINE_CREATE => {
+                 self.start_pipeline(poster, message);
+                 return;
+@@ -4828,6 +4835,17 @@ impl<P: ApiPlatform> GraphicsControl<P> {
+     /// ring 0 goes on meanwhile; its reply goes through `poster` when the compile has made its
+     /// answers, before its store ([`Self::compile`], [`Self::settle`]).
+     fn start_pipeline(self: &Arc<Self>, poster: &CompletionPoster, message: &[u8]) {
++        if RgfxMsgHeader::read_from_prefix(message).is_ok_and(|(h, _)| {
++            h.r#type == reims_vgpu_graphics::wire::RGFX_CMD_TILE_RENDER_PIPELINE_CREATE
++        }) && !self.device.makes_tile_pipelines()
++        {
++            let (_, seqno, obj_id) = message_identity(message);
++            if let Some(refused) = refused_reply(message) {
++                poster.post(refused.as_bytes());
++            }
++            self.create_waits.replied(obj_id, seqno);
++            return;
++        }
+         let prepared = entry::run(|_| {
+             let decoder = self
+                 .decoders
+@@ -7459,6 +7477,7 @@ fn pipeline_create_kind(ty: u32) -> &'static str {
+     match ty {
+         RGFX_CMD_RENDER_PIPELINE_CREATE => "render",
+         RGFX_CMD_MESH_RENDER_PIPELINE_CREATE => "mesh render",
++        reims_vgpu_graphics::wire::RGFX_CMD_TILE_RENDER_PIPELINE_CREATE => "tile render",
+         _ => "compute",
+     }
+ }
+diff --git a/crates/reims-vgpu/src/graphics/answers.rs b/crates/reims-vgpu/src/graphics/answers.rs
+index 41065e34668b6ac8d1b5ace6a626eba9e1e646ca..c9810f69dc2502eefbb7adef5831849ae65f7cd8 100644
+--- a/crates/reims-vgpu/src/graphics/answers.rs
++++ b/crates/reims-vgpu/src/graphics/answers.rs
+@@ -56,8 +56,9 @@ use std::io::{Read, Seek, SeekFrom, Write};
+ use std::path::{Path, PathBuf};
+ 
+ use reims_vgpu_graphics::wire::{
+-    RGFX_EVT_PIPELINE_REFLECTION, RGFX_PIPELINE_KIND_MESH, RGFX_PIPELINE_OK,
+-    RGFX_PIPELINE_REFLECT_KEYED, RGFX_PIPELINE_REFLECTION_KEY_OFFSET, RgfxPipelineReflection,
++    RGFX_EVT_PIPELINE_REFLECTION, RGFX_PIPELINE_KIND_MESH, RGFX_PIPELINE_KIND_TILE,
++    RGFX_PIPELINE_OK, RGFX_PIPELINE_REFLECT_KEYED, RGFX_PIPELINE_REFLECTION_KEY_OFFSET,
++    RgfxPipelineReflection,
+ };
+ use reims_vgpu_vulkan::core::num::ToUsize;
+ use reims_vgpu_vulkan::core::sync::Mutex;
+@@ -526,6 +527,7 @@ fn keepable(answer: &RgfxPipelineReflection) -> bool {
+         && answer.header.seqno == 0
+         && answer.status == RGFX_PIPELINE_OK
+         && answer.kind != RGFX_PIPELINE_KIND_MESH
++        && answer.kind != RGFX_PIPELINE_KIND_TILE
+         && answer.flags & RGFX_PIPELINE_REFLECT_KEYED != 0
+         && answer.obj_id == 0
+         && answer.gpu_resource_id == 0
+diff --git a/crates/reims-vgpu/src/graphics/create_waits.rs b/crates/reims-vgpu/src/graphics/create_waits.rs
+index d3cec0e127e3440aba61466fc3a4ab04b96e25eb..fc7462098800812490555f01eba32532d72d447c 100644
+--- a/crates/reims-vgpu/src/graphics/create_waits.rs
++++ b/crates/reims-vgpu/src/graphics/create_waits.rs
+@@ -32,7 +32,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
+ use reims_vgpu_graphics::SLOW_ANSWER_NS;
+ use reims_vgpu_graphics::wire::{
+     RGFX_CMD_COMPUTE_PIPELINE_CREATE, RGFX_CMD_MESH_RENDER_PIPELINE_CREATE,
+-    RGFX_CMD_RENDER_PIPELINE_CREATE,
++    RGFX_CMD_RENDER_PIPELINE_CREATE, RGFX_CMD_TILE_RENDER_PIPELINE_CREATE,
+ };
+ use reims_vgpu_vulkan::answer::{count_kind, count_kind_by};
+ use reims_vgpu_vulkan::core::sync::Mutex;
+@@ -63,6 +63,7 @@ pub(crate) fn is_create(r#type: u32) -> bool {
+         r#type,
+         RGFX_CMD_RENDER_PIPELINE_CREATE
+             | RGFX_CMD_MESH_RENDER_PIPELINE_CREATE
++            | RGFX_CMD_TILE_RENDER_PIPELINE_CREATE
+             | RGFX_CMD_COMPUTE_PIPELINE_CREATE
+     )
+ }
+diff --git a/crates/reims-vgpu/src/graphics/decode/fuzz.rs b/crates/reims-vgpu/src/graphics/decode/fuzz.rs
+index 12cc2e1367fd5fe78abad645e1213ed988824038..481aacd544f653928ce80e50aa8fcd9c05b93320 100644
+--- a/crates/reims-vgpu/src/graphics/decode/fuzz.rs
++++ b/crates/reims-vgpu/src/graphics/decode/fuzz.rs
+@@ -69,29 +69,30 @@ use reims_vgpu_graphics::wire::{
+     RGFX_CMD_SHARED_EVENT_SET_VALUE, RGFX_CMD_SHARED_EVENT_UNNAME, RGFX_CMD_SHARED_TEXTURE_IMPORT,
+     RGFX_CMD_SHARED_TEXTURE_NAME, RGFX_CMD_SHARED_TEXTURE_UNNAME, RGFX_CMD_SURFACE_PAGES,
+     RGFX_CMD_TEXTURE_CREATE, RGFX_CMD_TEXTURE_FROM_BUFFER, RGFX_CMD_TEXTURE_FROM_IOSURFACE,
+-    RGFX_CMD_TEXTURE_REPLACE_REGION, RGFX_CMD_TEXTURE_VIEW, RGFX_CMD_VIDEO_SESSION_CREATE,
+-    RGFX_CONTEXT_ALLOCATIONS_OFFSET, RGFX_CURSOR_SPAN, RGFX_EVT_CB_SCHEDULED,
+-    RGFX_LIBRARY_FLAG_KEYED, RGFX_LINKED_FUNCTIONS, RGFX_MANAGED_TEXTURE_LINEAR,
+-    RGFX_RATE_MAP_QUERY_COPY_PARAMETER_DATA, RGFX_RATE_MAP_QUERY_PHYSICAL_SIZE,
+-    RGFX_RATE_MAP_QUERY_PHYSICAL_TO_SCREEN, RGFX_RATE_MAP_QUERY_SCREEN_TO_PHYSICAL, RGFX_STATUS_OK,
+-    RGFX_SURFACE_NO_WRITERS, RGFX_SURFACE_PAGES_CACHED, RGFX_SURFACE_PAGES_PRIVATE,
+-    RGFX_TEXTURE_VIEW_SUBRANGE, RGFX_TEXTURE_VIEW_SWIZZLE, RGFX_VIDEO_CODEC_H264,
+-    RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_CODEC_VP9, RGFX_VIDEO_DECODE, RGFX_VIDEO_ENCODE,
+-    RGFX_YCBCR_MATRIX_NONE, RgfxArgumentDescriptor, RgfxArgumentLayoutQuery, RgfxBufferAtOffset,
+-    RgfxBufferCreate, RgfxBufferDidModifyRange, RgfxBufferEscaped, RgfxBufferManagedAtOffset,
+-    RgfxBufferOverHostMemory, RgfxBufferOverPages, RgfxBufferOverSurfacePages, RgfxCbScheduled,
+-    RgfxColorAttachmentDesc, RgfxComputePipelineCreate, RgfxDepthStencilCreate,
+-    RgfxDynamicLibraryCreate, RgfxFunctionHandleCreate, RgfxFunctionTableCreate,
+-    RgfxFunctionTableSet, RgfxHeapCreate, RgfxHeapOverHostMemory, RgfxHeapOverPages, RgfxIcbCreate,
+-    RgfxIcbWrite, RgfxLibraryCreate, RgfxLibraryFromRegion, RgfxLibraryLookup,
+-    RgfxLinearTextureFromBuffer, RgfxLinkedFunction, RgfxLinkedSetCreate, RgfxManagedBufferCreate,
+-    RgfxManagedTextureCreate, RgfxMeshRenderPipelineCreate, RgfxMsgHeader, RgfxObjectCreate,
+-    RgfxPageRun, RgfxPagesBufferAddress, RgfxQueueCreate, RgfxRateMapCreate, RgfxRateMapLayer,
+-    RgfxRateMapQuery, RgfxRenderPipelineCreate, RgfxSamplerCreate, RgfxSharedEventCreate,
+-    RgfxSharedEventImport, RgfxSharedEventName, RgfxSharedEventSetValue, RgfxStencilDescriptor,
+-    RgfxSurfaceFacts, RgfxSurfacePages, RgfxTextureCreate, RgfxTextureDescriptor,
+-    RgfxTextureFromBuffer, RgfxTextureFromIOSurface, RgfxTextureReplaceRegion, RgfxTextureView,
+-    RgfxVideoCodecCaps, RgfxVideoSessionCreate,
++    RGFX_CMD_TEXTURE_REPLACE_REGION, RGFX_CMD_TEXTURE_VIEW, RGFX_CMD_TILE_RENDER_PIPELINE_CREATE,
++    RGFX_CMD_VIDEO_SESSION_CREATE, RGFX_CONTEXT_ALLOCATIONS_OFFSET, RGFX_CURSOR_SPAN,
++    RGFX_EVT_CB_SCHEDULED, RGFX_LIBRARY_FLAG_KEYED, RGFX_LINKED_FUNCTIONS,
++    RGFX_MANAGED_TEXTURE_LINEAR, RGFX_RATE_MAP_QUERY_COPY_PARAMETER_DATA,
++    RGFX_RATE_MAP_QUERY_PHYSICAL_SIZE, RGFX_RATE_MAP_QUERY_PHYSICAL_TO_SCREEN,
++    RGFX_RATE_MAP_QUERY_SCREEN_TO_PHYSICAL, RGFX_STATUS_OK, RGFX_SURFACE_NO_WRITERS,
++    RGFX_SURFACE_PAGES_CACHED, RGFX_SURFACE_PAGES_PRIVATE, RGFX_TEXTURE_VIEW_SUBRANGE,
++    RGFX_TEXTURE_VIEW_SWIZZLE, RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_CODEC_VP9,
++    RGFX_VIDEO_DECODE, RGFX_VIDEO_ENCODE, RGFX_YCBCR_MATRIX_NONE, RgfxArgumentDescriptor,
++    RgfxArgumentLayoutQuery, RgfxBufferAtOffset, RgfxBufferCreate, RgfxBufferDidModifyRange,
++    RgfxBufferEscaped, RgfxBufferManagedAtOffset, RgfxBufferOverHostMemory, RgfxBufferOverPages,
++    RgfxBufferOverSurfacePages, RgfxCbScheduled, RgfxColorAttachmentDesc,
++    RgfxComputePipelineCreate, RgfxDepthStencilCreate, RgfxDynamicLibraryCreate,
++    RgfxFunctionHandleCreate, RgfxFunctionTableCreate, RgfxFunctionTableSet, RgfxHeapCreate,
++    RgfxHeapOverHostMemory, RgfxHeapOverPages, RgfxIcbCreate, RgfxIcbWrite, RgfxLibraryCreate,
++    RgfxLibraryFromRegion, RgfxLibraryLookup, RgfxLinearTextureFromBuffer, RgfxLinkedFunction,
++    RgfxLinkedSetCreate, RgfxManagedBufferCreate, RgfxManagedTextureCreate,
++    RgfxMeshRenderPipelineCreate, RgfxMsgHeader, RgfxObjectCreate, RgfxPageRun,
++    RgfxPagesBufferAddress, RgfxQueueCreate, RgfxRateMapCreate, RgfxRateMapLayer, RgfxRateMapQuery,
++    RgfxRenderPipelineCreate, RgfxSamplerCreate, RgfxSharedEventCreate, RgfxSharedEventImport,
++    RgfxSharedEventName, RgfxSharedEventSetValue, RgfxStencilDescriptor, RgfxSurfaceFacts,
++    RgfxSurfacePages, RgfxTextureCreate, RgfxTextureDescriptor, RgfxTextureFromBuffer,
++    RgfxTextureFromIOSurface, RgfxTextureReplaceRegion, RgfxTextureView,
++    RgfxTileRenderPipelineCreate, RgfxVideoCodecCaps, RgfxVideoSessionCreate,
+ };
+ use reims_vgpu_vulkan::core::memory::descriptor::{GuestPhysicalRange, MemoryMapDescriptor};
+ use reims_vgpu_vulkan::core::memory::map::MemoryMap;
+@@ -933,13 +934,14 @@ fn sized(mut m: Vec<u8>) -> Vec<u8> {
+ /// message names are rarely right at random. The fuzz seeds its messages with them well-formed
+ /// ([`seeded`]), over `setup`'s objects and video, so each is carried out, and later messages are
+ /// mutated from them.
+-const SEEDED: [u32; 37] = [
++const SEEDED: [u32; 38] = [
+     RGFX_CMD_TEXTURE_CREATE,
+     RGFX_CMD_BUFFER_AT_OFFSET,
+     RGFX_CMD_TEXTURE_FROM_BUFFER,
+     RGFX_CMD_RENDER_PIPELINE_CREATE,
+     RGFX_CMD_COMPUTE_PIPELINE_CREATE,
+     RGFX_CMD_MESH_RENDER_PIPELINE_CREATE,
++    RGFX_CMD_TILE_RENDER_PIPELINE_CREATE,
+     RGFX_CMD_LINKED_SET_CREATE,
+     // Over the guest's own memory: its pages, its surfaces and its pool.
+     RGFX_CMD_BUFFER_OVER_PAGES,
+@@ -1122,6 +1124,25 @@ fn seeded(rng: &mut Rng, made: &Made) -> Vec<u8> {
+         }
+         .as_bytes()
+         .to_vec(),
++        RGFX_CMD_TILE_RENDER_PIPELINE_CREATE => {
++            let head = size_of::<RgfxTileRenderPipelineCreate>();
++            let (spans, names) = tail(head, &[b"tmain"]);
++            let mut m = RgfxTileRenderPipelineCreate {
++                header: header(r#type, 0),
++                obj_id,
++                library_obj_id: LIBRARY,
++                name_offset: spans[0].0,
++                name_len: spans[0].1,
++                raster_sample_count: 1,
++                color_attachment_count: 1,
++                color_pixel_formats: [80, 0, 0, 0, 0, 0, 0, 0],
++                ..RgfxTileRenderPipelineCreate::default()
++            }
++            .as_bytes()
++            .to_vec();
++            m.extend_from_slice(&names);
++            m
++        }
+         RGFX_CMD_MESH_RENDER_PIPELINE_CREATE => {
+             let head = size_of::<RgfxMeshRenderPipelineCreate>();
+             let (spans, names) = tail(head, &[b"mmain", b"fmain"]);
+diff --git a/crates/reims-vgpu/src/graphics/decode/mod.rs b/crates/reims-vgpu/src/graphics/decode/mod.rs
+index fe12f69600421085a19164ae40113a20d83c3b6e..5449ed7e272d3f3e954939a52cc605c86e25f9a5 100644
+--- a/crates/reims-vgpu/src/graphics/decode/mod.rs
++++ b/crates/reims-vgpu/src/graphics/decode/mod.rs
+@@ -119,28 +119,29 @@ use reims_vgpu_graphics::wire::{
+     RGFX_CMD_SAMPLER_CREATE, RGFX_CMD_SHARED_EVENT_CREATE, RGFX_CMD_SHARED_EVENT_SET_VALUE,
+     RGFX_CMD_SHARED_TEXTURE_CREATE, RGFX_CMD_TEXTURE_CREATE, RGFX_CMD_TEXTURE_DID_MODIFY_DATA,
+     RGFX_CMD_TEXTURE_FROM_BUFFER, RGFX_CMD_TEXTURE_FROM_IOSURFACE, RGFX_CMD_TEXTURE_REPLACE_REGION,
+-    RGFX_CMD_TEXTURE_VIEW, RGFX_CMD_VIDEO_SESSION_CREATE, RGFX_COMPUTE_PIPELINE_OPENCL_MODE,
+-    RGFX_COMPUTE_PIPELINE_SUPPORT_ICB, RGFX_COMPUTE_PIPELINE_TG_MULTIPLE_OF_EXEC_WIDTH,
+-    RGFX_CONTEXT_ALLOCATIONS_OFFSET, RGFX_CONTEXT_OBJ_ID_SHIFT, RGFX_CURSOR_SPAN,
+-    RGFX_EVT_PIPELINE_REFLECTION, RGFX_EVT_SAMPLER_STATE, RGFX_EVT_SIZE_AND_ALIGN,
+-    RGFX_LINKED_BINARY_FUNCTIONS, RGFX_LINKED_FUNCTIONS, RGFX_LINKED_GROUP,
+-    RGFX_LINKED_PRIVATE_FUNCTIONS, RGFX_LINKED_SET,
++    RGFX_CMD_TEXTURE_VIEW, RGFX_CMD_TILE_RENDER_PIPELINE_CREATE, RGFX_CMD_VIDEO_SESSION_CREATE,
++    RGFX_COMPUTE_PIPELINE_OPENCL_MODE, RGFX_COMPUTE_PIPELINE_SUPPORT_ICB,
++    RGFX_COMPUTE_PIPELINE_TG_MULTIPLE_OF_EXEC_WIDTH, RGFX_CONTEXT_ALLOCATIONS_OFFSET,
++    RGFX_CONTEXT_OBJ_ID_SHIFT, RGFX_CURSOR_SPAN, RGFX_EVT_PIPELINE_REFLECTION,
++    RGFX_EVT_SAMPLER_STATE, RGFX_EVT_SIZE_AND_ALIGN, RGFX_LINKED_BINARY_FUNCTIONS,
++    RGFX_LINKED_FUNCTIONS, RGFX_LINKED_GROUP, RGFX_LINKED_PRIVATE_FUNCTIONS, RGFX_LINKED_SET,
+     RGFX_MESH_PIPELINE_MESH_TG_MULTIPLE_OF_EXEC_WIDTH,
+     RGFX_MESH_PIPELINE_OBJECT_TG_MULTIPLE_OF_EXEC_WIDTH, RGFX_PAGE_RUN_ZEROS,
+     RGFX_PIPELINE_KIND_COMPUTE, RGFX_PIPELINE_KIND_MESH, RGFX_PIPELINE_KIND_RENDER,
+-    RGFX_PIPELINE_OK, RGFX_PIPELINE_REFLECT_KEYED, RGFX_PIPELINE_REFLECT_SUPPORT_ICB,
+-    RGFX_PIPELINE_REFLECT_THREADGROUP_MATCHES_TILE, RGFX_PIPELINE_REFUSED,
+-    RGFX_PRIVATE_RENDER_DEPTH_STENCIL_WRITE_DISABLED, RGFX_PRIVATE_RENDER_LOGIC_OPERATION,
+-    RGFX_PRIVATE_RENDER_OPENGL_MODE, RGFX_PRIVATE_RENDER_SAMPLE_COVERAGE_INVERT,
+-    RGFX_RENDER_PIPELINE_ALPHA_TO_COVERAGE, RGFX_RENDER_PIPELINE_ALPHA_TO_ONE,
+-    RGFX_RENDER_PIPELINE_PRIVATE_STATE, RGFX_RENDER_PIPELINE_RASTERIZATION_ENABLED,
+-    RGFX_RENDER_PIPELINE_SUPPORT_ICB, RGFX_RENDER_PIPELINE_TESSELLATION_FACTOR_SCALE,
+-    RGFX_RESOURCE_ID_CHUNK, RGFX_RESOURCE_ID_LIMIT, RGFX_RESOURCE_ID_SMALL_CHUNK,
+-    RGFX_RESOURCE_ID_SMALL_CHUNKS, RGFX_SAMPLER_CREATE_EXT_OFFSET, RGFX_STATUS_CACHE,
+-    RGFX_STATUS_INVALID_ARGUMENT, RGFX_STATUS_OK, RGFX_STATUS_REFUSED, RGFX_SURFACE_FACTS_OFFSET,
+-    RGFX_SURFACE_NO_WRITERS, RGFX_SURFACE_PAGES_ASK_CACHE, RGFX_SURFACE_PAGES_ATTACH,
+-    RGFX_SURFACE_PAGES_CACHED, RGFX_SURFACE_PAGES_COPY_ON_WRITE, RGFX_SURFACE_PAGES_DEFERRED,
+-    RGFX_SURFACE_PAGES_PRIVATE, RGFX_SURFACE_PAGES_READ_ONLY, RGFX_SURFACE_PAGES_UNCHANGING,
++    RGFX_PIPELINE_KIND_TILE, RGFX_PIPELINE_OK, RGFX_PIPELINE_REFLECT_KEYED,
++    RGFX_PIPELINE_REFLECT_SUPPORT_ICB, RGFX_PIPELINE_REFLECT_THREADGROUP_MATCHES_TILE,
++    RGFX_PIPELINE_REFUSED, RGFX_PRIVATE_RENDER_DEPTH_STENCIL_WRITE_DISABLED,
++    RGFX_PRIVATE_RENDER_LOGIC_OPERATION, RGFX_PRIVATE_RENDER_OPENGL_MODE,
++    RGFX_PRIVATE_RENDER_SAMPLE_COVERAGE_INVERT, RGFX_RENDER_PIPELINE_ALPHA_TO_COVERAGE,
++    RGFX_RENDER_PIPELINE_ALPHA_TO_ONE, RGFX_RENDER_PIPELINE_PRIVATE_STATE,
++    RGFX_RENDER_PIPELINE_RASTERIZATION_ENABLED, RGFX_RENDER_PIPELINE_SUPPORT_ICB,
++    RGFX_RENDER_PIPELINE_TESSELLATION_FACTOR_SCALE, RGFX_RESOURCE_ID_CHUNK, RGFX_RESOURCE_ID_LIMIT,
++    RGFX_RESOURCE_ID_SMALL_CHUNK, RGFX_RESOURCE_ID_SMALL_CHUNKS, RGFX_SAMPLER_CREATE_EXT_OFFSET,
++    RGFX_STATUS_CACHE, RGFX_STATUS_INVALID_ARGUMENT, RGFX_STATUS_OK, RGFX_STATUS_REFUSED,
++    RGFX_SURFACE_FACTS_OFFSET, RGFX_SURFACE_NO_WRITERS, RGFX_SURFACE_PAGES_ASK_CACHE,
++    RGFX_SURFACE_PAGES_ATTACH, RGFX_SURFACE_PAGES_CACHED, RGFX_SURFACE_PAGES_COPY_ON_WRITE,
++    RGFX_SURFACE_PAGES_DEFERRED, RGFX_SURFACE_PAGES_PRIVATE, RGFX_SURFACE_PAGES_READ_ONLY,
++    RGFX_SURFACE_PAGES_UNCHANGING, RGFX_TILE_PIPELINE_THREADGROUP_MATCHES_TILE,
+     RGFX_YCBCR_MATRIX_DCI_P3, RGFX_YCBCR_MATRIX_ITU_R_601_4, RGFX_YCBCR_MATRIX_ITU_R_709_2,
+     RGFX_YCBCR_MATRIX_ITU_R_2020, RGFX_YCBCR_MATRIX_NONE, RGFX_YCBCR_MATRIX_OTHER,
+     RGFX_YCBCR_MATRIX_P3_D65, RGFX_YCBCR_MATRIX_SMPTE_240M_1995, RgfxBufferAtOffset,
+@@ -156,7 +157,8 @@ use reims_vgpu_graphics::wire::{
+     RgfxSharedEventSetValue, RgfxSizeAndAlign, RgfxStencilDescriptor, RgfxSurfaceFacts,
+     RgfxSurfacePages, RgfxSurfacePagesLayout, RgfxSurfaceWriter, RgfxSurfaceWriters,
+     RgfxTextureCreate, RgfxTextureDescriptor, RgfxTextureDidModifyData, RgfxTextureFromBuffer,
+-    RgfxTextureFromIOSurface, RgfxVertexAttribute, RgfxVertexBufferLayout, RgfxVideoSessionCreate,
++    RgfxTextureFromIOSurface, RgfxTileRenderPipelineCreate, RgfxVertexAttribute,
++    RgfxVertexBufferLayout, RgfxVideoSessionCreate,
+ };
+ use reims_vgpu_video::core::device_memory::{DeviceMemory, MemoryLife};
+ use reims_vgpu_vulkan::core::host::HostPtr;
+@@ -175,9 +177,10 @@ use reims_vgpu_vulkan::core::platform::types::{MtlSize, Swizzle};
+ use reims_vgpu_vulkan::core::platform::values::{
+     AttributeDesc, BufferDesc, BufferLayoutDesc, ColorAttachmentDesc, DepthStencilDesc,
+     DynamicLibrariesDesc, FullComputePipelineDesc, FullMeshRenderPipelineDesc,
+-    FullRenderPipelineDesc, HeapDesc, LinkedFunctionsDesc, OptionSet, PagesAccess, PagesInPlace,
+-    PagesPlane, PrivateRenderDesc, SamplerDesc, StageInputDesc, StencilDesc, SurfaceFacts,
+-    SurfaceMatrix, SurfacePlane, TessellationDesc, TextureDesc, VertexDesc,
++    FullRenderPipelineDesc, FullTileRenderPipelineDesc, HeapDesc, LinkedFunctionsDesc, OptionSet,
++    PagesAccess, PagesInPlace, PagesPlane, PrivateRenderDesc, SamplerDesc, StageInputDesc,
++    StencilDesc, SurfaceFacts, SurfaceMatrix, SurfacePlane, TessellationDesc, TextureDesc,
++    VertexDesc,
+ };
+ use reims_vgpu_vulkan::core::platform::{Handle, HostRange, Platform};
+ use reims_vgpu_vulkan::core::raise::{OnFault, Raise, RaiseResult, refusals};
+@@ -6086,6 +6089,7 @@ impl<P: Platform> GraphicsDecoder<P> {
+             }
+             RGFX_CMD_RENDER_PIPELINE_CREATE
+             | RGFX_CMD_MESH_RENDER_PIPELINE_CREATE
++            | RGFX_CMD_TILE_RENDER_PIPELINE_CREATE
+             | RGFX_CMD_COMPUTE_PIPELINE_CREATE => self.decode_pipeline(device, message),
+             RGFX_CMD_COMMAND_BUFFER => {
+                 let drain = self.command_buffer_drain();
+@@ -6598,6 +6602,15 @@ impl<P: Platform> GraphicsDecoder<P> {
+         device: &P::Device,
+         message: &[u8],
+     ) -> RaiseResult<Result<(), DecodeError>> {
++        if read::<RgfxMsgHeader>(message)
++            .is_some_and(|h| h.r#type == RGFX_CMD_TILE_RENDER_PIPELINE_CREATE)
++            && !device.makes_tile_pipelines()
++        {
++            if let (Some(sink), Some(refused)) = (&self.sinks.reflection, refused_reply(message)) {
++                sink(PipelineReply::of(refused));
++            }
++            return Ok(Err(DecodeError::UnknownCommand));
++        }
+         let job = match self.prepare_pipeline(message) {
+             Ok(job) => job,
+             Err(e) => {
+@@ -6714,6 +6727,9 @@ impl<P: Platform> GraphicsDecoder<P> {
+         if header.r#type == RGFX_CMD_MESH_RENDER_PIPELINE_CREATE {
+             return self.prepare_mesh_pipeline(message);
+         }
++        if header.r#type == RGFX_CMD_TILE_RENDER_PIPELINE_CREATE {
++            return self.prepare_tile_pipeline(message);
++        }
+         let m = read::<RgfxRenderPipelineCreate>(message).ok_or(DecodeError::Malformed)?;
+         if m.vertex_library_obj_id == 0 && m.vertex_name_len == 0 {
+             return Err(DecodeError::NoFunction);
+@@ -6791,6 +6807,57 @@ impl<P: Platform> GraphicsDecoder<P> {
+     /// pipeline with no object stage), and likewise for its fragment function (one that does not
+     /// rasterize); one with no mesh function is [`DecodeError::Malformed`], as the bundle ends
+     /// the process at such a descriptor before posting it, as Metal does.
++    fn prepare_tile_pipeline(&self, message: &[u8]) -> Result<PipelineJob<P>, DecodeError> {
++        let m = read::<RgfxTileRenderPipelineCreate>(message).ok_or(DecodeError::Malformed)?;
++        if m.library_obj_id == 0 && m.name_len == 0 {
++            return Err(DecodeError::NoFunction);
++        }
++        let library = self.library_ref(m.library_obj_id)?;
++        let name = str_tail(message, m.name_offset, m.name_len).ok_or(DecodeError::Malformed)?;
++        let constants = constants_tail(message, m.constants_offset, m.constant_count)
++            .ok_or(DecodeError::Malformed)?;
++        let label = (m.label_len != 0)
++            .then(|| str_tail(message, m.label_offset, m.label_len).map(str::to_owned))
++            .flatten()
++            .or_else(|| (m.label_len == 0).then(String::new))
++            .ok_or(DecodeError::Malformed)?;
++        let in_use = usize::try_from(m.color_attachment_count)
++            .ok()
++            .filter(|&n| n <= m.color_pixel_formats.len())
++            .ok_or(DecodeError::Malformed)?;
++        let colors = m.color_pixel_formats[..in_use]
++            .iter()
++            .zip(0u64..)
++            .map(|(&format, index)| (index, u64::from(format)))
++            .collect();
++        let linked = self.linked_tail(message, m.linked_offset, m.linked_count)?;
++        let what = format!(
++            "tile render {} ({} linked)",
++            self.function_key(m.library_obj_id, name, &constants),
++            linked.len()
++        );
++        Ok(PipelineJob {
++            obj_id: m.obj_id,
++            seqno: m.header.seqno,
++            seen_from: self.table_clock(m.obj_id),
++            key: None,
++            what,
++            shape: PipelineShape::Tile {
++                library,
++                name: name.to_owned(),
++                constants,
++                label: (!label.is_empty()).then_some(label),
++                linked,
++                colors,
++                raster_sample_count: u64::from(m.raster_sample_count),
++                threadgroup_size_matches_tile_size: m.flags
++                    & RGFX_TILE_PIPELINE_THREADGROUP_MATCHES_TILE
++                    != 0,
++                max_total_threads_per_threadgroup: u64::from(m.max_total_threads_per_threadgroup),
++            },
++        })
++    }
++
+     fn prepare_mesh_pipeline(&self, message: &[u8]) -> Result<PipelineJob<P>, DecodeError> {
+         let m = read::<RgfxMeshRenderPipelineCreate>(message).ok_or(DecodeError::Malformed)?;
+         let stage = |library: u64, (name_offset, name_len): (u32, u32), (at, count): (u32, u32)| {
+@@ -7021,6 +7088,7 @@ impl<P: Platform> GraphicsDecoder<P> {
+             ObjHandle::Refused(refused::Refused::of(match compiled.reflection.kind {
+                 RGFX_PIPELINE_KIND_COMPUTE => RGFX_CMD_COMPUTE_PIPELINE_CREATE,
+                 RGFX_PIPELINE_KIND_MESH => RGFX_CMD_MESH_RENDER_PIPELINE_CREATE,
++                RGFX_PIPELINE_KIND_TILE => RGFX_CMD_TILE_RENDER_PIPELINE_CREATE,
+                 _ => RGFX_CMD_RENDER_PIPELINE_CREATE,
+             }))
+         });
+@@ -7104,6 +7172,7 @@ impl<P: Platform> PipelineJob<P> {
+         match self.shape {
+             PipelineShape::Render { .. } => RGFX_PIPELINE_KIND_RENDER,
+             PipelineShape::Mesh(_) => RGFX_PIPELINE_KIND_MESH,
++            PipelineShape::Tile { .. } => RGFX_PIPELINE_KIND_TILE,
+             PipelineShape::Compute { .. } => RGFX_PIPELINE_KIND_COMPUTE,
+         }
+     }
+@@ -7123,6 +7192,17 @@ enum PipelineShape<P: Platform> {
+         fields: RenderFields,
+     },
+     Mesh(Box<MeshShape<P>>),
++    Tile {
++        library: LibraryRef<P>,
++        name: String,
++        constants: Vec<FunctionConstant>,
++        label: Option<String>,
++        linked: Vec<LinkedRef<P>>,
++        colors: Vec<(u64, u64)>,
++        raster_sample_count: u64,
++        threadgroup_size_matches_tile_size: bool,
++        max_total_threads_per_threadgroup: u64,
++    },
+     Compute {
+         library: LibraryRef<P>,
+         name: String,
+@@ -7712,6 +7792,14 @@ impl<P: Platform> PipelineJob<P> {
+                 out.extend(linked("mesh-linked", mesh_linked));
+                 out.extend(linked("fragment-linked", fragment_linked));
+             }
++            PipelineShape::Tile {
++                constants,
++                linked: refs,
++                ..
++            } => {
++                out.push(("tile", constants.clone()));
++                out.extend(linked("tile-linked", refs));
++            }
+             PipelineShape::Compute {
+                 constants,
+                 linked: refs,
+@@ -7823,6 +7911,46 @@ pub(crate) fn compile_pipeline<P: Platform>(
+                 Err(e) => refused(format!("the platform answered an error: {}", e.description)),
+             })
+         }
++        PipelineShape::Tile {
++            library,
++            name,
++            constants,
++            label,
++            linked,
++            colors,
++            raster_sample_count,
++            threadgroup_size_matches_tile_size,
++            max_total_threads_per_threadgroup,
++        } => {
++            let Some(library) = library.resolve() else {
++                return Ok(refused(no_library("tile")));
++            };
++            let Some(tile) = stage_function::<P>(&library, &name, &constants)? else {
++                return Ok(refused(no_function("tile")));
++            };
++            let linked = match linked_functions::<P>(linked)? {
++                Ok(linked) => linked,
++                Err(reason) => return Ok(refused(reason)),
++            };
++            let desc = FullTileRenderPipelineDesc::<P> {
++                label: label.as_deref(),
++                tile: &tile,
++                color_pixel_formats: colors,
++                raster_sample_count,
++                threadgroup_size_matches_tile_size,
++                max_total_threads_per_threadgroup,
++                tile_linked: linked,
++            };
++            Ok(match device.new_tile_render_pipeline_state_full(&desc) {
++                Ok(Some(pipeline)) => {
++                    let mut reflection = render_reflection::<P>(&pipeline, seqno, obj_id);
++                    reflection.kind = RGFX_PIPELINE_KIND_TILE;
++                    CompiledPipeline::made(obj_id, ObjHandle::RenderPipeline(pipeline), reflection)
++                }
++                Ok(None) => refused("the platform answered nil".to_owned()),
++                Err(e) => refused(format!("the platform answered an error: {}", e.description)),
++            })
++        }
+         PipelineShape::Mesh(shape) => {
+             let MeshShape {
+                 object,
+@@ -7998,6 +8126,7 @@ pub(crate) fn refused_reply(message: &[u8]) -> Option<RgfxPipelineReflection> {
+     let kind = match header.r#type {
+         RGFX_CMD_RENDER_PIPELINE_CREATE => RGFX_PIPELINE_KIND_RENDER,
+         RGFX_CMD_MESH_RENDER_PIPELINE_CREATE => RGFX_PIPELINE_KIND_MESH,
++        RGFX_CMD_TILE_RENDER_PIPELINE_CREATE => RGFX_PIPELINE_KIND_TILE,
+         _ => RGFX_PIPELINE_KIND_COMPUTE,
+     };
+     Some(refused_reflection(obj_id, header.seqno, kind))
+@@ -12133,6 +12262,83 @@ mod tests {
+         bytes
+     }
+ 
++    fn tile_create(obj_id: u64) -> Vec<u8> {
++        let head = size_of::<RgfxTileRenderPipelineCreate>();
++        let name = b"tk";
++        let total = (head + name.len()).next_multiple_of(8);
++        let m = RgfxTileRenderPipelineCreate {
++            header: RgfxMsgHeader {
++                r#type: RGFX_CMD_TILE_RENDER_PIPELINE_CREATE,
++                size: total as u32,
++                seqno: 5,
++            },
++            obj_id,
++            library_obj_id: 1,
++            name_offset: head as u32,
++            name_len: name.len() as u32,
++            raster_sample_count: 1,
++            color_attachment_count: 1,
++            color_pixel_formats: [80, 0, 0, 0, 0, 0, 0, 0],
++            max_total_threads_per_threadgroup: 128,
++            flags: RGFX_TILE_PIPELINE_THREADGROUP_MATCHES_TILE,
++            ..RgfxTileRenderPipelineCreate::default()
++        };
++        let mut bytes = m.as_bytes().to_vec();
++        bytes.extend_from_slice(name);
++        bytes.resize(total, 0);
++        bytes
++    }
++
++    #[test]
++    fn a_tile_render_create_reaches_the_tile_creator_and_answers_its_kind() {
++        let (p, mut dec, replies) = pipeline_decoder();
++        let device = p.device();
++        assert_eq!(dec.decode(&device, &tile_create(100)).unwrap(), Ok(()));
++        let calls = p
++            .call_log()
++            .calls_to("newRenderPipelineStateWithTileDescriptor:options:reflection:error:");
++        let Arg::Val(logged) = &calls[0].args[0] else {
++            panic!("{:?}", calls[0].args);
++        };
++        assert!(
++            logged.contains("color_pixel_formats: [(0, 80)]"),
++            "{logged}"
++        );
++        assert!(
++            logged.contains("max_total_threads_per_threadgroup: 128"),
++            "{logged}"
++        );
++        assert!(
++            logged.contains("threadgroup_size_matches_tile_size: true"),
++            "{logged}"
++        );
++        assert_eq!(replies.lock()[0].kind, RGFX_PIPELINE_KIND_TILE);
++        assert_eq!(replies.lock()[0].status, RGFX_PIPELINE_OK);
++        assert_eq!(
++            dec.decode(&device, &tile_create(101)[..32]).unwrap(),
++            Err(DecodeError::Malformed)
++        );
++    }
++
++    /// Without the platform feature, tile creation is unknown and never reaches a creator.
++    #[test]
++    fn a_tile_render_create_without_the_feature_is_unknown() {
++        let (p, mut dec, replies) = pipeline_decoder();
++        let device = p.device();
++        device.set_tile_pipelines(false);
++        assert_eq!(
++            dec.decode(&device, &tile_create(100)).unwrap(),
++            Err(DecodeError::UnknownCommand)
++        );
++        assert!(
++            p.call_log()
++                .calls_to("newRenderPipelineStateWithTileDescriptor:options:reflection:error:")
++                .is_empty()
++        );
++        assert_eq!(replies.lock()[0].kind, RGFX_PIPELINE_KIND_TILE);
++        assert_eq!(replies.lock()[0].status, RGFX_PIPELINE_REFUSED);
++    }
++
+     /// A mesh render pipeline create reaches the platform's mesh creator with its descriptor, and
+     /// is answered with its reflection of the mesh kind and, after it, the state's mesh limits,
+     /// the reply's size counting them; an unbounded grid is the wire's highest. A create naming
+diff --git a/crates/reims-vgpu/src/graphics/decode/refused.rs b/crates/reims-vgpu/src/graphics/decode/refused.rs
+index 6b12f68ad8c9000b6e8ded768f8042199f3e5f04..bac62beaca1bd70f97208892331d6689d3979a0b 100644
+--- a/crates/reims-vgpu/src/graphics/decode/refused.rs
++++ b/crates/reims-vgpu/src/graphics/decode/refused.rs
+@@ -49,7 +49,7 @@ use reims_vgpu_graphics::wire::{
+     RGFX_CMD_MESH_RENDER_PIPELINE_CREATE, RGFX_CMD_RENDER_PIPELINE_CREATE, RGFX_CMD_SAMPLER_CREATE,
+     RGFX_CMD_SHARED_EVENT_CREATE, RGFX_CMD_SHARED_TEXTURE_CREATE, RGFX_CMD_TEXTURE_CREATE,
+     RGFX_CMD_TEXTURE_FROM_BUFFER, RGFX_CMD_TEXTURE_FROM_IOSURFACE, RGFX_CMD_TEXTURE_VIEW,
+-    RGFX_CMD_VIDEO_SESSION_CREATE, RgfxObjectCreate,
++    RGFX_CMD_TILE_RENDER_PIPELINE_CREATE, RGFX_CMD_VIDEO_SESSION_CREATE, RgfxObjectCreate,
+ };
+ use reims_vgpu_vulkan::core::raise::{Origin, Raise, RaiseResult};
+ 
+@@ -215,6 +215,7 @@ pub(crate) fn posted_create(message: &[u8]) -> Option<(u32, u64)> {
+             | RGFX_CMD_LINKED_SET_CREATE
+             | RGFX_CMD_RENDER_PIPELINE_CREATE
+             | RGFX_CMD_MESH_RENDER_PIPELINE_CREATE
++            | RGFX_CMD_TILE_RENDER_PIPELINE_CREATE
+             | RGFX_CMD_COMPUTE_PIPELINE_CREATE
+     );
+     (posted && m.obj_id != 0).then_some((kind, m.obj_id))
+@@ -536,6 +537,7 @@ mod tests {
+             RGFX_CMD_SHARED_EVENT_CREATE,
+             RGFX_CMD_RENDER_PIPELINE_CREATE,
+             RGFX_CMD_MESH_RENDER_PIPELINE_CREATE,
++            RGFX_CMD_TILE_RENDER_PIPELINE_CREATE,
+             RGFX_CMD_LINKED_SET_CREATE,
+         ] {
+             assert_eq!(posted_create(&create(kind, 5)), Some((kind, 5)));
+diff --git a/crates/reims-vgpu/src/graphics/decode/surface_cache.rs b/crates/reims-vgpu/src/graphics/decode/surface_cache.rs
+index e49e8829626882511ccfdf0b8351a4ca979e191d..7c157ba59dd6d6570c61f70ea118f741cdedcbca 100644
+--- a/crates/reims-vgpu/src/graphics/decode/surface_cache.rs
++++ b/crates/reims-vgpu/src/graphics/decode/surface_cache.rs
+@@ -4758,7 +4758,11 @@ impl<P: Platform> SurfaceCaches<P> {
+     fn maker(&self) -> CacheMaker {
+         CacheMaker {
+             exportable: self.exportable,
+-            storage: if self.shared { STORAGE_SHARED } else { STORAGE_PRIVATE },
++            storage: if self.shared {
++                STORAGE_SHARED
++            } else {
++                STORAGE_PRIVATE
++            },
+             dma_buf: self.dma_buf,
+             #[cfg(windows)]
+             drawn: self.drawn.is_some(),
+@@ -9240,9 +9244,7 @@ impl CacheMaker {
+         // In the per-shape form no texture lies over the buffer, which holds its memory from its
+         // first use alone ("Deferred memory").
+         let made = match layout {
+-            _ if self.shaped => {
+-                device.new_deferred_buffer_of_length(ON, length, self.storage)?
+-            }
++            _ if self.shaped => device.new_deferred_buffer_of_length(ON, length, self.storage)?,
+             Some(_) => {
+                 let made = device.new_buffer_of_length_padding_unobserved(
+                     ON,
+diff --git a/guest/bundle/src/RgfxCommandObjects.h b/guest/bundle/src/RgfxCommandObjects.h
+index 4feef5e6014a3c8d877dfe904f867b640d2600e6..f5f98631ffe5d15b7d472bc81a7a6f817f29b6d3 100644
+--- a/guest/bundle/src/RgfxCommandObjects.h
++++ b/guest/bundle/src/RgfxCommandObjects.h
+@@ -271,6 +271,7 @@ NS_ASSUME_NONNULL_BEGIN
+ /// takes the object and mesh stages' commands.
+ @protocol RgfxMeshPipelineDevice
+ - (BOOL)rgfxMakesMeshPipelines;
++- (BOOL)rgfxMakesTilePipelines;
+ @end
+ 
+ /// A render command encoder: each selector forwards to the matching RgfxEncoder
+@@ -278,6 +279,10 @@ NS_ASSUME_NONNULL_BEGIN
+ /// command buffer when it vends the encoder; `endEncoding` writes RGFX_OP_ENCODER_END
+ /// — unless this encoder belongs to a parallel render encoder, which owns the framing.
+ @interface RgfxRenderCommandEncoder : NSObject <MTLRenderCommandEncoder>
++/// Tile dispatches over a region, as the host's render encoder SPI takes them.
++- (void)dispatchThreadsPerTile:(MTLSize)threadsPerTile inRegion:(MTLRegion)region;
++- (void)dispatchThreadsPerTile:(MTLSize)threadsPerTile inRegion:(MTLRegion)region
++    withRenderTargetArrayIndex:(uint32_t)renderTargetArrayIndex;
+ /// The render encoder SPI the system's GL renderer sends after it clears the depth or the stencil
+ /// attachment with a draw, which Metal's x86 encoders answer (measured: macOS 26.7.1, an AMD 5300M
+ /// and an Intel 630, with no change to the pass): marks for the driver's own clear state, which the
+@@ -295,6 +300,8 @@ NS_ASSUME_NONNULL_BEGIN
+ /// Whether the object and mesh stages' commands are sent, as the device answers at the encoder's
+ /// making (a unit test's encoder has no device).
+ - (void)rgfxSetMeshPipelines:(BOOL)meshes;
++/// Whether tile dispatches are sent on this encoder.
++- (void)rgfxSetTilePipelines:(BOOL)tiles;
+ @end
+ 
+ /// A compute command encoder: each selector forwards to the matching RgfxEncoder
+diff --git a/guest/bundle/src/RgfxCommandObjects.mm b/guest/bundle/src/RgfxCommandObjects.mm
+index 37462f1f6a695a7cca62fa4437bb7ca0805f43ba..d6af3aa746d3b669f68ec437e3ff9085c85084cf 100644
+--- a/guest/bundle/src/RgfxCommandObjects.mm
++++ b/guest/bundle/src/RgfxCommandObjects.mm
+@@ -4162,10 +4162,12 @@ @implementation RgfxRenderCommandEncoder {
+ 	RgfxSurfaceBindings _fragmentSurfaces;
+ 	RgfxSurfaceBindings _objectSurfaces;
+ 	RgfxSurfaceBindings _meshSurfaces;
++	RgfxSurfaceBindings _tileSurfaces;
+ 	// The pipeline's functions' arguments, by stage, borrowed from `_pipeline`, which holds them.
+ 	RgfxStageArguments _air;
+ 	// Whether the host makes mesh pipelines, so the object and mesh stages' commands are sent.
+ 	BOOL _meshes;
++	BOOL _tiles;
+ 	// The index the encoder's indexed strips restart at since setPrimitiveRestartEnabled:YES
+ 	// index:, where `_restartSet` (else their index type's all-ones index, as before any call).
+ 	BOOL _restartSet;
+@@ -4182,6 +4184,7 @@ - (void)rgfxNoteDrawWrites
+ 	_fragmentSurfaces.noteWrites(_enc, _air.fragment);
+ 	_objectSurfaces.noteWrites(_enc, _air.object);
+ 	_meshSurfaces.noteWrites(_enc, _air.mesh);
++	_tileSurfaces.noteWrites(_enc, _air.tile);
+ }
+ 
+ - (void)rgfxSetUploads:(std::shared_ptr<RgfxUploadArena>)uploads
+@@ -4214,6 +4217,8 @@ - (instancetype)initWithEncoder:(RgfxEncoder *)enc
+ 		_traceId = RgfxNextTraceObjectId();
+ 		_meshes = [(id)device respondsToSelector:@selector(rgfxMakesMeshPipelines)] &&
+ 		          [(id<RgfxMeshPipelineDevice>)device rgfxMakesMeshPipelines];
++		_tiles = [(id)device respondsToSelector:@selector(rgfxMakesTilePipelines)] &&
++		         [(id<RgfxMeshPipelineDevice>)device rgfxMakesTilePipelines];
+ 	}
+ 	return self;
+ }
+@@ -4299,6 +4304,7 @@ - (void)endEncoding
+ 	_fragmentSurfaces.clear();
+ 	_objectSurfaces.clear();
+ 	_meshSurfaces.clear();
++	_tileSurfaces.clear();
+ 	// What is left of its run of the inline bytes' chunk, for the buffer's next encoder.
+ 	if (_uploads != nullptr)
+ 		_uploads->release(_uploadCursor);
+@@ -4325,6 +4331,7 @@ - (void)setRenderPipelineState:(id<MTLRenderPipelineState>)pipelineState
+ 		_fragmentSurfaces.pipelineChanged();
+ 		_objectSurfaces.pipelineChanged();
+ 		_meshSurfaces.pipelineChanged();
++		_tileSurfaces.pipelineChanged();
+ 	}
+ 	_enc->renderSetRenderPipelineState(rgfxNamed(_enc, pipelineState));
+ }
+@@ -4712,15 +4719,19 @@ - (void)setTileBuffers:(const id<MTLBuffer> __nullable [__nonnull])buffers
+ }
+ - (void)setTileTexture:(id<MTLTexture>)texture atIndex:(NSUInteger)index
+ {
++	bool overSurface = false;
+ 	RgfxTextureBinding e = {};
+-	e.texture_obj_id = rgfxBinds(_enc, texture);
++	e.texture_obj_id = rgfxBinds(_enc, texture, &overSurface);
++	_tileSurfaces.bind(index, texture, overSurface);
+ 	_enc->renderSetTileTextures(index, &e, 1);
+ }
+ - (void)setTileTextures:(const id<MTLTexture> __nullable [__nonnull])textures withRange:(NSRange)range
+ {
+ 	std::vector<RgfxTextureBinding> t(range.length);
+ 	for (NSUInteger i = 0; i < range.length; i++) {
+-		t[i].texture_obj_id = rgfxBinds(_enc, textures[i]);
++		bool overSurface = false;
++		t[i].texture_obj_id = rgfxBinds(_enc, textures[i], &overSurface);
++		_tileSurfaces.bind(range.location + i, textures[i], overSurface);
+ 	}
+ 	_enc->renderSetTileTextures(range.location, t.empty() ? nullptr : t.data(),
+ 	                            static_cast<uint32_t>(range.length));
+@@ -4773,6 +4784,9 @@ - (void)setThreadgroupMemoryLength:(NSUInteger)length
+ }
+ - (void)dispatchThreadsPerTile:(MTLSize)threadsPerTile
+ {
++	if (!_tiles)
++		return;
++	_tileSurfaces.noteWrites(_enc, _air.tile);
+ 	_enc->renderDispatchThreadsPerTile(threadsPerTile.width, threadsPerTile.height,
+ 	                                   threadsPerTile.depth);
+ }
+@@ -5530,6 +5544,11 @@ - (void)rgfxSetMeshPipelines:(BOOL)meshes
+ 	_meshes = meshes;
+ }
+ 
++- (void)rgfxSetTilePipelines:(BOOL)tiles
++{
++	_tiles = tiles;
++}
++
+ // Ray tracing and function tables: the device makes no acceleration structure, intersection
+ // or visible function table, so only nil reaches these.
+ - (void)setVertexAccelerationStructure:(nullable id<MTLAccelerationStructure>)accelerationStructure
+@@ -5807,7 +5826,7 @@ - (void)setPrimitiveRestartEnabled:(BOOL)enabled index:(NSUInteger)index
+ // on, and refuses the encoder's draws with it off, which the first such call of a process says.
+ - (void)setViewportTransformEnabled:(BOOL)enabled
+ {
+-	if (!enabled == _viewportTransformOff)
++	if ((enabled == NO) == _viewportTransformOff)
+ 		return;
+ 	if (!enabled) {
+ 		static std::atomic<bool> said{false};
+@@ -5881,27 +5900,31 @@ - (void)setProvokingVertexMode:(NSUInteger)mode
+ 	_enc->renderSetProvokingVertexMode(mode);
+ }
+ 
+-// A tile dispatch over part of the tiles. The wire has its op
+-// (DISPATCH_THREADS_PER_TILE_IN_REGION), but the bundle makes no tile pipeline to run one (a tile
+-// pipeline create is refused: the wire has none), and the host's runtime has no tile dispatch, so
+-// the bundle refuses it and sends nothing.
++// A tile dispatch over part of a pass, where the host offered tile pipelines.
+ - (void)dispatchThreadsPerTile:(MTLSize)threadsPerTile inRegion:(MTLRegion)region
+ {
+-	(void)threadsPerTile;
+-	(void)region;
+-	RGFX_UNSUPPORTED("tile dispatches over a region");
++	if (!_tiles)
++		return;
++	_tileSurfaces.noteWrites(_enc, _air.tile);
++	_enc->renderDispatchThreadsPerTileInRegion(threadsPerTile.width, threadsPerTile.height,
++	                                           threadsPerTile.depth, region.origin.x, region.origin.y,
++	                                           region.origin.z, region.size.width, region.size.height,
++	                                           region.size.depth);
+ }
+ 
+ // Private tile-dispatch SPIs invoked by visionOS QuartzCore / CoreRE on the render encoder.
+-// Like dispatchThreadsPerTile:inRegion: above, no tile pipeline exists on the wire, so accept
+-// them as no-ops rather than raising an unrecognized-selector exception.
++// The indexed region variant uses the same tile pipeline and write tracking.
+ - (void)dispatchThreadsPerTile:(MTLSize)threadsPerTile
+                       inRegion:(MTLRegion)region
+     withRenderTargetArrayIndex:(uint32_t)renderTargetArrayIndex
+ {
+-	(void)threadsPerTile;
+-	(void)region;
+-	(void)renderTargetArrayIndex;
++	if (!_tiles)
++		return;
++	_tileSurfaces.noteWrites(_enc, _air.tile);
++	_enc->renderDispatchThreadsPerTileInRegionIndex(threadsPerTile.width, threadsPerTile.height,
++	                                                threadsPerTile.depth, region.origin.x, region.origin.y,
++	                                                region.origin.z, region.size.width, region.size.height,
++	                                                region.size.depth, renderTargetArrayIndex);
+ }
+ - (void)dispatchThreadsPerTile:(MTLSize)threadsPerTile
+                       inRegion:(MTLRegion)region
+diff --git a/guest/bundle/src/RgfxMetalDevice+Pipelines.mm b/guest/bundle/src/RgfxMetalDevice+Pipelines.mm
+index 7f80f0ffc4bdf02c9f25d61c7bf994d90574239b..da3469a155b949b58da6e8914564e62cb5d08be6 100644
+--- a/guest/bundle/src/RgfxMetalDevice+Pipelines.mm
++++ b/guest/bundle/src/RgfxMetalDevice+Pipelines.mm
+@@ -874,6 +874,48 @@ - (void)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)desc
+ 	});
+ }
+ 
++// --- tile render pipelines ---------------------------------------------------
++
++- (nullable id<MTLRenderPipelineState>)rgfxTileRenderPipelineForDescriptor:
++    (MTLTileRenderPipelineDescriptor *)descriptor error:(__autoreleasing NSError **)error
++{
++	if (![self rgfxMakesTilePipelines]) {
++		RGFX_UNSUPPORTED_ERROR(error, "tile pipelines (the host makes none)");
++		return nil;
++	}
++	RgfxRenderPipelineState *state = [RgfxRenderPipelineState tileRenderPipelineStateWithDescriptor:descriptor
++	                                                                                      device:self
++	                                                                                  serializer:[self serializer]
++	                                                                                       error:error];
++	[state rgfxRegisterWithReplyReader:[self replyReader]];
++	return rgfxUnlessRefused(state, error);
++}
++
++- (id<MTLRenderPipelineState>)newRenderPipelineStateWithTileDescriptor:
++    (MTLTileRenderPipelineDescriptor *)descriptor options:(MTLPipelineOption)options
++                                         reflection:(MTLAutoreleasedRenderPipelineReflection *)reflection
++                                              error:(__autoreleasing NSError **)error
++{
++	id<MTLRenderPipelineState> state = [self rgfxTileRenderPipelineForDescriptor:descriptor error:error];
++	if (reflection)
++		*reflection = state != nil ? RgfxTilePipelineReflectionOf(descriptor.tileFunction, options) : nil;
++	return state;
++}
++
++- (void)newRenderPipelineStateWithTileDescriptor:(MTLTileRenderPipelineDescriptor *)descriptor
++                                         options:(MTLPipelineOption)options
++                               completionHandler:(MTLNewRenderPipelineStateWithReflectionCompletionHandler)completionHandler
++{
++	descriptor = [descriptor copy];
++	completionHandler = [completionHandler copy];
++	RgfxRunCreation(^{
++		NSError *err = nil;
++		id<MTLRenderPipelineState> state = [self rgfxTileRenderPipelineForDescriptor:descriptor error:&err];
++		if (completionHandler)
++			completionHandler(state, state != nil ? RgfxTilePipelineReflectionOf(descriptor.tileFunction, options) : nil, err);
++	});
++}
++
+ // --- mesh render pipelines ---------------------------------------------------
+ 
+ // Every mesh render pipeline entry point funnels through here: Metal's validation first, then the
+diff --git a/guest/bundle/src/RgfxMetalDevice+Unsupported.mm b/guest/bundle/src/RgfxMetalDevice+Unsupported.mm
+index 536562b1c491e79d29956dca8e3cd4cb364169cd..14dee4fd120f5dc697a220d9f8254ed725f7fa51 100644
+--- a/guest/bundle/src/RgfxMetalDevice+Unsupported.mm
++++ b/guest/bundle/src/RgfxMetalDevice+Unsupported.mm
+@@ -51,35 +51,6 @@ @implementation RgfxMetalDevice (Unsupported)
+ 	return nil;
+ }
+ 
+-// --- pipelines the wire does not create -----------------------------------------------
+-
+-- (id<MTLRenderPipelineState>)
+-    newRenderPipelineStateWithTileDescriptor:(MTLTileRenderPipelineDescriptor *)descriptor
+-                                     options:(MTLPipelineOption)options
+-                                  reflection:(MTLAutoreleasedRenderPipelineReflection *)reflection
+-                                       error:(NSError **)error
+-{
+-	if (reflection)
+-		*reflection = nil;
+-	RGFX_UNSUPPORTED_ERROR(error, "tile pipelines (no tile pipeline create on the wire)");
+-	return nil;
+-}
+-
+-- (void)newRenderPipelineStateWithTileDescriptor:(MTLTileRenderPipelineDescriptor *)descriptor
+-                                         options:(MTLPipelineOption)options
+-                               completionHandler:
+-                                   (MTLNewRenderPipelineStateWithReflectionCompletionHandler)
+-                                       completionHandler
+-{
+-	NSError *error = nil;
+-	RGFX_UNSUPPORTED_ERROR(&error, "tile pipelines (no tile pipeline create on the wire)");
+-	completionHandler = [completionHandler copy];
+-	RgfxRunCreation(^{
+-		if (completionHandler)
+-			completionHandler(nil, nil, error);
+-	});
+-}
+-
+ // --- resources the device does not make -----------------------------------------------
+ 
+ - (id<MTLBuffer>)newBufferWithLength:(NSUInteger)length
+diff --git a/guest/bundle/src/RgfxMetalDevice.h b/guest/bundle/src/RgfxMetalDevice.h
+index 489f57661e22591588b7ab347c3f89badc0e69a7..91c3ad41e115391c7a649f917d48da2b586635bd 100644
+--- a/guest/bundle/src/RgfxMetalDevice.h
++++ b/guest/bundle/src/RgfxMetalDevice.h
+@@ -109,6 +109,8 @@ NS_ASSUME_NONNULL_BEGIN
+ /// Whether the host makes mesh render pipelines and draws them: the caps' features hold
+ /// RGFX_FEATURE_MESH_PIPELINES (RgfxMeshPipelineDevice, which the render encoders ask).
+ - (BOOL)rgfxMakesMeshPipelines;
++/// Whether the host offers tile render pipelines through FEATURES_EXT.
++- (BOOL)rgfxMakesTilePipelines;
+ 
+ /// Whether the host makes compute pipelines of OpenCL mode, of the GL renderer's OpenCL kernels:
+ /// the caps' features hold RGFX_FEATURE_OPENCL_MODE (RgfxFunction's newFunctionWithPluginData:).
+diff --git a/guest/bundle/src/RgfxMetalDevice.mm b/guest/bundle/src/RgfxMetalDevice.mm
+index efa5a8d811e672834e7bf14eab5f9b55d63623af..caeff2ca4b70d74e937964c1659ed96fbfb62075 100644
+--- a/guest/bundle/src/RgfxMetalDevice.mm
++++ b/guest/bundle/src/RgfxMetalDevice.mm
+@@ -2309,6 +2309,11 @@ - (BOOL)rgfxMakesMeshPipelines
+ 	return (_caps.features() & RGFX_FEATURE_MESH_PIPELINES) != 0;
+ }
+ 
++- (BOOL)rgfxMakesTilePipelines
++{
++	return (_caps.kextFeatures() & kRgfxKextFeatureTilePipelines) != 0;
++}
++
+ - (BOOL)rgfxMakesOpenCLModePipelines
+ {
+ 	return (_caps.features() & RGFX_FEATURE_OPENCL_MODE) != 0;
+diff --git a/guest/bundle/src/RgfxPipelineReflection.h b/guest/bundle/src/RgfxPipelineReflection.h
+index 49e9ed3f0224856ad1c0f3fdce6ee687521b3521..1aea9c352dcc00826ccda2eb33a71d0cea3c7b92 100644
+--- a/guest/bundle/src/RgfxPipelineReflection.h
++++ b/guest/bundle/src/RgfxPipelineReflection.h
+@@ -231,6 +231,7 @@ id _Nullable RgfxRenderPipelineReflectionMake(const RgfxStageReflection *_Nullab
+                                               const RgfxStageReflection *_Nullable fragment,
+                                               const RgfxStageReflection *_Nullable object,
+                                               const RgfxStageReflection *_Nullable mesh,
++                                              const RgfxStageReflection *_Nullable tile,
+                                               NSString *__strong _Nullable *_Nonnull why);
+ 
+ // The reflection the creators answer for a pipeline of these functions and descriptor, made with
+@@ -262,6 +263,7 @@ NSArray *_Nullable RgfxStageAttributesOf(id<MTLFunction> function);
+ id _Nullable RgfxFunctionReflectionOf(id<MTLFunction> function);
+ id _Nullable RgfxMeshPipelineReflectionOf(id<MTLFunction> _Nullable object, id<MTLFunction> _Nullable mesh,
+                                           id<MTLFunction> _Nullable fragment, MTLPipelineOption options);
++id _Nullable RgfxTilePipelineReflectionOf(id<MTLFunction> _Nullable tile, MTLPipelineOption options);
+ 
+ NS_ASSUME_NONNULL_END
+ #endif
+diff --git a/guest/bundle/src/RgfxPipelineReflection.mm b/guest/bundle/src/RgfxPipelineReflection.mm
+index 776a5a5f9a45a18f7f7bded4adc5fd6cd4c5b299..f6990f6958fac1119725ab47ab81dcb7d37b5f85 100644
+--- a/guest/bundle/src/RgfxPipelineReflection.mm
++++ b/guest/bundle/src/RgfxPipelineReflection.mm
+@@ -1775,6 +1775,7 @@ bool RgfxSpecialiseStageAttributes(const RgfxAirEntries &module, const RgfxAirEn
+ 
+ id RgfxRenderPipelineReflectionMake(const RgfxStageReflection *vertex, const RgfxStageReflection *fragment,
+                                     const RgfxStageReflection *object, const RgfxStageReflection *mesh,
++                                    const RgfxStageReflection *tile,
+                                     NSString *__strong *why)
+ {
+ 	const Classes &c = classes();
+@@ -1793,6 +1794,7 @@ id RgfxRenderPipelineReflectionMake(const RgfxStageReflection *vertex, const Rgf
+ 	    {fragment, "_fragmentArguments", "_fragmentBindings", nullptr, "_fragmentPluginReturnData"},
+ 	    {object, "_objectArguments", "_objectBindings", "_objectBuiltInArguments", "_objectPluginReturnData"},
+ 	    {mesh, "_meshArguments", "_meshBindings", "_meshBuiltInArguments", "_meshPluginReturnData"},
++	    {tile, "_tileArguments", "_tileBindings", nullptr, nullptr},
+ 	};
+ 	for (const auto &s : kStages) {
+ 		if (!ok || s.stage == nullptr || s.stage->bindings == nil)
+diff --git a/guest/bundle/src/RgfxPipelineReflectionOf.mm b/guest/bundle/src/RgfxPipelineReflectionOf.mm
+index 2cf349f430aa715a6e3f82278a360e65029fe507..bc35f7a8f5aa4dfe5feec63b26d3feef8833e28f 100644
+--- a/guest/bundle/src/RgfxPipelineReflectionOf.mm
++++ b/guest/bundle/src/RgfxPipelineReflectionOf.mm
+@@ -249,7 +249,7 @@ id RgfxRenderPipelineReflectionOf(id<MTLFunction> vertex, MTLVertexDescriptor *v
+ 	NSString *why = nil;
+ 	bool ok = RgfxStageReflectionOf(vertex, @"vertexBuffer", RgfxVertexDescriptorBuffers(vertexDescriptor), v, &why);
+ 	ok = ok && (fragment == nil || RgfxStageReflectionOf(fragment, @"fragmentBuffer", {}, f, &why));
+-	id r = ok ? RgfxRenderPipelineReflectionMake(&v, fragment != nil ? &f : nullptr, nullptr, nullptr, &why) : nil;
++	id r = ok ? RgfxRenderPipelineReflectionMake(&v, fragment != nil ? &f : nullptr, nullptr, nullptr, nullptr, &why) : nil;
+ 	if (r == nil)
+ 		logOnce([NSString stringWithFormat:@"render pipeline of %@", vertex.name], why);
+ 	return r;
+@@ -266,9 +266,22 @@ id RgfxMeshPipelineReflectionOf(id<MTLFunction> object, id<MTLFunction> mesh, id
+ 	ok = ok && RgfxStageReflectionOf(mesh, @"meshBuffer", {}, ms, &why);
+ 	ok = ok && (fragment == nil || RgfxStageReflectionOf(fragment, @"fragmentBuffer", {}, f, &why));
+ 	id r = ok ? RgfxRenderPipelineReflectionMake(nullptr, fragment != nil ? &f : nullptr, object != nil ? &o : nullptr,
+-	                                             &ms, &why)
++	                                             &ms, nullptr, &why)
+ 	          : nil;
+ 	if (r == nil)
+ 		logOnce([NSString stringWithFormat:@"mesh pipeline of %@", mesh.name], why);
+ 	return r;
+ }
++
++id RgfxTilePipelineReflectionOf(id<MTLFunction> tile, MTLPipelineOption options)
++{
++	if (!RgfxPipelineOptionsReflect(options) || tile == nil)
++		return nil;
++	RgfxStageReflection t;
++	NSString *why = nil;
++	bool ok = RgfxStageReflectionOf(tile, @"tileBuffer", {}, t, &why);
++	id r = ok ? RgfxRenderPipelineReflectionMake(nullptr, nullptr, nullptr, nullptr, &t, &why) : nil;
++	if (r == nil)
++		logOnce([NSString stringWithFormat:@"tile pipeline of %@", tile.name], why);
++	return r;
++}
+diff --git a/guest/bundle/src/RgfxRenderPipelineState.h b/guest/bundle/src/RgfxRenderPipelineState.h
+index 0b7deea17ce7ab26439328ccc9848fbf17d88d0b..dc24269d343145d58e85afc2a615b857f709a435 100644
+--- a/guest/bundle/src/RgfxRenderPipelineState.h
++++ b/guest/bundle/src/RgfxRenderPipelineState.h
+@@ -38,6 +38,7 @@ struct RgfxStageArguments {
+ 	const RgfxAirFunction *_Nullable fragment;
+ 	const RgfxAirFunction *_Nullable object;
+ 	const RgfxAirFunction *_Nullable mesh;
++	const RgfxAirFunction *_Nullable tile;
+ };
+ #endif
+ 
+@@ -90,6 +91,12 @@ NS_ASSUME_NONNULL_BEGIN
+                                                maxTotalThreads:(NSUInteger)maxTotalThreads
+                                                          error:(__autoreleasing NSError *_Nullable *_Nullable)
+                                                                    error;
++
++/// Creates a tile pipeline through `RGFX_CMD_TILE_RENDER_PIPELINE_CREATE` and waits for its reply.
+++ (nullable instancetype)tileRenderPipelineStateWithDescriptor:(MTLTileRenderPipelineDescriptor *)descriptor
++                                                        device:(nullable id<MTLDevice>)device
++                                                    serializer:(nullable RgfxSerializer *)serializer
++                                                         error:(__autoreleasing NSError *_Nullable *_Nullable)error;
+ #endif
+ 
+ /// Designated initialiser: wraps an already-posted create. `objId` and `seqno` are
+@@ -137,6 +144,8 @@ NS_ASSUME_NONNULL_BEGIN
+ /// state holds them for as long as it lives, so an encoder that holds the state reads them
+ /// without a reference count's two atomic operations each, at every setRenderPipelineState:.
+ - (RgfxStageArguments)rgfxStageArguments;
++/// Whether this state is a tile render pipeline.
++- (BOOL)rgfxIsTilePipeline;
+ #endif
+ 
+ @end
+diff --git a/guest/bundle/src/RgfxRenderPipelineState.mm b/guest/bundle/src/RgfxRenderPipelineState.mm
+index e402085a3e0b26523a29b74b4b178ea64a381a4c..1c50d056aa55d66ca94468aa0cbdd725589cac47 100644
+--- a/guest/bundle/src/RgfxRenderPipelineState.mm
++++ b/guest/bundle/src/RgfxRenderPipelineState.mm
+@@ -281,6 +281,8 @@ @implementation RgfxRenderPipelineState {
+ 	// fragment pipeline), whether it has an object function, the sizes its descriptor required,
+ 	// and the stages' limits its answer carried (`_haveMeshLimits`).
+ 	BOOL _mesh;
++	BOOL _tile;
++	std::shared_ptr<const RgfxAirFunction> _tileAir;
+ 	std::shared_ptr<const RgfxAirFunction> _objectAir;
+ 	std::shared_ptr<const RgfxAirFunction> _meshAir;
+ 	MTLSize _requiredObject;
+@@ -716,6 +718,72 @@ + (instancetype)meshRenderPipelineStateWithDescriptor:(MTLMeshRenderPipelineDesc
+ 	return state;
+ }
+ 
++// A tile pipeline's function and descriptor fields, with the same synchronous reply as a mesh
++// pipeline. Its colour attachments carry pixel formats alone, as Metal's tile descriptor does.
+++ (instancetype)tileRenderPipelineStateWithDescriptor:(MTLTileRenderPipelineDescriptor *)descriptor
++                                              device:(id<MTLDevice>)device
++                                          serializer:(RgfxSerializer *)serializer
++                                               error:(__autoreleasing NSError **)error
++{
++	if (serializer == nullptr) {
++		if (error)
++			*error = RgfxMakeError(RgfxMetalErrorNoRoute, @"tile pipeline: no serialiser route");
++		return nil;
++	}
++	[RgfxFunction rgfxEndAtUnspecialised:descriptor.tileFunction role:@"tileFunction"
++	                             pipeline:@"Tile Render" device:device];
++	RgfxTileRenderPipelineParams p = {};
++	if (!fillFunctionRef(p.tile, descriptor.tileFunction)) {
++		if (error)
++			*error = RgfxMakeError(RgfxMetalErrorInvalidDescriptor,
++			                       @"tile pipeline: function is not from a library of this device");
++		return nil;
++	}
++	RgfxLinkedFunctionList linked;
++	id<MTLFunction> foreign = RgfxCollectLinkedFunctions(descriptor.linkedFunctions, linked);
++	if (foreign != nil) {
++		if (error)
++			*error = RgfxMakeError(RgfxMetalErrorInvalidDescriptor,
++			                       @"tile pipeline: linked function is not from a library of this device");
++		return nil;
++	}
++	if (NSError *unspecialised = RgfxUnspecialisedLinkedError(descriptor.linkedFunctions, device)) {
++		if (error)
++			*error = unspecialised;
++		return nil;
++	}
++	p.linked = linked.refs.empty() ? nullptr : linked.refs.data();
++	p.linked_count = static_cast<uint32_t>(linked.refs.size());
++	std::string label;
++	if (descriptor.label != nil && descriptor.label.UTF8String != nullptr) {
++		label = descriptor.label.UTF8String;
++		p.label = label.c_str();
++	}
++	p.raster_sample_count = wire32(descriptor.rasterSampleCount);
++	p.color_attachment_count = 8;
++	for (NSUInteger i = 0; i < 8; i++)
++		p.color_pixel_formats[i] = static_cast<uint32_t>(descriptor.colorAttachments[i].pixelFormat);
++	p.max_total_threads_per_threadgroup = wire32(descriptor.maxTotalThreadsPerThreadgroup);
++	if (descriptor.threadgroupSizeMatchesTileSize)
++		p.flags |= RGFX_TILE_PIPELINE_THREADGROUP_MATCHES_TILE;
++	RgfxCreated created = serializer->createTileRenderPipeline(p);
++	if (!created.posted) {
++		if (error)
++			*error = RgfxMakeError(RgfxMetalErrorRingFull, @"tile pipeline: create did not fit the ring");
++		return nil;
++	}
++	if (error)
++		*error = nil;
++	RgfxRenderPipelineState *state = [[RgfxRenderPipelineState alloc] initWithObjId:created.obj_id
++	                                                                      seqno:created.seqno
++	                                                                      label:descriptor.label
++	                                                                     device:device
++	                                                                 serializer:serializer];
++	state->_tile = YES;
++	state->_tileAir = stageArguments(descriptor.tileFunction);
++	return state;
++}
++
+ // How the pipeline's texture writes round floats, which Metal's render and mesh descriptors keep
+ // (0, their default, where the guest's Metal has no such member) and its pipeline answers. The
+ // host rounds as its default.
+@@ -772,9 +840,15 @@ - (RgfxStageArguments)rgfxStageArguments
+ 	a.fragment = _fragmentAir.get();
+ 	a.object = _mesh ? _objectAir.get() : noStageArguments().get();
+ 	a.mesh = _mesh ? _meshAir.get() : noStageArguments().get();
++	a.tile = _tile ? _tileAir.get() : noStageArguments().get();
+ 	return a;
+ }
+ 
++- (BOOL)rgfxIsTilePipeline
++{
++	return _tile;
++}
++
+ - (instancetype)initWithObjId:(uint64_t)objId
+                         seqno:(uint64_t)seqno
+                         label:(NSString *)label
+@@ -876,13 +950,13 @@ - (BOOL)threadgroupSizeMatchesTileSize
+ }
+ 
+ // An Apple GPU's tile memory a sample of the pipeline's colour attachments takes: the host's answer
+-// on an Apple GPU's device (rgfxAppleGPU, the arm64 guest's: the M3 Max answers 4 for a pipeline of
++// on an Apple GPU's device (the M3 Max answers 4 for a pipeline of
+ // one BGRA8 attachment), and 0 on any other, as the x86 Macs' devices answer for every pipeline,
+ // having no tile memory (measured: tools/oracle/oracle_fnreflect, the AMD 5300M and the Intel 630 on
+ // macOS 26.7.1, r_plain, r_mixed and r_mesh).
+ - (NSUInteger)imageblockSampleLength
+ {
+-	if (_haveReflection && rgfxAppleGPU(self.device)) {
++	if (_haveReflection && (_tile || rgfxAppleGPU(self.device))) {
+ 		return _reflection.imageblock_sample_length;
+ 	}
+ 	return 0;
+@@ -957,8 +1031,7 @@ - (NSUInteger)staticThreadgroupMemoryLength
+ // create's answer carries (the x86 Macs answer `maxTotalThreadgroupsPerMeshGrid` NSUIntegerMax, the
+ // wire's highest value; measured: oracle_mesh), and the threadgroup sizes its descriptor required,
+ // as Metal's do. Metal answers 0 for a pipeline without the stage, as a vertex and fragment
+-// pipeline is. The device makes no tile pipeline (newRenderPipelineStateWithTileDescriptor:
+-// answers nil).
++// pipeline is.
+ 
+ - (NSUInteger)maxTotalThreadsPerObjectThreadgroup
+ {
+@@ -1438,8 +1511,8 @@ - (void)setEmulationPayloadMemoryLength:(NSUInteger)value
+ }
+ 
+ // --- not on the wire ------------------------------------------------------------------
+-// The host answers no pipeline's memory or imageblock queries yet (RgfxPipelineReflection
+-// carries none): 0, logged.
++// The host answers no pipeline's allocated size. A tile pipeline's imageblock length for
++// dimensions follows from the host's imageblock sample length and the tile's pixel count.
+ 
+ - (NSUInteger)allocatedSize
+ {
+@@ -1449,6 +1522,8 @@ - (NSUInteger)allocatedSize
+ 
+ - (NSUInteger)imageblockMemoryLengthForDimensions:(MTLSize)imageblockDimensions
+ {
++	if (_tile && _haveReflection)
++		return self.imageblockSampleLength * imageblockDimensions.width * imageblockDimensions.height;
+ 	RGFX_UNSUPPORTED("imageblock memory queries (not in the host's reflection)");
+ 	return 0;
+ }
+diff --git a/guest/bundle/src/RgfxSerializer.cpp b/guest/bundle/src/RgfxSerializer.cpp
+index bafd1f15532eafd13582f0bf824eac33fbda7724..8fba24d1afaa42dbe0cc56c89aaa3dfcfbba42be 100644
+--- a/guest/bundle/src/RgfxSerializer.cpp
++++ b/guest/bundle/src/RgfxSerializer.cpp
+@@ -1937,6 +1937,53 @@ RgfxCreated RgfxSerializer::createMeshRenderPipeline(const RgfxMeshRenderPipelin
+ 	return out;
+ }
+ 
++RgfxCreated RgfxSerializer::createTileRenderPipeline(const RgfxTileRenderPipelineParams &p)
++{
++	RgfxCreated out = {};
++	out.obj_id = m_ids.allocObjId();
++	const uint32_t head = sizeof(RgfxTileRenderPipelineCreate);
++	std::vector<uint8_t> tail;
++	auto append = [&](const void *data, size_t n) -> uint32_t {
++		uint32_t off = static_cast<uint32_t>(head + tail.size());
++		if (n) {
++			const uint8_t *b = static_cast<const uint8_t *>(data);
++			tail.insert(tail.end(), b, b + n);
++		}
++		return off;
++	};
++	auto length = [](const char *s) -> uint32_t {
++		return s ? static_cast<uint32_t>(std::strlen(s)) : 0;
++	};
++	RgfxTileRenderPipelineCreate msg = {};
++	msg.obj_id = out.obj_id;
++	msg.library_obj_id = p.tile.library;
++	msg.name_len = length(p.tile.entry_point);
++	msg.name_offset = append(p.tile.entry_point, msg.name_len);
++	msg.label_len = length(p.label);
++	msg.label_offset = append(p.label, msg.label_len);
++	msg.constant_count = p.tile.constant_count;
++	msg.constants_offset = append(p.tile.constants,
++	                              p.tile.constant_count * sizeof(RgfxFunctionConstant));
++	msg.linked_count = p.linked_count;
++	msg.linked_offset = appendLinkedFunctions(append, p.linked, p.linked_count);
++	msg.raster_sample_count = p.raster_sample_count;
++	msg.color_attachment_count = p.color_attachment_count > 8 ? 8 : p.color_attachment_count;
++	for (uint32_t i = 0; i < msg.color_attachment_count; i++)
++		msg.color_pixel_formats[i] = p.color_pixel_formats[i];
++	msg.max_total_threads_per_threadgroup = p.max_total_threads_per_threadgroup;
++	msg.flags = p.flags;
++	uint64_t total = roundUp8(head + tail.size());
++	if (total > m_control.dataSize() || total > UINT32_MAX)
++		return out;
++	std::vector<uint8_t> buf(static_cast<size_t>(total), 0);
++	std::memcpy(buf.data(), &msg, sizeof(msg));
++	if (!tail.empty())
++		std::memcpy(buf.data() + head, tail.data(), tail.size());
++	postPipeline(RGFX_CMD_TILE_RENDER_PIPELINE_CREATE, buf.data(),
++	             static_cast<uint32_t>(total), out, nullptr);
++	return out;
++}
++
+ RgfxCreated RgfxSerializer::createComputePipeline(const RgfxComputePipelineParams &p,
+                                                   RgfxPipelinePost *post)
+ {
+diff --git a/guest/bundle/src/RgfxSerializer.hpp b/guest/bundle/src/RgfxSerializer.hpp
+index a4cb3ef51d56982d69f03dd478aa974cda858822..06864d45268d5f496afa6f70ca28fe356c51a145 100644
+--- a/guest/bundle/src/RgfxSerializer.hpp
++++ b/guest/bundle/src/RgfxSerializer.hpp
+@@ -203,6 +203,19 @@ struct RgfxMeshRenderPipelineParams {
+ 	uint32_t fragment_linked_count;
+ };
+ 
++/// The tile descriptor's function, label, formats and sizing on the wire.
++struct RgfxTileRenderPipelineParams {
++	RgfxFunctionRef tile;
++	const char *label;
++	uint32_t raster_sample_count;
++	uint32_t color_attachment_count;
++	uint32_t color_pixel_formats[8];
++	uint32_t max_total_threads_per_threadgroup;
++	uint32_t flags;
++	const RgfxLinkedFunctionRef *linked;
++	uint32_t linked_count;
++};
++
+ /// A compute pipeline's descriptor in plain fields the serialiser packs into
+ /// RgfxComputePipelineCreate. The stage-input descriptor's `layouts` and
+ /// `attributes` (their step functions MTLStepFunction, their formats
+@@ -812,6 +825,9 @@ public:
+ 	/// is, the mesh stages' limits after the reflection. Every create waits for its answer.
+ 	RgfxCreated createMeshRenderPipeline(const RgfxMeshRenderPipelineParams &params);
+ 
++	/// Posts a tile render pipeline create and waits for its reflection.
++	RgfxCreated createTileRenderPipeline(const RgfxTileRenderPipelineParams &params);
++
+ 	/// A compute pipeline from `params`, answered as createRenderPipeline is.
+ 	RgfxCreated createComputePipeline(const RgfxComputePipelineParams &params,
+ 	                                  RgfxPipelinePost *post = nullptr);
+diff --git a/guest/bundle/tests/gl_tests.mm b/guest/bundle/tests/gl_tests.mm
+index 7f2c78327d5a0bb8f0e01daefa9b4c6648858a6d..70000058242476c3313ec6f2b9e223f2edd85ba7 100644
+--- a/guest/bundle/tests/gl_tests.mm
++++ b/guest/bundle/tests/gl_tests.mm
+@@ -790,12 +790,12 @@ void test_reflection_answers_return_data()
+ 	vertex.pluginReturnData = vertexData;
+ 	fragment.pluginReturnData = fragmentData;
+ 	NSString *why = nil;
+-	id r = RgfxRenderPipelineReflectionMake(&vertex, &fragment, nullptr, nullptr, &why);
++	id r = RgfxRenderPipelineReflectionMake(&vertex, &fragment, nullptr, nullptr, nullptr, &why);
+ 	CHECK(r != nil);
+ 	CHECK([[r valueForKey:@"vertexPluginReturnData"] isEqualToData:vertexData]);
+ 	CHECK([[r valueForKey:@"fragmentPluginReturnData"] isEqualToData:fragmentData]);
+ 	RgfxStageReflection plain;
+-	id none = RgfxRenderPipelineReflectionMake(&plain, &plain, nullptr, nullptr, &why);
++	id none = RgfxRenderPipelineReflectionMake(&plain, &plain, nullptr, nullptr, nullptr, &why);
+ 	CHECK(none != nil && [none valueForKey:@"vertexPluginReturnData"] == nil &&
+ 	      [none valueForKey:@"fragmentPluginReturnData"] == nil);
+ 	// A kernel's: where Metal's class keeps none (macOS 27), the reflection is still made.
+diff --git a/guest/bundle/tests/shell_tests.mm b/guest/bundle/tests/shell_tests.mm
+index 0bea3a7ae79c1ad3eee2ed4c9ca4c952d9d70d76..0a98ebd20637ae1487d199c9933ef8c5b87659c7 100644
+--- a/guest/bundle/tests/shell_tests.mm
++++ b/guest/bundle/tests/shell_tests.mm
+@@ -5723,6 +5723,57 @@ void test_mesh_pipeline_routing()
+ 	CHECK(ringEmpty(fx.ring));
+ }
+ 
++// A tile descriptor's function, constants, formats and size flags are carried in its create;
++// the reply names the tile kind and fills the ordinary render state queries.
++void test_tile_pipeline_routing()
++{
++	Fixture fx;
++	RgfxLibrary *lib = meshLibrary(fx);
++	MTLTileRenderPipelineDescriptor *d = [MTLTileRenderPipelineDescriptor new];
++	d.tileFunction = stageFunction(lib, @"tile_fn", MTLFunctionTypeKernel);
++	d.label = @"tiles";
++	d.rasterSampleCount = 4;
++	d.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
++	d.colorAttachments[2].pixelFormat = MTLPixelFormatRGBA16Float;
++	d.threadgroupSizeMatchesTileSize = YES;
++	d.maxTotalThreadsPerThreadgroup = 128;
++	NSError *err = nil;
++	RgfxRenderPipelineState *state = [RgfxRenderPipelineState tileRenderPipelineStateWithDescriptor:d
++	                                                                                       device:nil
++	                                                                                   serializer:&fx.ser
++	                                                                                        error:&err];
++	CHECK(state != nil && err == nil && [state rgfxIsTilePipeline]);
++	auto bytes = nextMessage(fx.ring, RGFX_CMD_TILE_RENDER_PIPELINE_CREATE);
++	RgfxTileRenderPipelineCreate head = {};
++	std::memcpy(&head, bytes.data(), sizeof(head));
++	CHECK(head.obj_id == state.rgfxObjId && head.library_obj_id == lib.rgfxObjId);
++	CHECK(head.name_len == 7 && std::memcmp(bytes.data() + head.name_offset, "tile_fn", 7) == 0);
++	CHECK(head.label_len == 5 && std::memcmp(bytes.data() + head.label_offset, "tiles", 5) == 0);
++	CHECK(head.raster_sample_count == 4 && head.color_attachment_count == 8);
++	CHECK(head.color_pixel_formats[0] == MTLPixelFormatBGRA8Unorm);
++	CHECK(head.color_pixel_formats[2] == MTLPixelFormatRGBA16Float);
++	CHECK(head.max_total_threads_per_threadgroup == 128 &&
++	      head.flags == RGFX_TILE_PIPELINE_THREADGROUP_MATCHES_TILE);
++	TestRing completion(0x8000);
++	RgfxReplyReader reader(completion.base(), completion.dataSize);
++	[state rgfxRegisterWithReplyReader:&reader];
++	RgfxPipelineReflection answer = {};
++	answer.header.type = RGFX_EVT_PIPELINE_REFLECTION;
++	answer.header.size = sizeof(answer);
++	answer.header.seqno = state.rgfxSeqno;
++	answer.obj_id = state.rgfxObjId;
++	answer.status = RGFX_PIPELINE_OK;
++	answer.kind = RGFX_PIPELINE_KIND_TILE;
++	answer.max_total_threads_per_threadgroup = 256;
++	answer.imageblock_sample_length = 4;
++	answer.flags = RGFX_PIPELINE_REFLECT_THREADGROUP_MATCHES_TILE;
++	reader.deliver(&answer, sizeof(answer));
++	CHECK(state.maxTotalThreadsPerThreadgroup == 256);
++	CHECK(state.threadgroupSizeMatchesTileSize);
++	CHECK(state.imageblockSampleLength == 4);
++	CHECK([state imageblockMemoryLengthForDimensions:MTLSizeMake(16, 16, 1)] == 1024);
++}
++
+ // A mesh pipeline Metal refuses is refused before the host is asked, in the x86 Macs' compiler's
+ // domain and codes (oracle_mesh, the AMD 5300M and the Intel 630, macOS 26.7.1): a stage function
+ // of another stage's type, a payload past 16 KiB, a stage's maximum of threads past the device's.
+@@ -9436,7 +9487,7 @@ void test_pipeline_reflection_before_macos13()
+ 		f.pluginReturnData = fragmentData;
+ 		k.pluginReturnData = fragmentData;
+ 		NSString *why = nil;
+-		id gl = RgfxRenderPipelineReflectionMake(&v, &f, nullptr, nullptr, &why);
++		id gl = RgfxRenderPipelineReflectionMake(&v, &f, nullptr, nullptr, nullptr, &why);
+ 		CHECK([gl class] == [RgfxTestsRenderReflection11 class] &&
+ 		      [ask(gl, @"vertexPluginReturnData") isEqualToData:vertexData] &&
+ 		      [ask(gl, @"fragmentPluginReturnData") isEqualToData:fragmentData]);
+@@ -13313,6 +13364,39 @@ void test_mesh_commands_follow_the_host()
+ 	}
+ }
+ 
++// Tile dispatches over a whole pass and two region forms are posted only when the host offered
++// tile pipelines; the encoder's tile resource ops already travel on the render ring.
++void test_tile_dispatches_follow_the_host()
++{
++	QueueFixture f;
++	MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
++	rp.colorAttachments[0].texture = handle(42);
++	auto encode = [&](BOOL tiles) {
++		id<MTLCommandBuffer> cb = [f.queue commandBuffer];
++		id<MTLRenderCommandEncoder> e = [cb renderCommandEncoderWithDescriptor:rp];
++		[(RgfxRenderCommandEncoder *)e rgfxSetTilePipelines:tiles];
++		[e dispatchThreadsPerTile:MTLSizeMake(8, 8, 1)];
++		MTLRegion region = MTLRegionMake2D(0, 0, 16, 16);
++		[(RgfxRenderCommandEncoder *)e dispatchThreadsPerTile:MTLSizeMake(8, 8, 1) inRegion:region];
++		[(RgfxRenderCommandEncoder *)e dispatchThreadsPerTile:MTLSizeMake(8, 8, 1) inRegion:region
++		                       withRenderTargetArrayIndex:0];
++		[e endEncoding];
++		[cb commit];
++		drainRing(f.control);
++		std::vector<uint16_t> tags;
++		for (const auto &op : postedOps(f.submit))
++			if (op.first == RGFX_OP_RENDER_DISPATCH_THREADS_PER_TILE ||
++			    op.first == RGFX_OP_RENDER_DISPATCH_THREADS_PER_TILE_IN_REGION ||
++			    op.first == RGFX_OP_RENDER_DISPATCH_THREADS_PER_TILE_IN_REGION_INDEX)
++				tags.push_back(op.first);
++		return tags;
++	};
++	CHECK(encode(NO).empty());
++	CHECK((encode(YES) == std::vector<uint16_t>{ RGFX_OP_RENDER_DISPATCH_THREADS_PER_TILE,
++	                                            RGFX_OP_RENDER_DISPATCH_THREADS_PER_TILE_IN_REGION,
++	                                            RGFX_OP_RENDER_DISPATCH_THREADS_PER_TILE_IN_REGION_INDEX }));
++}
++
+ // Metal starts each sub-encoder of a parallel pass from the default state (MTLRenderCommandEncoder.h;
+ // measured on the M3 Max, an AMD 5300M and an Intel 630 for the cull mode and the scissor): each
+ // kind of state a sub-encoder set is set back to Metal's default, with the op that sets it, before
+@@ -24025,6 +24109,12 @@ int main(int argc, char **argv)
+ 		std::printf("shell_tests --linked-sets: OK (%d checks)\n", g_checks.load());
+ 		return 0;
+ 	}
++	if (argc == 2 && std::strcmp(argv[1], "--tile-tests") == 0) {
++		test_tile_pipeline_routing();
++		test_tile_dispatches_follow_the_host();
++		std::printf("shell_tests --tile-tests: OK (%d checks)\n", g_checks.load());
++		return 0;
++	}
+ 	if (argc == 3 && std::strcmp(argv[1], "--dies") == 0)
+ 		return dies_case(argv[2]);
+ 	if (argc == 2 && std::strcmp(argv[1], "--log-line") == 0) {
+@@ -24119,6 +24209,7 @@ int main(int argc, char **argv)
+ 		test_render_pipeline_routing();
+ 		test_render_pipeline_private_state();
+ 		test_mesh_pipeline_routing();
++		test_tile_pipeline_routing();
+ 		test_mesh_pipeline_refusals();
+ 		test_invalid_mesh_descriptors_end_the_process();
+ 		test_compute_threadgroup_fields_as_metal();
+@@ -24179,6 +24270,7 @@ int main(int argc, char **argv)
+ 		test_parallel_sub_encoders_start_from_defaults();
+ 		test_gl_renderer_spi();
+ 		test_mesh_commands_follow_the_host();
++		test_tile_dispatches_follow_the_host();
+ 		test_parallel_sub_encoders_on_threads();
+ 		test_command_buffer_keeps_once();
+ 		test_resource_ids();
+diff --git a/guest/kext/src/RgfxAcceleratorUserClientContexts.cpp b/guest/kext/src/RgfxAcceleratorUserClientContexts.cpp
+index 7514ab6c5cbd60262c656feba7c4cb3ba1d720c8..84063d7c969ea5017c8f8730bc84e88d2f29b04d 100644
+--- a/guest/kext/src/RgfxAcceleratorUserClientContexts.cpp
++++ b/guest/kext/src/RgfxAcceleratorUserClientContexts.cpp
+@@ -489,6 +489,8 @@ IOReturn RgfxAcceleratorUserClient::contextMethod(uint32_t selector,
+ 		                          owner->surfaceHold() ? RGFX_FEATURE_EXT_SURFACE_HOLD : 0);
+ 		if (owner->featureExt() & RGFX_FEATURE_EXT_LINKED_SETS)
+ 			out[1] |= kRgfxKextFeatureLinkedSets;
++		if (owner->featureExt() & RGFX_FEATURE_EXT_TILE_PIPELINES)
++			out[1] |= kRgfxKextFeatureTilePipelines;
+ 		out[2] = kRgfxSelectorMap;
+ 		return kIOReturnSuccess;
+ 	}
+diff --git a/guest/kext/src/RgfxSubmitGate.hpp b/guest/kext/src/RgfxSubmitGate.hpp
+index 01082dd44a4cc648d7e77903d9e39663d9d04804..2fed0185b840d45011bca99d144cec6bf628fd2a 100644
+--- a/guest/kext/src/RgfxSubmitGate.hpp
++++ b/guest/kext/src/RgfxSubmitGate.hpp
+@@ -105,6 +105,7 @@ inline uint32_t rgfxSubmitBatchSize(uint32_t type)
+ inline bool rgfxSubmitIsPipelineCreate(uint32_t type)
+ {
+ 	return type == RGFX_CMD_RENDER_PIPELINE_CREATE || type == RGFX_CMD_MESH_RENDER_PIPELINE_CREATE ||
++	       type == RGFX_CMD_TILE_RENDER_PIPELINE_CREATE ||
+ 	       type == RGFX_CMD_COMPUTE_PIPELINE_CREATE;
+ }
+ 
+@@ -133,6 +134,7 @@ inline bool rgfxSubmitMakes(uint32_t type)
+ 	case RGFX_CMD_LIBRARY_CREATE:
+ 	case RGFX_CMD_RENDER_PIPELINE_CREATE:
+ 	case RGFX_CMD_MESH_RENDER_PIPELINE_CREATE:
++	case RGFX_CMD_TILE_RENDER_PIPELINE_CREATE:
+ 	case RGFX_CMD_COMPUTE_PIPELINE_CREATE:
+ 	case RGFX_CMD_EVENT_CREATE:
+ 	case RGFX_CMD_SHARED_EVENT_CREATE:
+diff --git a/guest/kext/src/RgfxUserClientABI.hpp b/guest/kext/src/RgfxUserClientABI.hpp
+index 48a5d50e5bfb38be4ebe19bbf6ed96cceb75f813..f8567527a2d0507ec10e6e756afbd579b575f8f4 100644
+--- a/guest/kext/src/RgfxUserClientABI.hpp
++++ b/guest/kext/src/RgfxUserClientABI.hpp
+@@ -535,6 +535,8 @@ enum {
+ 	kRgfxKextFeatureGpuTime = 1 << 23,
+ 	// The device offers RGFX_FEATURE_EXT_LINKED_SETS; the bundle may post linked sets.
+ 	kRgfxKextFeatureLinkedSets = 1 << 24,
++	// The host offered tile pipelines in FEATURES_EXT; the bundle may send their creates.
++	kRgfxKextFeatureTilePipelines = 1 << 25,
+ };
+ 
+ // Where a cached block's header holds its surface's CPU generation, a 64-bit count the kext
