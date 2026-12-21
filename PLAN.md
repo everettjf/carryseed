@@ -805,8 +805,40 @@ M1–M4 的成果：Mac 上以 CPU 渲染运行，原生窗口、触控、键盘
 - [x] （原定 0.10.16 的内容）故障信号交给程序自己的处理函数（2026-12-19 用户定：放进 0.10 最后的补丁）：Mach 异常没人接时，照 XNU 转成 BSD 信号（SIGSEGV、SIGBUS、SIGILL、SIGTRAP、SIGFPE），程序装了处理函数就调用它，能 `siglongjmp` 回去或改上下文继续；没装或是默认动作才写崩溃报告结束。崩溃收集 SDK（Sentry、Crashlytics）、Mono 一类运行时靠它。对照这台 Mac 的 XNU 写 ABI 测试。
 - [x] （原定 0.10.17，并入 0.10.16）0.10.14 扫描剩下的缺口：`map_with_linking_np`、`EVFILT_MEMORYSTATUS`（-14）、`fcntl` 94（还有 66、84）、`fchmod_extended`、`LISTCOALITIONS`，每个一个 XNU 对照测试。
 - [ ] 0.11 Skydive，走 B（2026-12-19 用户定）：不在 App 里接模型，先让用户自己的 agent（Claude Code、Codex 等，经 MCP 和 `carryseed` skill）用得更好，语音只做一层薄前端。见下面"0.11 Skydive（B）"。
-- [ ] 0.12（候选）Vision Pro（#14），#9 里真正有用的性能项。
+- [x] ~~0.12（候选）Vision Pro（#14），#9 里真正有用的性能项~~：都在 0.10.x 里做了（见下面的重审）。
 - [ ] 1.0 数据盘快照与回滚、自动更新、KNOWN-ISSUES 里能修的修完。
+
+**规划重审（2026-12-20，0.10.31 之后，用户要求整理并发布）**
+
+0.10.16 之后 0.10 没有结束，按"已知问题修一项或几项发一版"一直发到 0.10.31（build 108），主要是：
+- 0.10.17–0.10.19：Irisin 设备上的 tweak setup；包环境关掉的设备不再被碰；主屏幕卡住时命令照样能用；粘贴不再占着命令通道。
+- 0.10.20–0.10.23、0.10.31：Apple Vision Pro（PR #14，后拆成 #15–#19 经 #20 合入）。联网、agent 命令、2560×1440 清晰显示、窗口标题、顶部按钮是拍照（没有 Lock），`makod` 关掉。
+- 0.10.24–0.10.27：PR #9 里挑出来的性能项（PR 已关）。量出基线（`docs/performance.md`）、空闲时一个核占满的修复（kqueue 的 eventfd）、`vm_region` 用 `PROCMAP_QUERY`。
+- 0.10.28：#21（M1–M4 上跑 18 Pro 和 Duo 的 CSSC islands）、#22（Duo 圆角）、#24（旧版 metallib，抖音画面定格），#23 关闭（取了其中两处检查）。
+- 0.10.29：Apple TV 4K（tvOS 27.3，来自 Apple 给 Apple TV 的更新包，Mac 帮忙解 LZRaven）。
+- 0.10.30：`launchctl unload`、`carryseed stacks`，安全模式之后不再误报崩溃。
+
+GitHub 现状（2026-12-20）：没有开着的 issue、PR 和讨论；最近 12 个 PR 都已合入或关闭（#13–#24）；476 星，26 个 fork。
+
+还开着的已知问题，按用户能感到的程度排（详见 KNOWN-ISSUES.md）：
+- Vision Pro：Environments 打不开（下面单列）；没有包、tweak 和装 App；Mac 的滚轮不是 Digital Crown；启动器里悬停的环境图块画成品红条纹。
+- Apple TV：主屏顶排 Photos 图块获得焦点时是黑的；电视（HDMI）相关的设置不起作用。
+- 地图：定位权限弹窗里的小地图黑（Duo 外屏上更明显）、卫星图暗。
+- Duo：展开后内屏相机预览黑、展开瞬间约 0.3 秒黑、不能横屏、原始加速度计和陀螺仪无数据；旋转不转 CoreMotion 的重力。
+- 偶发：Duo 启动时 backboardd 的 ikernel host fault（堆损坏）、iPad 启动时 `cameracaptured` 中止一次。
+- 没验证：M5 上的 18 Pro/Duo（等反馈），M2–M4 的 GPU 地址范围，iPad Air 的包，18 Pro 上的 tweak。
+- 不做或靠后：Wi-Fi 显示已连接（上游约 3700 行，收益小，有人要再做）。
+
+接下来的顺序（建议）：
+
+1. **0.10.32 起：Vision Pro 的 Environments**（2026-12-20 用户："应该得继续做"）。调查结论见 [docs/vision-environments.md](docs/vision-environments.md)：四个阻碍里，前两个（虚拟机里全部 Unavailable、场景等不到地板）在本地分支 `wip/vision-environments` 上解决了，第三个（网格的 payload 通路）有绕法，第四个是 GPU：缺 tile pipeline、部分渲染管线建不出来、一个由函数常量算出的贴图槽位被拒，画面全黑。Mac 上 gpu-host 跑的是 Mac 自己的 Metal，它有 tile pipeline，所以第一项是"把创建经线路带到宿主"，不是在 Vulkan 上重写。分三步，每步都先在 Test Vision 上验证：
+   - [ ] a. tile pipeline 经线路在宿主的 Metal 上创建（先看 RealityKit 在设备不报 tile 支持时是否走别的路，能绕就先绕）。
+   - [ ] b. 在这台 Mac 的 Metal 上用同样的常量值建 `realitykit::fsSurfacePbr`，看 Metal 本身拒不拒；不拒就把 bundle 的检查放宽到与 Metal 一致。查清 "did not fit the ring" 和网格 payload 失败的原因。
+   - [ ] c. 画出来以后：Mac 的滚轮当 Digital Crown（调沉浸度），试下载一个环境（Mount Hood），再把分支上的改动整理成正式提交。
+   - GPU 的改动是 `gpu/patches/reims-vgpu` 里的补丁，发版前 iPhone、iPad、Apple Watch、Apple TV 都要回归。画不出来就不发，分支一直留着。
+2. **0.11 Skydive（B）**，内容不变（见下面"0.11 Skydive（B）"）。Environments 卡在需要很长时间的 GPU 工作上时，先做 0.11，不让它挡住。
+3. 穿插：上面已知问题里的小修照旧攒几项发一版；有新 issue 先处理。
+4. **1.0**：数据盘快照与回滚、自动更新、KNOWN-ISSUES 里能修的修完。
 5. **0.11 Skydive**（2026-12-19 用户定：由 0.10 改为 0.11.0；本文件里更早写的"0.10 Skydive""0.10 内置助手"指的都是它）。同日 0.10.15 之后重新审视，用户定走 B：不做 App 内的模型和 key，原来要定的三件事（哪家模型、key 存哪、语音怎么开始）随之不用定。计划见下面"0.11 Skydive（B）"。
 6. **1.0**：自动安装更新、数据盘快照、打磨。不提前。
 
