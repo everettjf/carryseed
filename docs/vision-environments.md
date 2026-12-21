@@ -165,6 +165,12 @@ shader validation (reports nothing). The faulting encoder draws RealityKit's mat
 `vsGeometryModifier` reads its mesh's streams through a table of pointers in a vertex buffer,
 which is right in both copies at the draws seen.
 
+**A second look (agy, 2026-12-21)** proposed three causes; each was tried on three boots, and
+none is it. Making every live buffer and heap of the context resident at each render encoder
+(`useResources:`/`useHeaps:`): the page faults stay. A no-copy buffer over pages made unpinned
+at another address: no buffer over pages is made at all. A slab range zeroed or taken again
+while the GPU still reads it: with no range ever given back, the faults stay (42 to 46 a boot).
+
 ## Other gaps found on the way
 
 - **The Digital Crown.** On an Apple Vision Pro the Mac's scroll wheel is sent as a scroll event,
