@@ -1,0 +1,349 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Everett <everettjf@live.com>
+Date: Mon, 21 Dec 2026 08:27:01 -0800
+Subject: [PATCH] bundle: reflect an index a constant without a value computes,
+ as Metal folds it
+
+RealityKit leaves most of its material constants without values: 5 of
+vsGeometryModifier's 71. textureCustom's index there sums bools, two of
+them (EnableAREnvProbe, EnableISPTonemap) unset, so the bundle answered no
+reflection for vsGeometryModifier and fsSurfacePbr at all, and CoreRE could
+not build those materials. Metal computes such an index as LLVM folds the
+module's initialisers with the missing constant read as undef: a comparison
+with it is as if equal, a zext of it is 0, an add of it stays undef
+(measured on the M6 under macOS 27.3: textureCustom at 9 and 11, and
+k_boolidx's texture at 0, not at kB + 1). The reflection now reads an index
+or a count the values leave undecided that way; predicates are unchanged,
+as Metal leaves out an argument whose predicate reads a missing constant.
+Against Metal over every function of CoreRE's library with 30% and 90% of
+its bools unset: no reflection differs.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: Everett <everettjf@live.com>
+---
+ guest/bundle/src/RgfxAirArguments.cpp      | 75 ++++++++++++++++++++--
+ guest/bundle/src/RgfxAirArguments.hpp      |  9 ++-
+ guest/bundle/src/RgfxPipelineReflection.mm | 45 ++++++++++---
+ guest/bundle/tests/shell_tests.mm          | 21 ++++++
+ 4 files changed, 134 insertions(+), 16 deletions(-)
+
+diff --git a/guest/bundle/src/RgfxAirArguments.cpp b/guest/bundle/src/RgfxAirArguments.cpp
+index c5976bb60b325af90166a2396387c75f83117f79..8f1c3d13d13c0de43cdfe4f457d3610053767f71 100644
+--- a/guest/bundle/src/RgfxAirArguments.cpp
++++ b/guest/bundle/src/RgfxAirArguments.cpp
+@@ -2211,7 +2211,9 @@ using Code = RgfxAirCode;
+ // A value of the specialised code, on sparse conditional constant propagation's lattice: not yet
+ // known (Top), a constant scalar, or any value (Over).
+ struct Val {
+-	enum Kind : uint8_t { Top, Const, Over } kind = Top;
++	// Undef: a function constant the values give none, read where its index or count is
++	// asked (rgfxAirConstantGlobals's `undefs`), and what LLVM folds of it to undef again.
++	enum Kind : uint8_t { Top, Const, Over, Undef } kind = Top;
+ 	Code::Scalar s;
+ };
+ 
+@@ -2438,9 +2440,11 @@ class Specialiser {
+ public:
+ 	// `locations`: a half constant's value and Metal's conversions (convertOp) are folded too,
+ 	// which only the argument locations' check asks for (rgfxAirConstantGlobals).
++	// `undefs`: an integer constant the values give none reads as LLVM's undef, folded as LLVM
++	// folds it (rgfxAirConstantGlobals).
+ 	Specialiser(const Code &code, const RgfxFunctionConstant *values, uint32_t count, bool blind,
+-	            bool locations = false)
+-	    : c_(code), values_(values), count_(count), blind_(blind), locations_(locations)
++	            bool locations = false, bool undefs = false)
++	    : c_(code), values_(values), count_(count), blind_(blind), locations_(locations), undefs_(undefs)
+ 	{
+ 	}
+ 
+@@ -2627,6 +2631,8 @@ private:
+ 			}
+ 			return scalar(s);
+ 		}
++		if (undefs_ && t.kind == Code::Kind::Int)
++			return undef(bits);
+ 		return over();
+ 	}
+ 
+@@ -2660,6 +2666,46 @@ private:
+ 	}
+ 
+ 	// An instruction's value from its operands' (not a phi's).
++	// LLVM's undef of an integer `width` bits wide.
++	static Val undef(uint32_t width)
++	{
++		Val v;
++		v.kind = Val::Undef;
++		v.s.width = width;
++		return v;
++	}
++
++	// A binary operation or comparison of integers with an undef operand, as LLVM's constant
++	// folding answers it: a comparison is as if its operands were equal; `and`, `mul` and the
++	// shifts of undef are 0 and `or` all ones; `add`, `sub` and `xor` undef. Measured against
++	// Metal on the M6 under macOS 27.3 (tests/undecided_locations.metal's k_boolidx, RealityKit's
++	// vsGeometryModifier and fsSurfacePbr).
++	Val undefOp(const Code::Inst &in, const Val &a, const Val &b) const
++	{
++		const Val &known = a.kind == Val::Const ? a : b;
++		if (known.kind == Val::Const && known.s.isFloat)
++			return over();
++		if (in.op == Code::Op::Cmp) {
++			switch (in.code) {
++			case 32: case 35: case 37: case 39: case 41: return integer(1, 1); // eq, uge, ule, sge, sle
++			case 33: case 34: case 36: case 38: case 40: return integer(1, 0); // ne, ugt, ult, sgt, slt
++			default: return over();
++			}
++		}
++		const uint32_t width = known.s.width;
++		if (width == 0 || width > 64 || (a.kind == Val::Const && a.s.width != b.s.width) ||
++		    (b.kind == Val::Const && b.s.width != a.s.width))
++			return over();
++		const uint64_t ones = width < 64 ? (1ull << width) - 1 : ~0ull;
++		switch (in.code) {
++		case 0: case 1: case 12: return undef(width);                                // add, sub, xor
++		case 2: case 10: return integer(width, 0);                                   // mul, and
++		case 7: case 8: return a.kind == Val::Undef ? integer(width, 0) : over();    // shl, lshr of undef
++		case 11: return integer(width, ones);                                        // or
++		default: return over();
++		}
++	}
++
+ 	Val eval(const Code::Body &body, const Code::Inst &in) const
+ 	{
+ 		std::vector<Val> ops;
+@@ -2686,16 +2732,30 @@ private:
+ 				return over();
+ 			if (a.kind == Val::Top || b.kind == Val::Top)
+ 				return Val{};
++			if (a.kind == Val::Undef || b.kind == Val::Undef)
++				return undefOp(in, a, b);
+ 			return in.op == Code::Op::BinOp ? binOp(in.code, a.s, b.s) : cmpOp(in.code, a.s, b.s);
+ 		}
+ 		case Code::Op::UnOp: {
+ 			const Val a = operand(0);
++			if (a.kind == Val::Undef)
++				return over();
+ 			if (a.kind != Val::Const)
+ 				return a;
+ 			return in.code == 0 && a.s.isFloat ? real(a.s.width, -a.s.f) : over();
+ 		}
+ 		case Code::Op::Cast: {
+ 			const Val a = operand(0);
++			if (a.kind == Val::Undef) {
++				// zext and sext of undef: 0 (its high bits are known); trunc and bitcast: undef.
++				const Code::Type *to = in.type < c_.types.size() ? &c_.types[in.type] : nullptr;
++				if ((in.code == 1 || in.code == 2) && to != nullptr && to->kind == Code::Kind::Int &&
++				    to->width > 0 && to->width <= 64)
++					return integer(to->width, 0);
++				if (in.code == 0 && to != nullptr && to->kind == Code::Kind::Int && to->width > 0 && to->width <= 64)
++					return undef(to->width);
++				return in.code == kCastBitcast ? a : over();
++			}
+ 			if (a.kind != Val::Const)
+ 				return a;
+ 			return castOp(in.code, a.s, in.type < c_.types.size() ? &c_.types[in.type] : nullptr);
+@@ -2706,6 +2766,8 @@ private:
+ 				return cond.s.bits != 0 ? t : f;
+ 			if (cond.kind == Val::Top)
+ 				return Val{};
++			if (cond.kind == Val::Undef)
++				return over();
+ 			Val merged;
+ 			raise(merged, t);
+ 			raise(merged, f);
+@@ -2833,7 +2895,7 @@ private:
+ 		case Code::Op::CondBr:
+ 		case Code::Op::Switch: {
+ 			const Val cond = get(body, in.ops[0]);
+-			if (cond.kind == Val::Over || (cond.kind == Val::Top && forced)) {
++			if (cond.kind == Val::Over || cond.kind == Val::Undef || (cond.kind == Val::Top && forced)) {
+ 				out = in.blocks;
+ 				return true;
+ 			}
+@@ -2952,6 +3014,7 @@ private:
+ 	uint32_t count_;
+ 	bool blind_;
+ 	bool locations_;
++	bool undefs_;
+ 	std::map<uint64_t, Val> memory_;
+ 	std::map<uint32_t, Val> results_;
+ 	std::set<uint32_t> resultSet_;
+@@ -3264,12 +3327,12 @@ static void constantGlobalsOf(const Specialiser &s, std::map<uint64_t, int64_t>
+ }
+ 
+ bool rgfxAirConstantGlobals(const RgfxAirEntries &module, const RgfxFunctionConstant *values, uint32_t count,
+-                            std::map<uint64_t, int64_t> &out)
++                            std::map<uint64_t, int64_t> &out, bool undefs)
+ {
+ 	out.clear();
+ 	if (module.code == nullptr)
+ 		return false;
+-	Specialiser s(*module.code, values, count, false, true);
++	Specialiser s(*module.code, values, count, false, true, undefs);
+ 	s.initialise();
+ 	constantGlobalsOf(s, out);
+ 	return true;
+diff --git a/guest/bundle/src/RgfxAirArguments.hpp b/guest/bundle/src/RgfxAirArguments.hpp
+index 023fe254958ac7afe10e7522e293b70b251cf2a2..ec3994004cfbcbe0b21f1f5836b855f98d307827 100644
+--- a/guest/bundle/src/RgfxAirArguments.hpp
++++ b/guest/bundle/src/RgfxAirArguments.hpp
+@@ -567,9 +567,14 @@ bool rgfxAirSpecialise(const RgfxAirEntries &module, const RgfxAirEntry &entry,
+ // no entry point's body is followed, which costs many times them (VideoToolbox's
+ // VTMTSComputeFunction: 35.6 ms a specialisation against 0.19 ms for its initialisers, measured on
+ // the M3 Max under macOS 27). False where the module has no code the reader follows (`out` then
+-// empty).
++// empty). `undefs`: an integer constant the values give none reads as LLVM's undef and is folded
++// as LLVM folds it (a comparison as if equal, a zext of it 0, an add of it undef), while
++// `air.is_function_constant_defined` answers it undefined, as Metal's compiler computes an
++// argument's index (measured on the M6 under macOS 27.3: RealityKit's vsGeometryModifier and
++// fsSurfacePbr, whose textureCustom's index reads EnableAREnvProbe and EnableISPTonemap, which
++// RealityKit gives no value, and tests/undecided_locations.metal's k_boolidx).
+ bool rgfxAirConstantGlobals(const RgfxAirEntries &module, const RgfxFunctionConstant *values, uint32_t count,
+-                            std::map<uint64_t, int64_t> &out);
++                            std::map<uint64_t, int64_t> &out, bool undefs = false);
+ 
+ // The globals of `module` where no values specialise it (a function made by name): its
+ // initialisers run with every constant's value, and whether it is defined
+diff --git a/guest/bundle/src/RgfxPipelineReflection.mm b/guest/bundle/src/RgfxPipelineReflection.mm
+index f6990f6958fac1119725ab47ab81dcb7d37b5f85..cfb82ff771a389a2678dd597d8608cfbab15f68c 100644
+--- a/guest/bundle/src/RgfxPipelineReflection.mm
++++ b/guest/bundle/src/RgfxPipelineReflection.mm
+@@ -1259,8 +1259,10 @@ bool predicateValue(const RgfxAirEntries &module, const std::string &name, const
+ // where it is false or unknown; where the module's code is not read, the predicate is the value of
+ // the constant it names, unknown where the function has none. A function made by name knows no
+ // constant and no constant's being defined, so it keeps no argument under a predicate of
+-// constants; an index constants compute is 0xFFFFFFFF there. False, with `*why`, where an index or
+-// a count a specialised function needs is not known.
++// constants; an index constants compute is 0xFFFFFFFF there. An index or a count the values do not
++// decide is read from `undefs` (the globals with each constant the values lack read as LLVM's
++// undef: rgfxAirConstantGlobals), as Metal's compiler computes it; a predicate is not. False,
++// with `*why`, where an index or a count a specialised function needs is not known.
+ // measured (oracle predref, macbook-pro-2019 on macOS 26.7.1, the AMD Radeon Pro 5300M; libraries
+ // of the same functions compiled at run time and built for macOS 11 and 26 answer alike): a
+ // function's reflectionWithOptions: and its pipelines' reflection leave out an argument under
+@@ -1268,8 +1270,9 @@ bool predicateValue(const RgfxAirEntries &module, const std::string &name, const
+ // (j false), and keep one under k || j (j true), `is_function_constant_defined(k) ? k : true` and
+ // !k (k false); a function made by name lists none under a predicate, that last one among them,
+ // and lists one at `[[buffer(kIndex)]]` at 0xFFFFFFFF.
+-bool specialise(RgfxAirNode &n, const RgfxAirSpecialisation *spec, const RgfxAirEntries &module,
+-                const RgfxFunctionConstant *values, uint32_t count, bool byName, bool &kept, NSString *__strong *why)
++bool specialise(RgfxAirNode &n, const RgfxAirSpecialisation *spec, const std::map<uint64_t, int64_t> *undefs,
++                const RgfxAirEntries &module, const RgfxFunctionConstant *values, uint32_t count, bool byName,
++                bool &kept, NSString *__strong *why)
+ {
+ 	auto global = [&](uint64_t g, int64_t &v) {
+ 		if (spec == nullptr)
+@@ -1280,6 +1283,18 @@ bool specialise(RgfxAirNode &n, const RgfxAirSpecialisation *spec, const RgfxAir
+ 		v = it->second;
+ 		return true;
+ 	};
++	// An index's or a count's global: as the values decide it, else with the bools they lack false.
++	auto located = [&](uint64_t g, int64_t &v) {
++		if (global(g, v))
++			return true;
++		if (byName || undefs == nullptr)
++			return false;
++		auto it = undefs->find(g);
++		if (it == undefs->end())
++			return false;
++		v = it->second;
++		return true;
++	};
+ 	kept = true;
+ 	if (n.predicated) {
+ 		int64_t v = 0;
+@@ -1297,7 +1312,7 @@ bool specialise(RgfxAirNode &n, const RgfxAirSpecialisation *spec, const RgfxAir
+ 	if (n.indexIsGlobal) {
+ 		if (byName && !global(n.indexGlobal, v)) {
+ 			v = static_cast<int64_t>(kNoIndex);
+-		} else if (!global(n.indexGlobal, v) || v < 0 || v > INT32_MAX) {
++		} else if (!located(n.indexGlobal, v) || v < 0 || v > INT32_MAX) {
+ 			*why = @"an argument's binding index is computed from function constants the function has no value of";
+ 			return false;
+ 		}
+@@ -1305,7 +1320,7 @@ bool specialise(RgfxAirNode &n, const RgfxAirSpecialisation *spec, const RgfxAir
+ 		n.indexIsGlobal = false;
+ 	}
+ 	if (n.countIsGlobal) {
+-		if (!global(n.countGlobal, v) || v < 1 || v > INT32_MAX) {
++		if (!located(n.countGlobal, v) || v < 1 || v > INT32_MAX) {
+ 			*why = @"an argument's count is computed from function constants the function has no value of";
+ 			return false;
+ 		}
+@@ -1560,12 +1575,23 @@ bool RgfxStageReflectionOfEntry(const RgfxAirEntries &module, const RgfxAirEntry
+ 	RgfxAirSpecialisation spec;
+ 	const bool specialised = byName ? rgfxAirUnspecialisedGlobals(module, spec.globals)
+ 	                                : rgfxAirSpecialise(module, entry, values, count, spec);
++	// The globals with each bool the values lack false, for the indices and counts the values do not
++	// decide, made where an argument's index or count is a global's.
++	std::map<uint64_t, int64_t> undefs;
++	bool haveUndefs = false;
++	if (specialised && !byName) {
++		for (const RgfxAirNode &n : entry.arguments)
++			haveUndefs = haveUndefs || n.indexIsGlobal || n.countIsGlobal;
++		if (haveUndefs)
++			haveUndefs = rgfxAirConstantGlobals(module, values, count, undefs, true);
++	}
+ 	std::vector<RgfxAirNode> nodes;
+ 	nodes.reserve(entry.arguments.size());
+ 	for (const RgfxAirNode &n : entry.arguments) {
+ 		RgfxAirNode s = n;
+ 		bool kept = true;
+-		if (!specialise(s, specialised ? &spec : nullptr, module, values, count, byName, kept, why))
++		if (!specialise(s, specialised ? &spec : nullptr, haveUndefs ? &undefs : nullptr, module, values,
++		                count, byName, kept, why))
+ 			return false;
+ 		if (kept)
+ 			nodes.push_back(std::move(s));
+@@ -1715,6 +1741,8 @@ bool RgfxSpecialiseStageAttributes(const RgfxAirEntries &module, const RgfxAirEn
+ 		bool kept = true, read = true;
+ 	};
+ 	std::map<uint32_t, Fate> fates;
++	std::map<uint64_t, int64_t> undefs;
++	const bool haveUndefs = specialised && rgfxAirConstantGlobals(module, values, count, undefs, true);
+ 	for (const RgfxAirNode &n : entry.arguments) {
+ 		if (n.kind == "air.patch_control_point_input") {
+ 			for (const RgfxAirNode &p : n.controlPoints)
+@@ -1725,7 +1753,8 @@ bool RgfxSpecialiseStageAttributes(const RgfxAirEntries &module, const RgfxAirEn
+ 			continue;
+ 		RgfxAirNode s = n;
+ 		bool kept = true;
+-		if (!specialise(s, specialised ? &spec : nullptr, module, values, count, false, kept, why))
++		if (!specialise(s, specialised ? &spec : nullptr, haveUndefs ? &undefs : nullptr, module, values,
++		                count, false, kept, why))
+ 			return false;
+ 		fates[s.index] = Fate{kept, !s.unused};
+ 	}
+diff --git a/guest/bundle/tests/shell_tests.mm b/guest/bundle/tests/shell_tests.mm
+index 0a98ebd20637ae1487d199c9933ef8c5b87659c7..780ffb5c9d1198ba495f75ad9efba63f48ed0f3c 100644
+--- a/guest/bundle/tests/shell_tests.mm
++++ b/guest/bundle/tests/shell_tests.mm
+@@ -10526,6 +10526,27 @@ void test_undecided_locations_refused_as_metal()
+ 	madeWith(@"k_opt", "none");
+ 	madeWith(@"k_boolidx", "none");
+ 	madeWith(@"k_boolidx", "btrue");
++	// Its reflection, made with no value for kB: the texture at the index LLVM folds kB + 1 to with
++	// kB undef (the add undef, its zext 0), as Metal's, where the bundle made none before
++	// (RealityKit's vsGeometryModifier and fsSurfacePbr, whose textureCustom's index reads bools
++	// RealityKit gives no value).
++	{
++		auto textureIndex = [](id<MTLFunction> f) -> NSInteger {
++			id r = f == nil ? nil
++			                : ((id (*)(id, SEL, NSUInteger))objc_msgSend)(
++			                      f, NSSelectorFromString(@"reflectionWithOptions:"), 3);
++			for (id<MTLBinding> b in [r bindings])
++				if ([b.name isEqualToString:@"t"])
++					return (NSInteger)b.index;
++			return -1;
++		};
++		NSError *e = nil, *e2 = nil;
++		const NSInteger ourIndex = textureIndex(make(ours, @"k_boolidx", taking("none"), 0, &e));
++		const NSInteger theirIndex = textureIndex(make(theirs, @"k_boolidx", taking("none"), 0, &e2));
++		if (ourIndex != theirIndex || ourIndex != 0)
++			NSLog(@"FAIL detail: k_boolidx none: ours t at %ld, Metal's at %ld", (long)ourIndex, (long)theirIndex);
++		CHECK(ourIndex == 0 && theirIndex == 0);
++	}
+ 	madeWith(@"k_predidx", "none");
+ 	madeWith(@"k_predidx", "bfalse");
+ 	madeWith(@"k_predidx", "idx");

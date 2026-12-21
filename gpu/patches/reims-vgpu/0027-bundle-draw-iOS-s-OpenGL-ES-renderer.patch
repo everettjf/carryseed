@@ -25,11 +25,11 @@ Signed-off-by: Everett <everettjf@live.com>
 ---
  guest/bundle/src/RgfxCommandObjects.mm      | 159 ++++++++++++++++++--
  guest/bundle/src/RgfxGLFunction.h           |   6 +
- guest/bundle/src/RgfxGLFunction.mm          |  13 ++
+ guest/bundle/src/RgfxGLFunction.mm          |  14 ++
  guest/bundle/src/RgfxGLLowering.cpp         |  30 +++-
  guest/bundle/src/RgfxRenderPipelineState.mm |  17 +++
  guest/bundle/tests/protocol_members.txt     |  12 +-
- 6 files changed, 217 insertions(+), 20 deletions(-)
+ 6 files changed, 218 insertions(+), 20 deletions(-)
 
 diff --git a/guest/bundle/src/RgfxCommandObjects.mm b/guest/bundle/src/RgfxCommandObjects.mm
 index 0b5a85838ca541b9e77b9b4c279f003c10398933..59a4a5be3975caa4b97da75c1b39c2164d2a4e6a 100644
@@ -288,31 +288,32 @@ index 73e1f0720ccf5ca44c0119d26c4eed47ba25302a..4e75dd10c79088a8490922ccee6dadca
  @property(nonatomic, readonly) NSData *rgfxIR;
  
 diff --git a/guest/bundle/src/RgfxGLFunction.mm b/guest/bundle/src/RgfxGLFunction.mm
-index 054fe9e87b4726d221a27b5608ea964beea388a8..11a39a4e113b1d461d9b205d818579f0641b2aa4 100644
+index 054fe9e87b4726d221a27b5608ea964beea388a8..144a63e470d0a1ba87c37fc59d25eaec594d3e63 100644
 --- a/guest/bundle/src/RgfxGLFunction.mm
 +++ b/guest/bundle/src/RgfxGLFunction.mm
-@@ -227,6 +227,8 @@ @implementation RgfxGLFunction {
+@@ -227,6 +227,10 @@ @implementation RgfxGLFunction {
  	std::mutex _labelLock;    // guards _label and _relocations
  	NSArray *_relocations;    // relocations
  	uint8_t _irHash[32];      // bitCodeHash: SHA-256 of _rgfxIR
-+	id<MTLFunction> _pipelineVariant; // rgfxPipelineVariant, guarded by @synchronized(self)
++	std::mutex _variantLock;  // guards _pipelineVariant and _pipelineVariantTried: a lock of
++	                          // our own, never the object's an app can take (bundle_sync_check.sh)
++	id<MTLFunction> _pipelineVariant; // rgfxPipelineVariant
 +	BOOL _pipelineVariantTried;
  }
  RGFX_LOG_UNRECOGNIZED
  
-@@ -304,6 +306,17 @@ - (instancetype)initWithIR:(const void *)ir
+@@ -304,6 +308,16 @@ - (instancetype)initWithIR:(const void *)ir
  	return variant;
  }
  
 +- (id<MTLFunction>)rgfxPipelineVariant
 +{
-+	@synchronized(self) {
-+		if (_pipelineVariant == nil && !_pipelineVariantTried) {
-+			_pipelineVariantTried = YES;
-+			_pipelineVariant = [self newFunctionWithPluginData:[NSData data] bitcodeType:3];
-+		}
-+		return _pipelineVariant;
++	std::lock_guard<std::mutex> hold(_variantLock);
++	if (_pipelineVariant == nil && !_pipelineVariantTried) {
++		_pipelineVariantTried = YES;
++		_pipelineVariant = [self newFunctionWithPluginData:[NSData data] bitcodeType:3];
 +	}
++	return _pipelineVariant;
 +}
 +
  - (NSString *)label

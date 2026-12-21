@@ -36,7 +36,7 @@ Signed-off-by: Everett <everettjf@live.com>
  .../reims-vgpu/src/graphics/decode/refused.rs |   4 +-
  .../src/graphics/decode/surface_cache.rs      |  10 +-
  guest/bundle/src/RgfxCommandObjects.h         |   7 +
- guest/bundle/src/RgfxCommandObjects.mm        |  53 ++--
+ guest/bundle/src/RgfxCommandObjects.mm        |  55 ++--
  guest/bundle/src/RgfxMetalDevice+Pipelines.mm |  42 +++
  .../bundle/src/RgfxMetalDevice+Unsupported.mm |  29 --
  guest/bundle/src/RgfxMetalDevice.h            |   2 +
@@ -49,11 +49,13 @@ Signed-off-by: Everett <everettjf@live.com>
  guest/bundle/src/RgfxSerializer.cpp           |  47 ++++
  guest/bundle/src/RgfxSerializer.hpp           |  16 ++
  guest/bundle/tests/gl_tests.mm                |   4 +-
+ guest/bundle/tests/protocol_members.txt       |  14 +-
+ guest/bundle/tests/protocol_tests.mm          |   6 +-
  guest/bundle/tests/shell_tests.mm             |  94 ++++++-
  .../src/RgfxAcceleratorUserClientContexts.cpp |   2 +
  guest/kext/src/RgfxSubmitGate.hpp             |   2 +
  guest/kext/src/RgfxUserClientABI.hpp          |   2 +
- 38 files changed, 1172 insertions(+), 163 deletions(-)
+ 40 files changed, 1185 insertions(+), 172 deletions(-)
 
 diff --git a/crates/reims-vgpu-graphics/include/reims_graphics_wire.h b/crates/reims-vgpu-graphics/include/reims_graphics_wire.h
 index c995c578bbd3398f81a22e25a75bd246a8c280cc..027f8503e7d8657cdcc06e13ee5a69ee417d7d22 100644
@@ -1695,7 +1697,7 @@ index 4feef5e6014a3c8d877dfe904f867b640d2600e6..f5f98631ffe5d15b7d472bc81a7a6f81
  
  /// A compute command encoder: each selector forwards to the matching RgfxEncoder
 diff --git a/guest/bundle/src/RgfxCommandObjects.mm b/guest/bundle/src/RgfxCommandObjects.mm
-index 37462f1f6a695a7cca62fa4437bb7ca0805f43ba..d6af3aa746d3b669f68ec437e3ff9085c85084cf 100644
+index 37462f1f6a695a7cca62fa4437bb7ca0805f43ba..d85ad256d95ce742accd585e191bf6d4a6bb13f2 100644
 --- a/guest/bundle/src/RgfxCommandObjects.mm
 +++ b/guest/bundle/src/RgfxCommandObjects.mm
 @@ -4162,10 +4162,12 @@ @implementation RgfxRenderCommandEncoder {
@@ -1841,6 +1843,20 @@ index 37462f1f6a695a7cca62fa4437bb7ca0805f43ba..d6af3aa746d3b669f68ec437e3ff9085
  }
  - (void)dispatchThreadsPerTile:(MTLSize)threadsPerTile
                        inRegion:(MTLRegion)region
+@@ -5912,11 +5935,13 @@ - (void)dispatchThreadsPerTile:(MTLSize)threadsPerTile
+ 	(void)region;
+ 	(void)renderTargetArrayIndex;
+ 	(void)condition;
++	RGFX_UNSUPPORTED("tile dispatches under a condition");
+ }
+ - (void)dispatchThreadsPerTile:(MTLSize)threadsPerTile withCondition:(int64_t)condition
+ {
+ 	(void)threadsPerTile;
+ 	(void)condition;
++	RGFX_UNSUPPORTED("tile dispatches under a condition");
+ }
+ 
+ // Metal's render and compute encoders take a residency set and nil (measured: the M3 Max, macOS
 diff --git a/guest/bundle/src/RgfxMetalDevice+Pipelines.mm b/guest/bundle/src/RgfxMetalDevice+Pipelines.mm
 index 7f80f0ffc4bdf02c9f25d61c7bf994d90574239b..da3469a155b949b58da6e8914564e62cb5d08be6 100644
 --- a/guest/bundle/src/RgfxMetalDevice+Pipelines.mm
@@ -2333,6 +2349,62 @@ index 7f2c78327d5a0bb8f0e01daefa9b4c6648858a6d..70000058242476c3313ec6f2b9e223f2
  	CHECK(none != nil && [none valueForKey:@"vertexPluginReturnData"] == nil &&
  	      [none valueForKey:@"fragmentPluginReturnData"] == nil);
  	// A kernel's: where Metal's class keeps none (macOS 27), the reflection is still made.
+diff --git a/guest/bundle/tests/protocol_members.txt b/guest/bundle/tests/protocol_members.txt
+index 8176b2a557d13ab6191e780a8cc566c549a29a8f..d3bd3b5efd3a40619d2cfca14dbbee97310dd52e 100644
+--- a/guest/bundle/tests/protocol_members.txt
++++ b/guest/bundle/tests/protocol_members.txt
+@@ -713,8 +713,8 @@ newRenderPipelineStateWithMeshDescriptor:options:completionHandler: implemented
+ newRenderPipelineStateWithMeshDescriptor:options:reflection:error: implemented
+ newRenderPipelineStateWithTileDescriptor:completionHandler: implemented
+ newRenderPipelineStateWithTileDescriptor:error: implemented
+-newRenderPipelineStateWithTileDescriptor:options:completionHandler: partial tile pipelines (no tile pipeline create on the wire)
+-newRenderPipelineStateWithTileDescriptor:options:reflection:error: partial tile pipelines (no tile pipeline create on the wire)
++newRenderPipelineStateWithTileDescriptor:options:completionHandler: implemented
++newRenderPipelineStateWithTileDescriptor:options:reflection:error: implemented
+ newResidencySetWithDescriptor:error: partial %x86-residency
+ newResourceGroupFromResources:count: unsupported resource groups
+ newSamplerStateWithDescriptor: implemented
+@@ -1768,10 +1768,10 @@ resetUsingDescriptor: implemented
+ 
+ [RgfxRenderCommandEncoder]
+ addSplitHandler: metal nothing to carry out: the device sends a pass to the host whole, so it reports no split and calls no handler
+-dispatchThreadsPerTile:inRegion: unsupported  tile dispatches over a region
+-dispatchThreadsPerTile:inRegion:withRenderTargetArrayIndex: absent %spi-neither
+-dispatchThreadsPerTile:inRegion:withRenderTargetArrayIndex:withCondition: absent %spi-neither
+-dispatchThreadsPerTile:withCondition: absent %spi-neither
++dispatchThreadsPerTile:inRegion: implemented
++dispatchThreadsPerTile:inRegion:withRenderTargetArrayIndex: implemented
++dispatchThreadsPerTile:inRegion:withRenderTargetArrayIndex:withCondition: unsupported tile dispatches under a condition
++dispatchThreadsPerTile:withCondition: unsupported tile dispatches under a condition
+ enableNullBufferBinds: absent %spi-neither
+ endEncodingAndRetrieveProgramAddressTable implemented
+ insertSplit metal raises an unrecognized selector, as Metal's base encoder does: it sends itself doesNotRecognizeSelector: (unmeasured, %enc-base)
+@@ -1781,7 +1781,7 @@ setAlphaTestReferenceValue: implemented
+ setClipPlane:p2:p3:p4:atIndex: absent %spi-neither
+ setColorResolveTexture:slice:depthPlane:level:atIndex: implemented
+ setColorResolveTexture:slice:depthPlane:level:yInvert:atIndex: implemented
+-setCommandDataCorruptModeSPI: implemented
++setCommandDataCorruptModeSPI: metal a debugging mode of Apple's GPUs that corrupts the encoder's command data on purpose; the device has none, and nothing the guest sees changes
+ setDepthCleared gap what Metal's encoder does with it is not established; this does nothing
+ setDepthClipModeSPI: implemented
+ setDepthResolveTexture:slice:depthPlane:level: absent %spi-neither
+diff --git a/guest/bundle/tests/protocol_tests.mm b/guest/bundle/tests/protocol_tests.mm
+index 11373b542dc49d3fa056104c88a57ed07766d9e8..9d2898c9d7a3961f6135a5c1e1ad20962281e01b 100644
+--- a/guest/bundle/tests/protocol_tests.mm
++++ b/guest/bundle/tests/protocol_tests.mm
+@@ -2073,8 +2073,10 @@ void test_framework_members()
+ 	((void (*)(id, SEL, MTLSize, MTLRegion))objc_msgSend)(
+ 	    renc, @selector(dispatchThreadsPerTile:inRegion:), MTLSizeMake(8, 8, 1),
+ 	    MTLRegionMake2D(0, 0, 16, 16));
+-	CHECK(RgfxUnsupportedWasLogged([RgfxRenderCommandEncoder class],
+-	                               @selector(dispatchThreadsPerTile:inRegion:)));
++	// A tile dispatch with no tile pipelines on the host draws nothing and is no unsupported call:
++	// a host that offers them takes it (RGFX_CMD_TILE_RENDER_PIPELINE_CREATE).
++	CHECK(!RgfxUnsupportedWasLogged([RgfxRenderCommandEncoder class],
++	                                @selector(dispatchThreadsPerTile:inRegion:)));
+ 	[renc endEncoding];
+ 	// The compute encoder: no loop is ever open.
+ 	id<MTLComputeCommandEncoder> cenc = [cb computeCommandEncoder];
 diff --git a/guest/bundle/tests/shell_tests.mm b/guest/bundle/tests/shell_tests.mm
 index 0bea3a7ae79c1ad3eee2ed4c9ca4c952d9d70d76..0a98ebd20637ae1487d199c9933ef8c5b87659c7 100644
 --- a/guest/bundle/tests/shell_tests.mm

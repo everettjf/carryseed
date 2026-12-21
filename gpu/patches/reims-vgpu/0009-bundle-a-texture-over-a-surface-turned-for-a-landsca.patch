@@ -27,10 +27,10 @@ Co-Authored-By: Claude Code <noreply@anthropic.com>
  guest/bundle/src/RgfxCommandObjects.mm        |  45 +++-
  guest/bundle/src/RgfxMetalDevice+Resources.mm |   4 +
  guest/bundle/src/RgfxRotatedSurface.h         |  56 +++++
- guest/bundle/src/RgfxRotatedSurface.mm        | 224 ++++++++++++++++++
+ guest/bundle/src/RgfxRotatedSurface.mm        | 232 ++++++++++++++++++
  guest/bundle/src/RgfxTexture.h                |   8 +
  guest/bundle/src/RgfxTexture.mm               |  34 ++-
- 6 files changed, 359 insertions(+), 12 deletions(-)
+ 6 files changed, 367 insertions(+), 12 deletions(-)
  create mode 100644 guest/bundle/src/RgfxRotatedSurface.h
  create mode 100644 guest/bundle/src/RgfxRotatedSurface.mm
 
@@ -263,10 +263,10 @@ index 0000000000000000000000000000000000000000..2ba29a2611d64be199ff30f7ef3c39bd
 +#endif // RGFX_ROTATED_SURFACE_H_
 diff --git a/guest/bundle/src/RgfxRotatedSurface.mm b/guest/bundle/src/RgfxRotatedSurface.mm
 new file mode 100644
-index 0000000000000000000000000000000000000000..dbb784af21a41461dc8c00a9187b99eb1c35fa22
+index 0000000000000000000000000000000000000000..ba130a225e0293cf83bc710460344fec2866d0ff
 --- /dev/null
 +++ b/guest/bundle/src/RgfxRotatedSurface.mm
-@@ -0,0 +1,224 @@
+@@ -0,0 +1,232 @@
 +// SPDX-License-Identifier: GPL-2.0-or-later OR LGPL-3.0-or-later
 +// RgfxRotatedSurface: see RgfxRotatedSurface.h.
 +
@@ -388,13 +388,21 @@ index 0000000000000000000000000000000000000000..dbb784af21a41461dc8c00a9187b99eb
 +)";
 +
 +// The turn's pipeline for `format`, made once per format in the process; nil, logged once, where
-+// the library or the pipeline is not made.
++// the library or the pipeline is not made. Its state is never destroyed, so nothing of it runs at
++// the process's exit (tests/bundle_exit_check.sh).
++struct RgfxTurnPipelines {
++	std::mutex lock;
++	id<MTLLibrary> library;
++	bool libraryTried = false;
++	NSMutableDictionary<NSNumber *, id<MTLRenderPipelineState>> *pipelines;
++};
 +static id<MTLRenderPipelineState> turnPipeline(id<MTLDevice> device, MTLPixelFormat format)
 +{
-+	static std::mutex lock;
-+	static id<MTLLibrary> library;
-+	static bool libraryTried;
-+	static NSMutableDictionary<NSNumber *, id<MTLRenderPipelineState>> *pipelines;
++	static RgfxTurnPipelines &made = *new RgfxTurnPipelines();
++	std::mutex &lock = made.lock;
++	__strong id<MTLLibrary> &library = made.library;
++	bool &libraryTried = made.libraryTried;
++	__strong NSMutableDictionary<NSNumber *, id<MTLRenderPipelineState>> *&pipelines = made.pipelines;
 +	std::lock_guard<std::mutex> hold(lock);
 +	id<MTLRenderPipelineState> state = pipelines[@(format)];
 +	if (state != nil)

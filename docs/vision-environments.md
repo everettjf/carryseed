@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Environments on the Apple Vision Pro
 
-**Status (2026-12-20, 0.10.32): not working, mostly solved.** In Carryseed, choosing an
+**Status (2026-12-21, 0.10.33): not working, mostly solved.** In Carryseed, choosing an
 Environment (White Sands, Mount Hood, the Seasons lights, Cinema and the others) does nothing.
 An investigation on a test device found four blockers in a row. 0.10.32 ships the fixes for the
 second and third (a simulated floor, meshes that load) and the GPU work the fourth needed first
@@ -128,6 +128,32 @@ The launcher's hover highlight on an environment's tile is drawn as magenta stri
 RealityKit's sign for a material that did not build ("Pipeline for technique
 SurfaceShaderTransparent failed compilation"). It is likely the same gaps.
 
+**What 0.10.33 found** (with the user default set on a test device, and patch 0055):
+
+- **Reflection of materials.** RealityKit gives most of its material constants no value (5 of
+  `realitykit::vsGeometryModifier`'s 71). `textureCustom`'s index there sums bools, two of them
+  unset, so the bundle answered no reflection of `vsGeometryModifier` and `fsSurfacePbr` at all.
+  Metal computes such an index as LLVM folds the module's initialisers with the missing constant
+  read as undef (a comparison with it is as if equal, a zext of it is 0). Patch 0055 does the
+  same; against Metal over every function of CoreRE's library, with most bools unset, no
+  reflection differs, members and offsets of every struct included.
+- **"Failed to find reflection for buffer instanceCount"** is not a reflection the bundle gets
+  wrong. It follows `vsManualInstancing`, whose reflection lists `instanceCount` (buffer 3)
+  exactly as Metal's does, every property alike. CoreRE asks no pipeline reflection; it reads
+  each function's (`reflectionWithOptions:`) into tables of its own and looks the name up there.
+  Why the lookup fails is not found.
+- **What CoreRE does with argument buffers on.** It places its resources in heaps, calls
+  `useHeaps:` (two heaps each time) and no `useResource:` or residency set, and writes buffers'
+  `gpuAddress` into its argument buffers, through an encoder's `setBuffer:` and directly. It
+  puts no texture in them. Every address it reads is the host's: no buffer answers 0, and every
+  heap lies at the address the guest picked.
+- **The fault** is intermittent: one boot in about four draws without it, though the screen
+  stays black. Metal's per-encoder error status (on the host) puts it in a render encoder
+  drawing RealityKit materials (`IgnoreDepthMaterial`, `DepthBypassMaterial`,
+  `OcclusionMaterial`, `TransparentUnlitMaterialDefinition` and unlabelled ones). That it comes
+  and goes points at a lifetime or at the failed lookup above leaving a buffer unbound, more than
+  at a layout.
+
 ## Other gaps found on the way
 
 - **The Digital Crown.** On an Apple Vision Pro the Mac's scroll wheel is sent as a scroll event,
@@ -145,8 +171,9 @@ SurfaceShaderTransparent failed compilation"). It is likely the same gaps.
 
 ## Next steps
 
-1. Argument buffers: turn them on for CoreRE and find what faults (the `instanceCount`
-   reflection, and the encoder's buffers as the host lays them out).
+1. Argument buffers: find why CoreRE's lookup of `instanceCount` fails (its bindless table,
+   `Failed to find reflection for buffer %s`), and which draw of the faulting encoder reads an
+   unmapped address (host-side: one debug group per draw, or the draws bisected).
 2. The Digital Crown as SurfBoard's dial events, then the scroll wheel mapped to it.
 3. With both, count environments Ready (the branch's `kern.hv_vmm_present` answer) and release.
 4. Try a download, and why the mesh payload path fails.
