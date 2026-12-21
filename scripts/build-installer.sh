@@ -23,6 +23,12 @@ rm -rf "$O/idroid-installd-xros.dSYM"
 codesign -f -s - --entitlements guest/installer/entitlements.plist "$O/idroid-installd-xros" 2>/dev/null
 ls -l "$O/idroid-installd-xros"
 
+# tvOS's: the phone's build retargeted to tvOS with vtool, as the GPU bundle's is (tvOS's SDK
+# marks posix_spawn and fork unavailable; its libSystem has them).
+xcrun vtool -set-build-version tvos 27.0 27.0 -replace -output "$O/idroid-installd-tvos" "$O/idroid-installd"
+codesign -f -s - --entitlements guest/installer/entitlements.plist "$O/idroid-installd-tvos" 2>/dev/null
+ls -l "$O/idroid-installd-tvos"
+
 # Sileo's client for the package service (idroid-installd runs dpkg and apt for it).
 xcrun -sdk iphoneos clang -arch arm64e -miphoneos-version-min=27.0 -O1 -Wall \
   guest/installer/idroid-pkgclient.c -o "$O/idroid-pkgclient"

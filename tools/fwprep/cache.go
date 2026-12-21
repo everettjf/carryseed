@@ -1412,7 +1412,26 @@ func defaultVisionMeshPayload(root string) error {
 	if !isVision(root) {
 		return nil
 	}
-	path := filepath.Join(root, "private/var/mobile/Library/Preferences/com.apple.RealityEnvironment.plist")
+	return seedMobilePref(root, "com.apple.RealityEnvironment", "com.apple.re.EnableMeshPayload", false)
+}
+
+// An Apple TV's TV button opens the Apple TV app and goes to the Home Screen only when pressed
+// again there, and the app's first-run welcome holds that second press, so the window's Home
+// (and an agent's `key home`) never reaches the Home Screen. Settings > Remotes and Devices >
+// TV Button > Home Screen sets WatchListButtonEnabled false in PineBoardServices' domain: that
+// is the default here, as the button is the Mac's Home. Seeded once; a value the user set stays.
+func defaultTVHomeButton(root string) error {
+	if !isTV(root) {
+		return nil
+	}
+	return seedMobilePref(root, "com.apple.PineBoardServices", "WatchListButtonEnabled", false)
+}
+
+// seedMobilePref sets key in mobile's preferences domain when it has no value yet. A new file
+// takes the owner of its folder (mobile), so that cfprefsd can write it later.
+func seedMobilePref(root, domain, key string, value any) error {
+	dir := filepath.Join(root, "private/var/mobile/Library/Preferences")
+	path := filepath.Join(dir, domain+".plist")
 	prefs := map[string]any{}
 	raw, err := os.ReadFile(path)
 	if err == nil {
@@ -1422,18 +1441,26 @@ func defaultVisionMeshPayload(root string) error {
 	} else if !os.IsNotExist(err) {
 		return err
 	}
-	if _, ok := prefs["com.apple.re.EnableMeshPayload"]; ok {
+	if _, ok := prefs[key]; ok {
 		return nil
 	}
-	prefs["com.apple.re.EnableMeshPayload"] = false
+	prefs[key] = value
 	out, err := plist.Marshal(prefs, plist.BinaryFormat)
 	if err != nil {
 		return err
 	}
-	if err = os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	if err = os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	return writeFileAtomic(path, out)
+	if err = writeFileAtomic(path, out); err != nil {
+		return err
+	}
+	if fi, err := os.Stat(dir); err == nil {
+		if st, ok := fi.Sys().(*syscall.Stat_t); ok {
+			_ = os.Lchown(path, int(st.Uid), int(st.Gid))
+		}
+	}
+	return nil
 }
 
 const macCachePatchVersion = "mac-2\n" // mac-1: libmalloc fallback; mac-2: .resolve/33, umask perms, 8-bit FB, LaunchAgents prune

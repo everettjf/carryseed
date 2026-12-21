@@ -39,9 +39,9 @@ elif [ "$MODEL_FAMILY" = tv ]; then
 fi
 NO_IOS_HELPERS=false
 if "$WATCH" || "$VISION" || "$TV"; then NO_IOS_HELPERS=true; fi
-# What runs beside the system: none of the iPhoneOS helpers on an Apple TV (no tvOS builds yet).
+# What runs beside the system: on an Apple TV the DNS stand-in and the installer's tvOS builds.
 OWN_HELPERS=true
-if "$WATCH" || "$TV"; then OWN_HELPERS=false; fi
+if "$WATCH"; then OWN_HELPERS=false; fi
 
 # Only the original iPhone uses ikernel's default identity. The iPad serial comes from padFills.
 if [ -f "$ROOT_DIR/.system-volume" ]; then
@@ -118,10 +118,12 @@ fwprep registry -root "$ROOT_DIR" || echo "fwprep registry failed; booting with 
 # WebKit draws pages on the GPU, as the firmware does (an older root may have bitmaps set).
 fwprep drawing -root "$ROOT_DIR" -accelerated=true
 
-# These helpers and the HAL driver target iPhoneOS; on a Vision Pro the DNS stand-in and the
-# installer are their visionOS builds (/opt/idroid/guest/xros). fwprep skips their jobs on watchOS.
+# These helpers and the HAL driver target iPhoneOS; on a Vision Pro and an Apple TV the DNS
+# stand-in and the installer are their visionOS and tvOS builds (/opt/idroid/guest/xros, tvos).
+# fwprep skips their jobs on watchOS.
 HELPERS=/opt/idroid/guest
 if "$VISION"; then HELPERS=/opt/idroid/guest/xros; fi
+if "$TV"; then HELPERS=/opt/idroid/guest/tvos; fi
 if "$OWN_HELPERS" && [ -f "$HELPERS/idroid-dns" ]; then
   mkdir -p "$ROOT_DIR/usr/libexec"
   cp -f "$HELPERS/idroid-dns" "$ROOT_DIR/usr/libexec/idroid-dns"
