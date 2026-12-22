@@ -1699,6 +1699,12 @@ final class ControlService: @unchecked Sendable {
             throw ControlError(message: "Unknown op \"\(op)\".")
         }
 
+        // "settle": false: the caller follows the screen itself (spikes/skydive), so the answer comes
+        // as soon as the action is made, with the frame it was made on.
+        if request["settle"] as? Bool == false {
+            answer["frame"] = before.id
+            return answer
+        }
         var (after, still) = link.settle(since: watching, first: op == "open" || op == "hinge" ? 3 : 1.2)
         // On the Home Screen the name under an icon does not take a tap; the icon above it does.
         if op == "tap", let aimed, !(after.map { differ(before, $0) } ?? false), front == "" {
