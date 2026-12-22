@@ -600,6 +600,8 @@ func buildRegistry(dt *dtNode, camera bool) *regNode {
 				{"HIDPointerAcceleration", vNum(0x10000)},
 			}),
 			hidService(id, "buttons", "Buttons", 0x0C, 0x01, nil),
+			// The Digital Crown: SurfBoard takes its turns from the built-in service of this pair.
+			hidService(id, "crown", "Digital Crown", 0xFF0B, 0x01, nil),
 		)
 	} else if tv {
 		// tvOS: a hardware keyboard's arrows, Return and Escape move its focus, select and go
@@ -1107,7 +1109,7 @@ const macRegistryVersion = "mac-3\n"
 const padRegistryVersion = "2\n"
 
 // And of an Apple Vision Pro's tree.
-const visionRegistryVersion = "vision-3\n"
+const visionRegistryVersion = "vision-4\n"
 
 // And of an Apple TV's tree.
 const tvRegistryVersion = "tv-1\n"

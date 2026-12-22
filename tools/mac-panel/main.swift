@@ -2148,12 +2148,40 @@ private final class PanelView: NSView {
     private var swipeOrigin = CGPoint.zero
     private var swipeSpread: CGFloat = 0
 
+    /// What a trackpad has scrolled of the Digital Crown's next notch, in points.
+    private var crownTravel: CGFloat = 0
+
+    /// Turns the Digital Crown by `steps` notches, up where positive, a notch every 50 ms, as a
+    /// wheel's notches come.
+    func turnCrown(_ steps: Int) {
+        guard let session, steps != 0 else { return }
+        let dy: Float = steps > 0 ? 1 : -1
+        for step in 0..<abs(steps) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(50 * step)) {
+                guard self.session == session else { return }
+                _ = self.link.send(inputRecord(wheelMagic, dy.bitPattern, 0, 1, 0), session: session)
+            }
+        }
+    }
+
     override func scrollWheel(with event: NSEvent) {
         userActed?()
         guard let session else { return }
         // Adapted from upstream tiann/iDroid 4d6d72d. The Crown has one axis.
         if watch {
             _ = link.send(inputRecord(wheelMagic, Float(event.scrollingDeltaY).bitPattern, 0, 0, 0), session: session)
+            return
+        }
+        if vision, event.modifierFlags.contains(.option) {
+            // With Option held, the Digital Crown: whole notches, a wheel's own or one for every
+            // 12 points a trackpad scrolls. Up turns it up whatever the scroll direction setting.
+            let up = event.isDirectionInvertedFromDevice ? -event.scrollingDeltaY : event.scrollingDeltaY
+            if event.phase.contains(.began) { crownTravel = 0 }
+            crownTravel += event.hasPreciseScrollingDeltas ? up / 12 : (up == 0 ? 0 : up > 0 ? 1 : -1)
+            let notches = crownTravel.rounded(.towardZero)
+            guard notches != 0 else { return }
+            crownTravel -= notches
+            _ = link.send(inputRecord(wheelMagic, Float(notches).bitPattern, 0, 1, 0), session: session)
             return
         }
         if vision {
@@ -4274,6 +4302,13 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
     }
     func shake() { panel.motion.shake() }
 
+    /// The Digital Crown, turned by `steps` notches; false for a device without one.
+    func turnCrown(_ steps: Int) -> Bool {
+        guard vm.device.model.family == .watch || vm.device.model.family == .vision else { return false }
+        view.turnCrown(steps)
+        return true
+    }
+
     // The toolbar's Tilt button: a popover with how far the phone leans to a side and how
     // upright it is held, a button that sets it level again and one that shakes it.
     private var tiltPopover: NSPopover?
@@ -5008,6 +5043,11 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, HomeWindowDele
         guard let controller = controllers[id], !controller.closing else { return false }
         controller.tilt(pitch: pitch, roll: roll)
         return true
+    }
+
+    func controlCrown(_ id: String, steps: Int) -> Bool? {
+        guard let controller = controllers[id], !controller.closing else { return nil }
+        return controller.turnCrown(steps)
     }
 
     func controlShake(_ id: String) -> Bool {

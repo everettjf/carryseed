@@ -1774,6 +1774,9 @@ constexpr uint32_t kUsagePointer = 0x02, kUsageKeyboard = 0x06, kUsageConsumerCo
 // way up the phone is held, which the AOP works out itself, as locationd looks them up:
 // Apple's motion page, and the sensor page's device orientation.
 constexpr uint32_t kUsagePageAppleVendor = 0xFF00, kUsagePageAppleVendorMotion = 0xFF0C, kUsagePageSensor = 0x20;
+// The Digital Crown of an Apple Vision Pro, a service whose scrolls are its turns (SurfBoard's
+// SFBRealityDialObserver matches this pair).
+constexpr uint32_t kUsagePageAppleVendorCrown = 0xFF0B, kUsageCrown = 0x01;
 constexpr uint32_t kUsageAccel = 0x03, kUsageGyro = 0x09, kUsageCompass = 0x0A;
 constexpr uint32_t kUsageNorthMotion = 0x04, kUsageDeviceMotion = 0x05, kUsageCompassHeading = 0x08, kUsageDeviceOrientation = 0x8A;
 // An iPhone Duo's hinge (ported from tiann/iDroid#2456, by tiiime): the sensor page's hinge
@@ -2743,7 +2746,12 @@ void input_from_host(const hostlink::Input& in) {
       pointer_from_host(*p, in.x, in.y, in.a, in.time_ns, (in.b & 1) != 0);
     }
   } else if (in.kind == hostlink::Input::kWheel) {
-    HidService* d = hid_service_for(kUsagePageGenericDesktop, kUsagePointer);
+    // A pointer's wheel scrolls what the pointer is over. The Digital Crown (in.a 1, and a
+    // watch's wheel, which has no pointer) turns as a scroll of a service of its own on an Apple
+    // Vision Pro, whose SurfBoard matches it by usage, and of the buttons' consumer-control
+    // service on a watch.
+    HidService* d = in.a == 1 ? hid_service_for(kUsagePageAppleVendorCrown, kUsageCrown)
+                              : hid_service_for(kUsagePageGenericDesktop, kUsagePointer);
     if (!d) d = hid_service_for(kUsagePageConsumer, kUsageConsumerControl);
     if (d) wheel_from_host(*d, in.y, in.x);
   } else if (in.kind == hostlink::Input::kSensor) {

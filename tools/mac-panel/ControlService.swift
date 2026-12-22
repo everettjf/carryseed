@@ -49,6 +49,8 @@ protocol ControlHost: AnyObject {
     /// Tilts a device (degrees; nil: as it is), or shakes it. false: it is not running.
     func controlTilt(_ id: String, pitch: Float?, roll: Float?) -> Bool
     func controlShake(_ id: String) -> Bool
+    /// nil where the device is not running, false where it has no Digital Crown.
+    func controlCrown(_ id: String, steps: Int) -> Bool?
     /// Opens a device's window and starts it. nil: it is starting; else why it cannot.
     func controlStart(_ id: String) -> String?
     /// Shuts a device down; its window stays. false: it was not running.
@@ -682,7 +684,7 @@ final class ControlService: @unchecked Sendable {
         case "screen": return try screen(request)
         case "apps": return try apps(request)
         case "wait": return try wait(request)
-        case "tap", "press", "swipe", "drag", "type", "key", "open", "rotate", "hinge", "tilt", "shake", "start", "stop", "install":
+        case "tap", "press", "swipe", "drag", "type", "key", "open", "rotate", "hinge", "tilt", "shake", "crown", "start", "stop", "install":
             guard Self.actions else {
                 throw ControlError(message: "Agents may look but not act: turn on \"Let agents control devices\" in Carryseed's Settings > Agents.")
             }
@@ -1641,6 +1643,19 @@ final class ControlService: @unchecked Sendable {
             watching = link.watch()
             let tilted = DispatchQueue.main.sync { MainActor.assumeIsolated { host?.controlTilt(device.id, pitch: pitch.map(Float.init), roll: roll.map(Float.init)) ?? false } }
             guard tilted else { throw ControlError(message: "\(device.name) is not running.") }
+        case "crown":
+            // An Apple Watch's or Vision Pro's Digital Crown, in notches: positive turns it up
+            // (on a headset, more of an Environment).
+            guard let steps = number(request, "steps"), steps == steps.rounded(), steps != 0, abs(steps) <= 100 else {
+                throw ControlError(message: "`crown` needs \"steps\": notches to turn, -100 to 100 and not 0 (positive: up).")
+            }
+            try permit(device, "turn the Digital Crown", request, label: nil)
+            show(device, ControlMark(text: steps > 0 ? "Crown up" : "Crown down", from: nil, to: nil))
+            watching = link.watch()
+            let turned = DispatchQueue.main.sync { MainActor.assumeIsolated { host?.controlCrown(device.id, steps: Int(steps)) } }
+            guard let turned else { throw ControlError(message: "\(device.name) is not running.") }
+            guard turned else { throw ControlError(message: "`crown` turns the Digital Crown of an Apple Watch or an Apple Vision Pro; \(device.name) has none.") }
+            Thread.sleep(forTimeInterval: 0.05 * abs(steps))
         case "shake":
             try permit(device, "shake the device", request, label: nil)
             show(device, ControlMark(text: "Shake", from: nil, to: nil))

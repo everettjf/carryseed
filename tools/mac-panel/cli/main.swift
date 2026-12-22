@@ -151,6 +151,8 @@ let tools: [[String: Any]] = [
     tool("tilt", "Tilt the device", "Hold the device another way, for what reads its motion sensors (gravity, attitude): pitch in degrees about the axis to its right (0 flat on its back, 90 upright; it starts at 15), roll about the axis to its top (positive: right edge down). It stays so until tilted again. Apps and tweaks see it in CoreMotion's device motion; on an iPhone Duo the raw accelerometer and gyro give no samples.",
          ["pitch": ["type": "number", "description": "Degrees, -180 to 180."] as [String: Any],
           "roll": ["type": "number", "description": "Degrees, -180 to 180."] as [String: Any]], required: []),
+    tool("crown", "Turn the Digital Crown", "Turn the Digital Crown by notches. On an Apple Watch it scrolls what is on screen. On an Apple Vision Pro it sets how much of an Environment surrounds you, or the volume. Other models have none.",
+         ["steps": ["type": "number", "description": "Notches, -100 to 100 and not 0; positive turns it up."] as [String: Any]], required: ["steps"]),
     tool("shake", "Shake the device", "Shake the device from side to side for a moment (0.7 s of acceleration on top of gravity): for what reacts to shaking through CoreMotion.",
          [:], required: []),
     tool("hinge", "Fold or unfold an iPhone Duo", "Move an iPhone Duo's hinge: shut (folded, on its outer screen), flat (unfolded, on its inner screen) or half open, or to an angle in degrees (0 shut, 180 flat; under 30 is shut). Part open, iOS stays on the screen it was on: opened from shut it keeps the outer screen until 150 degrees, and shut from flat the inner one down to 30. The screen's width and height change with the screen in use, and so do coordinates: look again with `screen`. Other models have no hinge.",
@@ -412,6 +414,7 @@ func usage() -> Never {
       tilt [pitch=DEGREES] [roll=DEGREES]       how it is held: pitch 0 flat, 90 upright (15 at
                                                 first); roll positive: right edge down
       shake                                     shaken from side to side for a moment
+      crown steps=N                             the Digital Crown (Apple Watch, Vision Pro), N notches, positive up
       fold | unfold | hinge to=shut|half|flat | hinge angle=DEGREES     an iPhone Duo's hinge
       open bundle=BUNDLE
       start [device=NAME] [timeout=SECONDS]     start a stopped device, wait for its Home Screen
