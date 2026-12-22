@@ -1486,6 +1486,14 @@ final class ControlService: @unchecked Sendable {
         func finger(_ phase: UInt32, _ p: CGPoint) throws {
             if device.family == "vision" { try point(link, phase, p) } else { try touch(link, phase, p) }
         }
+        // From the bottom edge up, as the window's Home does it (PanelView.homeSwipe).
+        func swipeHome() throws {
+            try finger(0, CGPoint(x: 0.5, y: 0.99))
+            for step in 1...15 {
+                Thread.sleep(forTimeInterval: 0.25 / 15)
+                try finger(step == 15 ? 2 : 1, CGPoint(x: 0.5, y: 0.99 - 0.59 * Double(step) / 15))
+            }
+        }
         func tap(_ p: CGPoint, held: Double = 0.07) throws {
             try finger(0, p)
             Thread.sleep(forTimeInterval: held)
@@ -1568,11 +1576,7 @@ final class ControlService: @unchecked Sendable {
                 if i > 0 { Thread.sleep(forTimeInterval: 0.12) }
                 // A HomeView has no such button: its apps come up with a swipe from the bottom edge.
                 if name == "home" && device.family == "home" {
-                    try finger(0, CGPoint(x: 0.5, y: 0.99))
-                    for step in 1...15 {
-                        Thread.sleep(forTimeInterval: 0.25 / 15)
-                        try finger(step == 15 ? 2 : 1, CGPoint(x: 0.5, y: 0.99 - 0.59 * Double(step) / 15))
-                    }
+                    try swipeHome()
                     continue
                 }
                 try chord(name == "next_keyboard" ? 0xE0 : nil, page: page, usage, held: held)
@@ -1682,6 +1686,13 @@ final class ControlService: @unchecked Sendable {
             }
             try permit(device, "open \(bundle)", request, label: nil)
             show(device, ControlMark(text: "Open \(bundle)", from: nil, to: nil))
+            // A HomeView asked for an app while another is in front only leaves that one, for its
+            // clock. A swipe leaves it first (from the clock or the apps it goes to the other of
+            // the two, and an app opens from either).
+            if device.family == "home" {
+                try swipeHome()
+                Thread.sleep(forTimeInterval: 1)
+            }
             watching = link.watch()
             _ = try fetch(device, "api/open", post: ["bundle": bundle])
         default:

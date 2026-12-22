@@ -119,8 +119,8 @@ fwprep registry -root "$ROOT_DIR" || echo "fwprep registry failed; booting with 
 # WebKit draws pages on the GPU, as the firmware does (an older root may have bitmaps set).
 fwprep drawing -root "$ROOT_DIR" -accelerated=true
 
-# These helpers and the HAL driver target iPhoneOS; on a Vision Pro and an Apple TV the DNS
-# stand-in and the installer are their visionOS and tvOS builds (/opt/idroid/guest/xros, tvos).
+# These helpers and the HAL driver target iPhoneOS; on a Vision Pro, an Apple TV and a HomeView
+# the DNS stand-in and the installer (and on a HomeView the driver) are their visionOS and tvOS builds (/opt/idroid/guest/xros, tvos).
 # fwprep skips their jobs on watchOS.
 HELPERS=/opt/idroid/guest
 if "$VISION"; then HELPERS=/opt/idroid/guest/xros; fi
@@ -158,11 +158,11 @@ for helper in idroid-pkgclient libroot.dylib; do
   fi
 done
 
-if ! "$NO_IOS_HELPERS" && [ -f /opt/idroid/guest/iDroidAudio.driver/iDroidAudio ] && [ -f /opt/idroid/guest/iDroidAudio.driver/Info.plist ]; then
+if { ! "$NO_IOS_HELPERS" || [ "$MODEL_FAMILY" = home ]; } && [ -f "$HELPERS/iDroidAudio.driver/iDroidAudio" ] && [ -f "$HELPERS/iDroidAudio.driver/Info.plist" ]; then
   HAL_DIR="$ROOT_DIR/Library/Audio/Plug-Ins/HAL/iDroidAudio.driver"
   mkdir -p "$HAL_DIR"
-  cp -f /opt/idroid/guest/iDroidAudio.driver/iDroidAudio "$HAL_DIR/iDroidAudio"
-  cp -f /opt/idroid/guest/iDroidAudio.driver/Info.plist "$HAL_DIR/Info.plist"
+  cp -f "$HELPERS/iDroidAudio.driver/iDroidAudio" "$HAL_DIR/iDroidAudio"
+  cp -f "$HELPERS/iDroidAudio.driver/Info.plist" "$HAL_DIR/Info.plist"
   chmod 755 "$HAL_DIR/iDroidAudio"
   chmod 644 "$HAL_DIR/Info.plist"
 fi

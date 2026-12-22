@@ -15,6 +15,10 @@ rm -rf "$O/iDroidAudio.dSYM"
 codesign -f -s - "$O/iDroidAudio" 2>/dev/null
 cp guest/audio/Info.plist "$O/Info.plist"
 ls -l "$O"
+# The same program for a HomeView's tvOS, whose audio server loads only its own platform's.
+mkdir -p "$O/../tvos"
+xcrun vtool -set-build-version tvos 27.0 27.0 -replace -output "$O/../tvos/iDroidAudio" "$O/iDroidAudio"
+codesign -f -s - "$O/../tvos/iDroidAudio" 2>/dev/null
 
 M=build/guest-audio-mac/iDroidAudio.driver
 rm -rf "$M" && mkdir -p "$M/Contents/MacOS"

@@ -13,6 +13,7 @@ require_helper dns idroid-dns
 require_helper dns idroid-dns-xros
 require_helper audio iDroidAudio.driver/iDroidAudio
 require_helper audio iDroidAudio.driver/Info.plist
+require_helper audio tvos/iDroidAudio
 require_helper installer idroid-installd
 require_helper installer idroid-installd-xros
 require_helper installer idroid-installd-tvos
@@ -68,6 +69,8 @@ for file in iDroidAudio Info.plist; do
     install -D -m 644 "/audio/iDroidAudio.driver/$file" "$guest/iDroidAudio.driver/$file"
 done
 chmod 755 "$guest/iDroidAudio.driver/iDroidAudio"
+install -D /audio/tvos/iDroidAudio "$guest/tvos/iDroidAudio.driver/iDroidAudio"
+install -m 644 /audio/iDroidAudio.driver/Info.plist "$guest/tvos/iDroidAudio.driver/Info.plist"
 ln -sfn /run/resolv.conf etc/resolv.conf
 size=$(du -sm . | cut -f1)
 echo "Guest content: $size MiB"
