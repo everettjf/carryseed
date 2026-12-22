@@ -68,6 +68,7 @@ carryseed apps                        # the apps on the device, with bundle iden
 carryseed rotate to=left              # portrait, left or right; then look again: width and height change
 carryseed unfold                      # an iPhone Duo only: open it onto its inner screen (fold: shut it); look again
 carryseed hinge to=half               # its hinge: shut, half or flat, or angle=0..180; part open iOS picks the screen, so look again
+carryseed crown steps=5               # Apple Watch, Vision Pro: turn the Digital Crown, negative back (a Vision Pro's Environment: 27 for all)
 carryseed tilt pitch=60 roll=20       # how the phone is held, for what reads motion: pitch 0 flat, 90 upright (15 at first)
 carryseed shake                       # shaken for a moment (CoreMotion's user acceleration)
 carryseed wait text="Sign In" timeout=20      # until the text is on the screen (gone=true: until it is not)

@@ -2149,7 +2149,8 @@ private final class PanelView: NSView {
     private var swipeSpread: CGFloat = 0
 
     /// The turns of an Apple Vision Pro's Digital Crown a wheel's notch makes: visionOS moves
-    /// immersion 0.375% at each (SurfBoard's RealityDialStep), so some 27 notches go all the way.
+    /// immersion 0.375% at each (SurfBoard's RealityDialStep), so some 27 notches go all the way. A
+    /// watch scrolls by as many points.
     private static let crownTicks: CGFloat = 10
     /// What a trackpad has scrolled of the Digital Crown's next turn.
     private var crownTravel: CGFloat = 0
@@ -2158,7 +2159,7 @@ private final class PanelView: NSView {
     /// wheel's notches come.
     func turnCrown(_ steps: Int) {
         guard let session, steps != 0 else { return }
-        let dy = (steps > 0 ? 1 : -1) * Float(vision ? Self.crownTicks : 1)
+        let dy = (steps > 0 ? 1 : -1) * Float(Self.crownTicks)
         for step in 0..<abs(steps) {
             DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(50 * step)) {
                 guard self.session == session else { return }

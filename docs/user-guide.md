@@ -161,6 +161,12 @@ view (1280×720 before 0.10.22) into a black room with the Home View floating in
 | Move the pointer | Look at something (it lights up) |
 | Click | Pinch |
 | **Home** (toolbar) | Press the Digital Crown: the Home View comes up in front of open apps |
+| Hold Option and scroll | Turn the Digital Crown: more or less of an Environment |
+
+**Environments** (since 0.10.36) are the third tab at the Home View's left. White Sands is there
+at once; one with a cloud mark is downloaded from Apple when you choose it, a few hundred MB. Turn
+the Digital Crown to let it surround you or to leave it, about 27 notches of a mouse wheel from
+one end to the other. Apps' windows and the Home View float in it.
 
 Apps open as windows side by side, and Safari reaches the web. Agents drive a
 Vision Pro as they do an iPhone (`open`, `tap`, `type`), and its Settings has
