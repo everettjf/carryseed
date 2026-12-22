@@ -838,6 +838,7 @@ GitHub 现状（2026-12-20）：没有开着的 issue、PR 和讨论；最近 12
    - GPU 的改动是 `gpu/patches/reims-vgpu` 里的补丁，发版前 iPhone、iPad、Apple Watch、Apple TV 都要回归。画不出来就不发，分支一直留着。
    - **0.10.32 进度**（2026-12-20）：a 完成（tile pipeline 经线路建在 Mac 的 Metal 上）；b 完成（"did not fit the ring" 是 linked functions 太多，改成 linked-function set；bool 常量不给值算 false，按 Metal 放宽）；地板（世界锚点）和网格默认值随版本发。新的阻碍：CoreRE 在虚拟机里关掉 argument buffer，打开后 GPU page fault。Crown：consumer-control 滚动不进 visionOS 的沉浸度（SurfBoard 读的是 `SFBRealityDialEvent`），原型在 `wip/vision-environments-2`。下一步：argument buffer → Crown 的 dial 通路 → 放开 Ready。
    - **0.10.33**（2026-12-21）：材质反射按 Metal 折叠未给值的常量（补丁 0055），bundle 自带测试恢复全过。argument buffer 的 GPU page fault 仍未找到根因：多数开机出现、少数开机没有；已排除反射内容、零地址、heap 与缓冲区位置、对象在飞行中被释放、AB 指针未驻留、CPU/GPU 数据同步（见 docs/vision-environments.md）。用户定：先发 0.10.33，之后交给 agy 重新审视。
+   - **0.10.34**（2026-12-21）：HEIC 图片（单张图、带透明通道、Main Still Picture）由 Mac 解码（补丁 0056–0059），Apple TV app 的竖版海报显示；地图卫星视图显示（0060–0063：两平面 sRGB 贴图、pass 的 tile 内存、argument buffer 数组的每一项、residency set 传给主机）。Vision Pro 开 argument buffer 仍有 page fault，这三项不是根因。
    - 同版 Apple TV：`open`、粘贴和开发命令能用了（idroid-installd、idroid-dns 的 tvOS 版），Home 回主屏幕（TV 按钮设置默认 Home Screen），遥控器加 App Switcher、Control Center（`key count=2` / `duration=1`），13 个 App 都点过。
 2. **0.11 Skydive（B）**，内容不变（见下面"0.11 Skydive（B）"）。Environments 卡在需要很长时间的 GPU 工作上时，先做 0.11，不让它挡住。
 3. 穿插：上面已知问题里的小修照旧攒几项发一版；有新 issue 先处理。

@@ -1819,7 +1819,9 @@ class Host {
                 // Linked-function sets: pipelines whose linked lists pass the message cap.
                 (features_ext_ & RGFX_FEATURE_EXT_LINKED_SETS ? uint64_t{kRgfxKextFeatureLinkedSets} : 0) |
                 // Tile render pipelines (visionOS's Environments draw with them).
-                (features_ext_ & RGFX_FEATURE_EXT_TILE_PIPELINES ? uint64_t{kRgfxKextFeatureTilePipelines} : 0),
+                (features_ext_ & RGFX_FEATURE_EXT_TILE_PIPELINES ? uint64_t{kRgfxKextFeatureTilePipelines} : 0) |
+                // What residency sets hold, for a host that keeps nothing resident by itself.
+                (features_ext_ & RGFX_FEATURE_EXT_RESIDENCY ? uint64_t{kRgfxKextFeatureResidency} : 0),
             features_ext_);
         out[2] = kRgfxSelectorMap;
         return kIOReturnSuccess;

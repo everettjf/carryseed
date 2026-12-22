@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Environments on the Apple Vision Pro
 
-**Status (2026-12-21, 0.10.33): not working, mostly solved.** In Carryseed, choosing an
+**Status (2026-12-21, 0.10.34): not working, mostly solved.** In Carryseed, choosing an
 Environment (White Sands, Mount Hood, the Seasons lights, Cinema and the others) does nothing.
 An investigation on a test device found four blockers in a row. 0.10.32 ships the fixes for the
 second and third (a simulated floor, meshes that load) and the GPU work the fourth needed first
@@ -177,6 +177,13 @@ encodes the draw. The mesh stream table and the indices do change some 30 ms aft
 (34 in a boot). The largest index each draw reads is inside its vertex count (4222 of 24192
 indices for the geometry modifier). Untried: a Metal GPU capture of a faulting frame on the
 host, to see which access faults.
+
+**What 0.10.34 fixed, and this fault is not** (Maps' satellite view found them): an array of
+pointers or textures in an argument buffer kept only its first element, as Metal reflects its
+stride as 0 (patch 0062); a pass's imageblock length and tile size did not reach the host, and an
+encoder answered 0 for its tile size (0061); and what a residency set holds was not made resident
+(0063). With all three, three boots with the default set still fault (5, 11 and 10 page faults in
+the first half minute) and the screen stays black.
 
 ## Other gaps found on the way
 

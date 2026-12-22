@@ -1,0 +1,160 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Everett <everettjf@live.com>
+Date: Mon, 21 Dec 2026 17:15:19 -0800
+Subject: [PATCH] metal: an array in an argument buffer takes every element,
+ not the first alone
+
+Metal reflects an array of pointers, textures or structs of them with a
+stride of 0, and the layout given to the guest's argument encoder took it as
+read: an element set at any index was written over the first, and the rest
+stayed null. Maps' satellite view keeps its tiles' vertices, texture
+coordinates and pictures in such arrays (metal::array of 16384), so it drew
+none. The elements now follow one another, as Metal's own encoder writes
+them (a test compares the two, index by index).
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+Signed-off-by: Everett <everettjf@live.com>
+---
+ crates/reims-vgpu-metal/src/gpu/argument.rs | 108 +++++++++++++++++++-
+ 1 file changed, 107 insertions(+), 1 deletion(-)
+
+diff --git a/crates/reims-vgpu-metal/src/gpu/argument.rs b/crates/reims-vgpu-metal/src/gpu/argument.rs
+index faac611982f0deef530b1cb0d36a8ba9ba8212f2..379f373073d2cee0b35afb5c0162b893fe9bd557 100644
+--- a/crates/reims-vgpu-metal/src/gpu/argument.rs
++++ b/crates/reims-vgpu-metal/src/gpu/argument.rs
+@@ -9,7 +9,9 @@
+ //!   1's offset.
+ //! - **A function's argument buffer**: the struct type `newArgumentEncoderWithBufferIndex:
+ //!   reflection:` reflects, member by member, at the offsets and argument indices the reflection
+-//!   states; an array at its reflected stride and argument index stride; a struct member's
++//!   states; an array at its reflected argument index stride, and its reflected stride where that
++//!   is not 0, as it is for an array of buffers, textures or structs of them, whose elements
++//!   follow one another; a struct member's
+ //!   members at their own indices and offsets from the struct's; and a pointer to an argument
+ //!   buffer nesting the layout of the encoder `newArgumentEncoderForBufferAtIndex:` makes of it.
+ //!
+@@ -275,6 +277,21 @@ fn array_member(
+         let raw = element.0.to_u64();
+         (kind_of(raw), size_of_type(raw), None)
+     };
++    // Metal reflects an array of arguments (pointers, textures, structs of them) with a stride of
++    // 0, and its encoder lays the elements one after another (measured on an M6 under macOS
++    // 27.3): taken as read, every element landed on the first.
++    let stride = match (stride, &layout) {
++        (0, Some(l)) if kind == ArgumentKind::Struct => l
++            .encoded_length
++            .next_multiple_of(align_of_members(&l.members)),
++        (0, _) => size,
++        (stride, _) => stride,
++    };
++    let size = if kind == ArgumentKind::Struct {
++        stride
++    } else {
++        size
++    };
+     let ids_per_element = match &layout {
+         Some(l) if kind == ArgumentKind::Struct && ids == 0 => id_span(&l.members).max(1),
+         _ => ids.max(1),
+@@ -359,6 +376,19 @@ fn nested(
+     }
+ }
+ 
++/// The alignment a struct of `members` has in an array: the largest of its members' sizes that a
++/// scalar or vector has, at most 16 bytes, and a struct member's own.
++fn align_of_members(members: &[ArgumentMember]) -> u64 {
++    members
++        .iter()
++        .map(|m| match (&m.layout, m.kind) {
++            (Some(l), ArgumentKind::Struct) => align_of_members(&l.members),
++            _ => m.size.clamp(1, 16).next_power_of_two(),
++        })
++        .max()
++        .unwrap_or(1)
++}
++
+ /// One past the highest argument index `members` take.
+ fn id_span(members: &[ArgumentMember]) -> u32 {
+     members
+@@ -564,6 +594,82 @@ mod tests {
+         assert_eq!(inner.encoded_length, 16);
+     }
+ 
++    /// Where argument `index` of `layout` lands, as the guest's encoder places it.
++    fn place(layout: &super::ArgumentLayout, index: u32) -> Option<u64> {
++        layout.members.iter().rev().find_map(|m| {
++            let rel = index.checked_sub(m.id)?;
++            let element = rel / m.ids_per_element.max(1);
++            let at = m.offset + m.stride * u64::from(element);
++            match (&m.layout, m.kind) {
++                _ if element >= m.count => None,
++                (Some(l), ArgumentKind::Struct) => {
++                    place(l, rel % m.ids_per_element.max(1)).map(|o| at + o)
++                }
++                _ => Some(at),
++            }
++        })
++    }
++
++    /// Each element of an array of pointers, of textures (plain, or in Metal's `array`) and of
++    /// structs of both lands where Metal's encoder writes it, not on the first one: Metal
++    /// reflects their strides as 0
++    #[test]
++    fn each_element_of_an_array_of_arguments_lands_where_metals_encoder_writes_it() {
++        use objc2_metal::{
++            MTLArgumentEncoder as _, MTLBuffer as _, MTLFunction as _, MTLResourceOptions,
++        };
++        const ARRAYS: &str = "#include <metal_stdlib>
++            using namespace metal;
++            struct Pair { const device float *b; texture2d<float> t; };
++            struct Table {
++                array<const device float *, 10> a;
++                const device float *c [[id(10)]] [10];
++                array<texture2d<float>, 10> t [[id(20)]];
++                Pair pairs [[id(30)]] [5];
++                const device float *last [[id(40)]];
++            };
++            kernel void f(constant Table &m [[buffer(0)]], device float *o [[buffer(1)]],
++                          uint i [[thread_position_in_grid]]) {
++                constexpr sampler s;
++                o[i] = *m.a[i] + *m.c[i] + m.t[i].sample(s, float2(0), level(0)).x + *m.last
++                     + *m.pairs[i].b + m.pairs[i].t.sample(s, float2(0), level(0)).x;
++            }";
++        let d = dev();
++        let library = d
++            .get()
++            .newLibraryWithSource_options_error(&NSString::from_str(ARRAYS), None)
++            .expect("the arrays compile");
++        let function = library
++            .newFunctionWithName(&NSString::from_str("f"))
++            .unwrap();
++        // SAFETY: the function's argument buffer is its buffer 0.
++        let encoder = unsafe { function.newArgumentEncoderWithBufferIndex(0) };
++        let layout = d
++            .function_argument_layout(&Obj::from_retained(function), 0)
++            .unwrap()
++            .unwrap();
++        let shared = MTLResourceOptions::StorageModeShared;
++        let length = encoder.encodedLength();
++        assert_eq!(layout.encoded_length, length as u64);
++        let table = d.get().newBufferWithLength_options(length, shared).unwrap();
++        let named = d.get().newBufferWithLength_options(16, shared).unwrap();
++        // The indices that hold a buffer: all but the textures'.
++        for index in (0..20).chain((30..40).step_by(2)).chain([40]) {
++            // SAFETY: the table is Shared, `length` bytes long, and holds only what is written
++            // here; each index is one of a pointer.
++            let at = unsafe {
++                std::ptr::write_bytes(table.contents().as_ptr().cast::<u8>(), 0, length);
++                encoder.setArgumentBuffer_offset(Some(&table), 0);
++                encoder.setBuffer_offset_atIndex(Some(&named), 0, index);
++                let words = table.contents().as_ptr().cast::<u64>();
++                (0..length / 8).find(|&w| *words.add(w) != 0)
++            };
++            let index = u32::try_from(index).unwrap();
++            assert_eq!(place(&layout, index), at.map(|w| w as u64 * 8), "{index}");
++        }
++        assert_eq!(place(&layout, 23), place(&layout, 20).map(|o| o + 24));
++    }
++
+     /// A constant takes its MSL size: a three-lane vector four lanes, a matrix its columns
+     #[test]
+     fn a_constant_takes_its_msl_size() {

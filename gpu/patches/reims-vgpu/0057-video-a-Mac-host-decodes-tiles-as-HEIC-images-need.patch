@@ -1,0 +1,370 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Everett <everettjf@live.com>
+Date: Mon, 21 Dec 2026 16:00:13 -0800
+Subject: [PATCH] video: a Mac host decodes tiles, as HEIC images need
+
+iOS decodes each HEIC image by a tile session, one of a single picture too,
+and only a grid of tiles falls back to a decoder session where the host has
+none. The VideoToolbox arm landed whole pictures only, so an image of one
+picture drew nothing (the Apple TV app's tall posters). It now copies the
+tile's region of the decoded picture, row by row, and decodes a picture too
+small for the hardware (under 64 samples) in software.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+Signed-off-by: Everett <everettjf@live.com>
+---
+ .../reims-vgpu/src/graphics/videotoolbox.rs   | 141 +++++++++++++++---
+ .../src/graphics/videotoolbox/encode.rs       |   1 +
+ .../src/graphics/videotoolbox/tests.rs        |  47 +++++-
+ 3 files changed, 169 insertions(+), 20 deletions(-)
+
+diff --git a/crates/reims-vgpu/src/graphics/videotoolbox.rs b/crates/reims-vgpu/src/graphics/videotoolbox.rs
+index fcc8b51b69dd79202bb287bbef86478919cf2b3c..840f69f6ff5c438be16ffef102972ec520f92a4e 100644
+--- a/crates/reims-vgpu/src/graphics/videotoolbox.rs
++++ b/crates/reims-vgpu/src/graphics/videotoolbox.rs
+@@ -28,13 +28,20 @@
+ //!   IOSurface for all its pictures, each boot's 13 sessions making 13 imports and keeping them
+ //!   for its other 5044 and 5042 pictures.
+ //! - **Its output buffers** are asked in the pictures' own alignments, rows of 64 bytes and
+-//!   planes of 256 (`Dpba` and `TDrs`; `paravirt::OutputAlignment::PICTURES_OWN`), not in those
++//!   planes of 256 (`Dpba` and `TDsr`; `paravirt::OutputAlignment::PICTURES_OWN`), not in those
+ //!   the host's drivers write a picture in place at, which the VA-API and NVDEC arms ask: its
+ //!   pictures reach the lent pages by its own copy, at any pitch. With the drivers' rows, 2048
+ //!   bytes for a 1080p 8-bit picture, rt refused 92 of the guest's textures over the lent pages
+ //!   in place for their pitch (`rt-shape-in-place-refused-pitch`) and made 22 in place in a boot
+ //!   (**measured** on the M3 Max, macOS 27.0.1, m3-max-85387), where with 64 the same boot's
+ //!   streams made 118 in place and none was refused for its pitch (m3-max-85316).
++//! - **A tile lands as the part of a picture it is** ([`GuestDecoder::decode_region`]): a guest
++//!   decodes every HEIC image by a tile session, one of a single picture too, and has no decoder
++//!   of its own to fall back on for that. VideoToolbox decodes the picture at the stream's own
++//!   size, and the region's rows alone are copied ([`region_of`], [`PlaneCopy::by_rows`]), as
++//!   what lies past them in the surface's rows is another tile's.
++//! - **A picture too small for the hardware** (under 64 samples either way on an M6, macOS 27.3:
++//!   the icons and logos among HEIC images) is decoded by the host's VideoToolbox in software.
+ //! - **The CPU's copy is the fallback**, through the host's view of the guest's pages, where the
+ //!   session hands no buffer or the platform takes no import: counted ([`CPU_COPIED`], logged once
+ //!   a reason), so that a run that takes it shows. It follows only a GPU copy refused before
+@@ -50,7 +57,8 @@ use reims_vgpu_graphics::wire::{
+     RGFX_VIDEO_FORMAT_P010, RGFX_VIDEO_H264_BASELINE, RGFX_VIDEO_H264_HIGH, RGFX_VIDEO_H264_MAIN,
+     RGFX_VIDEO_HEVC_MAIN, RGFX_VIDEO_HEVC_MAIN_10, RgfxVideoCodecCaps,
+ };
+-use reims_vgpu_video::core::backend::BackendError as VideoError;
++use reims_vgpu_video::core::backend::{BackendError as VideoError, Chroma, PixelFormat};
++use reims_vgpu_video::core::fourcc::FourCc;
+ use reims_vgpu_video::core::runtime::Runtime;
+ use reims_vgpu_video::paravirt::{self, Decoded, EncoderConfig, LandedBy, Stream};
+ use reims_vgpu_video::videotoolbox::{
+@@ -90,6 +98,11 @@ const PAGE: usize = 16 * 1024;
+ const BYTES_PER_ROW_ALIGNMENT: u32 = 64;
+ const PLANE_ALIGNMENT: u32 = 256;
+ 
++/// The largest and the smallest HEVC picture a tile session is offered, in samples either way:
++/// the host's VideoToolbox decodes 8192x8192 and 16384x4096 pictures, and 16x16 ones in software
++/// (measured on an M6, macOS 27.3).
++const TILE_SIZES: ([u32; 2], [u32; 2]) = ([8192, 8192], [16, 16]);
++
+ /// How many IOSurfaces' imports a decoder keeps: VideoToolbox's pool lends a few again and again.
+ const IMPORTS_KEPT: usize = 8;
+ 
+@@ -185,9 +198,9 @@ type CodecBits = (Codec, u32, u32, &'static [(u8, u32)]);
+ /// The device's video caps of `offers` (module doc): a decode entry of each codec of which the
+ /// host answers a profile the caps name (H.264's Baseline, Main and High; HEVC's Main and Main
+ /// 10), those profiles' bits, the 4:2:0 formats the host answers (NV12 at 8 bits, P010 at 10) and
+-/// the codec's top level, as the decoder list gives it. VideoToolbox answers no picture sizes, so
+-/// an entry gives none: the paravirtual path reads an entry's sizes only for a decoder that lands
+-/// parts of pictures, which this arm's do not.
++/// the codec's top level, as the decoder list gives it. VideoToolbox answers no picture sizes: HEVC's
++/// entry gives [`TILE_SIZES`], as the paravirtual path reads an entry's sizes for a decoder that
++/// lands parts of pictures, and H.264's, whose decoders land none, gives none.
+ pub(crate) fn caps_of(offers: &[Offer]) -> Vec<RgfxVideoCodecCaps> {
+     let bits: [CodecBits; 2] = [
+         (
+@@ -220,6 +233,10 @@ pub(crate) fn caps_of(offers: &[Offer]) -> Vec<RgfxVideoCodecCaps> {
+                     0
+                 }
+             };
++            let (max_size, min_size) = match codec {
++                Codec::Hevc => TILE_SIZES,
++                Codec::H264 => ([0, 0], [0, 0]),
++            };
+             (profiles != 0).then(|| RgfxVideoCodecCaps {
+                 codec: number,
+                 direction: RGFX_VIDEO_DECODE,
+@@ -227,6 +244,8 @@ pub(crate) fn caps_of(offers: &[Offer]) -> Vec<RgfxVideoCodecCaps> {
+                 max_level,
+                 formats: format(8, RGFX_VIDEO_FORMAT_NV12) | format(10, RGFX_VIDEO_FORMAT_P010),
+                 bitstream_alignment: 1,
++                max_size,
++                min_size,
+                 ..RgfxVideoCodecCaps::default()
+             })
+         })
+@@ -392,16 +411,20 @@ pub(crate) struct PlaneCopy {
+     pub(crate) destination_pitch: usize,
+     pub(crate) row_bytes: usize,
+     pub(crate) rows: usize,
++    /// Whether the bytes past each row are another's, and stay: a tile's rows, copied one by one
++    /// at any pitch.
++    pub(crate) by_rows: bool,
+ }
+ 
+ impl PlaneCopy {
+     /// Its copies, each (source offset, destination offset, bytes): one from its first row's
+-    /// first byte to its last row's last where the pitches agree, else one a row.
++    /// first byte to its last row's last where the pitches agree and the bytes between rows are
++    /// no one else's, else one a row.
+     pub(crate) fn runs(&self) -> Vec<(usize, usize, usize)> {
+         if self.rows == 0 || self.row_bytes == 0 {
+             return Vec::new();
+         }
+-        if self.source_pitch == self.destination_pitch {
++        if self.source_pitch == self.destination_pitch && !self.by_rows {
+             let bytes = (self.rows - 1) * self.source_pitch + self.row_bytes;
+             return vec![(self.source, self.destination, bytes)];
+         }
+@@ -459,6 +482,7 @@ pub(crate) fn plane_copies(
+                 destination_pitch: d.bytes_per_row,
+                 row_bytes,
+                 rows: s.height.min(d.height as usize),
++                by_rows: false,
+             };
+             let (source_end, destination_end) = copy.ends();
+             if row_bytes > s.bytes_per_row || row_bytes > d.bytes_per_row {
+@@ -472,6 +496,42 @@ pub(crate) fn plane_copies(
+         .collect()
+ }
+ 
++/// The part of a picture's `planes`, of `format`, that `region` is (`x`, `y`, `width`, `height`
++/// in luma samples, from an even column and row): of a chroma plane, the pairs that stand for
++/// its samples. `Err` for a region past the picture.
++pub(crate) fn region_of(
++    planes: &[vt::SurfacePlane],
++    format: FourCc,
++    region: [u32; 4],
++) -> Result<Vec<vt::SurfacePlane>, String> {
++    let [x, y, width, height] = region.map(|n| n as usize);
++    // The luma columns and rows a chroma pair stands for.
++    let (across, down) = match PixelFormat::from_fourcc(format).map(PixelFormat::chroma) {
++        Some(Chroma::Yuv420) => (2, 2),
++        Some(Chroma::Yuv422) => (2, 1),
++        Some(Chroma::Yuv444) | None => (1, 1),
++    };
++    (planes.iter().enumerate())
++        .map(|(n, plane)| {
++            let (across, down) = if n == 0 { (1, 1) } else { (across, down) };
++            let (x, y) = (x / across, y / down);
++            let (columns, rows) = (width.div_ceil(across), height.div_ceil(down));
++            if x + columns > plane.width || y + rows > plane.height {
++                return Err(format!(
++                    "a region {region:?} of a picture whose plane {n} is {}x{}",
++                    plane.width, plane.height
++                ));
++            }
++            Ok(vt::SurfacePlane {
++                offset: plane.offset + y * plane.bytes_per_row + x * plane.bytes_per_element,
++                width: columns,
++                height: rows,
++                ..*plane
++            })
++        })
++        .collect()
++}
++
+ impl<P: Platform> GuestDecoder<P> for VtGuestDecoder<P> {
+     fn decode(
+         &mut self,
+@@ -479,10 +539,49 @@ impl<P: Platform> GuestDecoder<P> for VtGuestDecoder<P> {
+         au: &[u8],
+         output: &GuestOutput<'_, P>,
+     ) -> Result<Decoded, VideoError> {
++        self.land(parameter_sets, au, output, None)
++    }
++
++    /// Every picture, by the GPU's copy into the guest's pages (module doc).
++    fn lands_by_gpu(&self) -> bool {
++        true
++    }
++
++    /// HEVC's: the tiles of HEIC images (module doc).
++    fn decodes_regions(&self) -> bool {
++        self.codec == Codec::Hevc
++    }
++
++    fn decode_region(
++        &mut self,
++        parameter_sets: &[u8],
++        au: &[u8],
++        output: &GuestOutput<'_, P>,
++        region: [u32; 4],
++    ) -> Result<Decoded, VideoError> {
++        self.land(parameter_sets, au, output, Some(region))
++    }
++}
++
++impl<P: Platform> VtGuestDecoder<P> {
++    /// Decodes `au` after `parameter_sets`, and lands its picture, or `region` of it (`x`, `y`,
++    /// `width`, `height`), in `output`.
++    fn land(
++        &mut self,
++        parameter_sets: &[u8],
++        au: &[u8],
++        output: &GuestOutput<'_, P>,
++        region: Option<[u32; 4]>,
++    ) -> Result<Decoded, VideoError> {
++        // A region is of the picture at the stream's own size, which a size of 0 asks.
++        let (width, height) = match region {
++            None => (output.layout.width, output.layout.height),
++            Some(_) => (0, 0),
++        };
+         let destination = Destination {
+             pixel_format: output.layout.pixel_format,
+-            width: output.layout.width,
+-            height: output.layout.height,
++            width,
++            height,
+             bytes_per_row_alignment: BYTES_PER_ROW_ALIGNMENT,
+             plane_alignment: PLANE_ALIGNMENT,
+         };
+@@ -502,14 +601,22 @@ impl<P: Platform> GuestDecoder<P> for VtGuestDecoder<P> {
+             .ok_or_else(|| VideoError::Malfunction("a picture in no IOSurface".to_owned()))?;
+         let planes = (surface.planes())
+             .ok_or_else(|| VideoError::Malfunction("an IOSurface's planes".to_owned()))?;
++        let planes = match region {
++            None => planes,
++            Some(region) => region_of(&planes, output.layout.pixel_format, region)
++                .map_err(VideoError::Unsupported)?,
++        };
+         let length = surface.alloc_size().div_ceil(PAGE) * PAGE;
+-        let copies = plane_copies(
++        let mut copies = plane_copies(
+             &planes,
+             &output.layout.planes,
+             surface.alloc_size(),
+             output.memory.length(),
+         )
+         .map_err(VideoError::Unsupported)?;
++        for copy in &mut copies {
++            copy.by_rows = region.is_some();
++        }
+         let _lock = surface.lock_read().map_err(decode_error)?;
+         let by_gpu = match output.buffer {
+             None => Err(Uncopied::Declined(
+@@ -549,13 +656,6 @@ impl<P: Platform> GuestDecoder<P> for VtGuestDecoder<P> {
+         }
+     }
+ 
+-    /// Every picture, by the GPU's copy into the guest's pages (module doc).
+-    fn lands_by_gpu(&self) -> bool {
+-        true
+-    }
+-}
+-
+-impl<P: Platform> VtGuestDecoder<P> {
+     /// The session for `parameter_sets` (Annex B; empty: the last the guest gave) landing in
+     /// `destination`: the one made, or a new one, made from the sets kept apart from it.
+     fn session(
+@@ -580,8 +680,11 @@ impl<P: Platform> VtGuestDecoder<P> {
+                 return Err(VideoError::Malfunction("a test failed the make".to_owned()));
+             }
+             let units = reims_vgpu_video::codec::encode::nal::split_annex_b(&self.parameter_sets);
+-            let decoder =
+-                Decoder::new(self.codec, &units, &destination, true).map_err(make_error)?;
++            // The hardware's, or for a picture it does not take, too small a one (module doc),
++            // the host's in software.
++            let decoder = Decoder::new(self.codec, &units, &destination, true)
++                .or_else(|_| Decoder::new(self.codec, &units, &destination, false))
++                .map_err(make_error)?;
+             self.session = Some(Session {
+                 decoder,
+                 parameter_sets: self.parameter_sets.clone(),
+diff --git a/crates/reims-vgpu/src/graphics/videotoolbox/encode.rs b/crates/reims-vgpu/src/graphics/videotoolbox/encode.rs
+index 2b474acb92763f96a3a41b9ee4c914b44e06b396..11ecb4c1f2fe0bcb1c6b829a6777939728eed912 100644
+--- a/crates/reims-vgpu/src/graphics/videotoolbox/encode.rs
++++ b/crates/reims-vgpu/src/graphics/videotoolbox/encode.rs
+@@ -336,6 +336,7 @@ pub(crate) fn source_copies(
+                 destination_pitch: target.bytes_per_row,
+                 row_bytes,
+                 rows,
++                by_rows: false,
+             };
+             if row_bytes > plane.bytes_per_row
+                 || row_bytes > target.bytes_per_row
+diff --git a/crates/reims-vgpu/src/graphics/videotoolbox/tests.rs b/crates/reims-vgpu/src/graphics/videotoolbox/tests.rs
+index 11fdfb39119ba01fff3345a0c196354f6aea5a0f..d08c67e314d23933a1bf749230178feeac1fb596 100644
+--- a/crates/reims-vgpu/src/graphics/videotoolbox/tests.rs
++++ b/crates/reims-vgpu/src/graphics/videotoolbox/tests.rs
+@@ -38,7 +38,7 @@ use super::{
+     CPU_COPIED, GPU_COPIED, GPU_COPIED_KIB, GraphicsVideo as _, GuestDecoder as _,
+     GuestEncoder as _, GuestOutput, IMPORTS_KEPT, IMPORTS_MADE, IMPORTS_REUSED, Imports, PlaneCopy,
+     VtGuestDecoder, VtGuestEncoder, VtVideo, caps_of, copied_by_cpu, declines, decode_error,
+-    decoder_list, encode, make_error, plane_copies,
++    decoder_list, encode, make_error, plane_copies, region_of,
+ };
+ 
+ /// Each picture the CPU copies is counted ([`CPU_COPIED`]), and the first of each kind of why is
+@@ -133,6 +133,14 @@ fn the_caps_name_each_codec_the_host_answers_a_profile_of() {
+         offer(Codec::Hevc, 2, 1, 10),
+         offer(Codec::Hevc, 4, 2, 10),
+     ];
++    // HEVC's gives the sizes its tile sessions take; H.264 has none.
++    let hevc = |size| {
++        if RGFX_VIDEO_CODEC_HEVC == size {
++            ([8192; 2], [16; 2])
++        } else {
++            ([0; 2], [0; 2])
++        }
++    };
+     let entry = |codec, profiles, max_level, formats| RgfxVideoCodecCaps {
+         codec,
+         direction: RGFX_VIDEO_DECODE,
+@@ -140,6 +148,8 @@ fn the_caps_name_each_codec_the_host_answers_a_profile_of() {
+         max_level,
+         formats,
+         bitstream_alignment: 1,
++        max_size: hevc(codec).0,
++        min_size: hevc(codec).1,
+         ..RgfxVideoCodecCaps::default()
+     };
+     assert_eq!(
+@@ -266,6 +276,41 @@ fn planes_at_another_pitch_copy_by_rows() {
+     assert_eq!(runs, [(0, 512, 1920), (2048, 512 + 1984, 1920)]);
+ }
+ 
++/// A tile's region of a `420v` picture is its luma rows and the chroma pairs that stand for them,
++/// an odd width and height rounded up, and copies by rows though the pitches agree, so that the
++/// tiles beside it in the surface's rows stay; a region past the picture is refused.
++#[test]
++fn a_region_is_its_own_rows_of_each_plane() {
++    let format = FourCc(u32::from_be_bytes(*b"420v"));
++    let picture = [source(0, 128, 128, 64, 1), source(8192, 128, 64, 32, 2)];
++    let region = region_of(&picture, format, [2, 4, 5, 3]).unwrap();
++    assert_eq!(
++        region,
++        [
++            source(4 * 128 + 2, 128, 5, 3, 1),
++            source(8192 + 2 * 128 + 2, 128, 3, 2, 2)
++        ]
++    );
++    let target = [destination(64, 128, 5, 3), destination(9000, 128, 3, 2)];
++    let mut copies = plane_copies(&region, &target, 12288, 12288).unwrap();
++    for copy in &mut copies {
++        copy.by_rows = true;
++    }
++    let runs: Vec<_> = copies.iter().flat_map(PlaneCopy::runs).collect();
++    assert_eq!(
++        runs,
++        [
++            (514, 64, 5),
++            (642, 192, 5),
++            (770, 320, 5),
++            (8450, 9000, 6),
++            (8578, 9128, 6)
++        ]
++    );
++    assert!(region_of(&picture, format, [64, 0, 66, 8]).is_err());
++    assert!(region_of(&picture, format, [0, 60, 8, 6]).is_err());
++}
++
+ /// A picture whose planes pass the guest's surface, or that has another number of planes, is
+ /// not copied.
+ #[test]

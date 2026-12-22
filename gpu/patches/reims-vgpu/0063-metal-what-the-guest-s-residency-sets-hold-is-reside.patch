@@ -1,0 +1,965 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Everett <everettjf@live.com>
+Date: Mon, 21 Dec 2026 17:33:24 -0800
+Subject: [PATCH] metal: what the guest's residency sets hold is resident
+
+The guest's MTLResidencySet was bookkeeping alone, as a host on Vulkan keeps
+every allocation resident. Metal does not: a program that names its resources
+through argument buffers and adds them to its queue's residency set (Maps'
+satellite view) had its IOSurface textures read as zeros, a flat green. The
+guest now tells of each allocation its sets commit or drop (RESIDENCY, where
+the host offers it), and a Metal host keeps them in one residency set that
+every queue holds.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+Signed-off-by: Everett <everettjf@live.com>
+---
+ .../include/reims_graphics_wire.h             |  24 +++
+ .../include/reims_graphics_wire_sizes.h       |   1 +
+ crates/reims-vgpu-graphics/src/wire.rs        |  27 +++
+ crates/reims-vgpu-graphics/tests/header.rs    |   4 +
+ crates/reims-vgpu-metal/src/gpu.rs            |   1 +
+ crates/reims-vgpu-metal/src/gpu/device.rs     |  20 +-
+ crates/reims-vgpu-metal/src/gpu/resident.rs   | 189 ++++++++++++++++++
+ .../src/core/platform/device.rs               |  22 ++
+ crates/reims-vgpu/src/graphics.rs             |   6 +
+ crates/reims-vgpu/src/graphics/decode/fuzz.rs |  70 ++++---
+ crates/reims-vgpu/src/graphics/decode/mod.rs  |  13 +-
+ .../src/graphics/decode/residency.rs          | 113 +++++++++++
+ .../reims-vgpu/src/graphics/decode/tables.rs  |   4 +
+ guest/bundle/src/RgfxMetalDevice.mm           |   1 +
+ guest/bundle/src/RgfxResidencySet.h           |   7 +-
+ guest/bundle/src/RgfxResidencySet.mm          |  27 ++-
+ guest/bundle/src/RgfxSerializer.cpp           |  11 +
+ guest/bundle/src/RgfxSerializer.hpp           |  10 +
+ .../src/RgfxAcceleratorUserClientContexts.cpp |   2 +
+ guest/kext/src/RgfxSubmitGate.hpp             |   2 +
+ guest/kext/src/RgfxUserClientABI.hpp          |   2 +
+ 21 files changed, 515 insertions(+), 41 deletions(-)
+ create mode 100644 crates/reims-vgpu-metal/src/gpu/resident.rs
+ create mode 100644 crates/reims-vgpu/src/graphics/decode/residency.rs
+
+diff --git a/crates/reims-vgpu-graphics/include/reims_graphics_wire.h b/crates/reims-vgpu-graphics/include/reims_graphics_wire.h
+index 4cb925fae9216870ddf6d2369b5798dd676350b3..d942926393b95472d334ea83268c8d4c4fec2dcf 100644
+--- a/crates/reims-vgpu-graphics/include/reims_graphics_wire.h
++++ b/crates/reims-vgpu-graphics/include/reims_graphics_wire.h
+@@ -2014,6 +2014,11 @@
+ // `FEATURES_EXT` bit 6: the Metal platform makes tile render pipelines.
+ #define RGFX_FEATURE_EXT_TILE_PIPELINES (1 << 7)
+ 
++// `FEATURES_EXT` bit 8, feature bit 72, `RESIDENCY`: ring 0 carries [`RGFX_CMD_RESIDENCY`], what
++// the guest's residency sets hold. Only a host that keeps no allocation resident by itself,
++// Apple's Metal platform, offers it.
++#define RGFX_FEATURE_EXT_RESIDENCY (1 << 8)
++
+ // A [`RGFX_REG_GUEST_BUNDLE`] value's bundle field: the kext's own version's bundle is on disk,
+ // and the accelerator registered for it.
+ #define RGFX_GUEST_BUNDLE_OURS 1
+@@ -2791,6 +2796,13 @@
+ // A tile render pipeline from `RgfxTileRenderPipelineCreate`.
+ #define RGFX_CMD_TILE_RENDER_PIPELINE_CREATE 579
+ 
++// Command `RESIDENCY` ([`RgfxResidency`]), where the host offers [`RGFX_FEATURE_EXT_RESIDENCY`]:
++// a residency set of the process committed allocation `obj_id`, or dropped it. The host keeps an
++// allocation resident for the process's command buffers while any set holds it, and until its
++// destroy at the latest. Ring 0 carries it out before any command buffer committed after it. Not
++// answered.
++#define RGFX_CMD_RESIDENCY 580
++
+ // `CONTEXT_CLOSE` ([`RgfxContextClose`]), on ring 0 from the accelerator kext: the process that
+ // held context `context` closed the device or died. The host ends the context's command queues
+ // and drops every object whose id lies in its range ([`RGFX_CONTEXT_OBJ_ID_SHIFT`]), then answers
+@@ -4600,6 +4612,18 @@ typedef struct {
+   uint32_t reserved_1c;
+ } RgfxBufferEscaped;
+ 
++// `RESIDENCY`: a residency set commits allocation `obj_id`, or drops it.
++typedef struct {
++  // [`RGFX_CMD_RESIDENCY`].
++  RgfxMsgHeader header;
++  // The buffer, texture or heap.
++  uint64_t obj_id;
++  // 1 for a commit's add, 0 for its drop.
++  uint32_t held;
++  // Pads to a multiple of 8; 0.
++  uint32_t reserved_1c;
++} RgfxResidency;
++
+ // `BUFFER_MANAGED_AT_OFFSET`: a `Managed` buffer of `length` bytes at the guest-picked
+ // `gpu_address`, its CPU copy the `length` bytes at `offset` in the heap `heap_obj_id`, a heap
+ // over host memory of the sender's. The host's GPU copy starts as the CPU copy's bytes;
+diff --git a/crates/reims-vgpu-graphics/include/reims_graphics_wire_sizes.h b/crates/reims-vgpu-graphics/include/reims_graphics_wire_sizes.h
+index f39c1beafe362c04c38ba30f2b141085627e7c39..47f52fe5eeb697e4f6f0253356daa2b297dfaf2e 100644
+--- a/crates/reims-vgpu-graphics/include/reims_graphics_wire_sizes.h
++++ b/crates/reims-vgpu-graphics/include/reims_graphics_wire_sizes.h
+@@ -308,6 +308,7 @@ RGFX_WIRE_SIZE(RgfxRenderPassTileMemory, 16)
+ RGFX_WIRE_SIZE(RgfxRenderPassVisibility, 16)
+ RGFX_WIRE_SIZE(RgfxRenderPipelineCreate, 496)
+ RGFX_WIRE_SIZE(RgfxRenderPipelinePrivateState, 24)
++RGFX_WIRE_SIZE(RgfxResidency, 32)
+ RGFX_WIRE_SIZE(RgfxResourceBinding, 16)
+ RGFX_WIRE_SIZE(RgfxResourceIdChunk, 24)
+ RGFX_WIRE_SIZE(RgfxRingHeader, 256)
+diff --git a/crates/reims-vgpu-graphics/src/wire.rs b/crates/reims-vgpu-graphics/src/wire.rs
+index 65399cbf9edcb9720947067e1f0f3ba0db40063d..cf87eef22ce50fa4b236e968a2ee79f5ce17185d 100644
+--- a/crates/reims-vgpu-graphics/src/wire.rs
++++ b/crates/reims-vgpu-graphics/src/wire.rs
+@@ -864,6 +864,10 @@ pub const RGFX_FEATURE_EXT_STOP_REQUEST: u32 = 1 << 5;
+ /// offer refuses the create as an unknown command. Only Apple's Metal platform
+ /// offers it; tile resource bindings and dispatch commands use the render ring.
+ pub const RGFX_FEATURE_EXT_TILE_PIPELINES: u32 = 1 << 7;
++/// `FEATURES_EXT` bit 8, feature bit 72, `RESIDENCY`: ring 0 carries [`RGFX_CMD_RESIDENCY`], what
++/// the guest's residency sets hold. Only a host that keeps no allocation resident by itself,
++/// Apple's Metal platform, offers it.
++pub const RGFX_FEATURE_EXT_RESIDENCY: u32 = 1 << 8;
+ /// A [`RGFX_REG_GUEST_BUNDLE`] value's bundle field: the kext's own version's bundle is on disk,
+ /// and the accelerator registered for it.
+ pub const RGFX_GUEST_BUNDLE_OURS: u32 = 1;
+@@ -1575,6 +1579,12 @@ pub const RGFX_CMD_SHARED_TEXTURE_UNNAME: u32 = 0x241;
+ /// offers [`RGFX_FEATURE_EXT_TILE_PIPELINES`]. Its answer is a pipeline reflection
+ /// of [`RGFX_PIPELINE_KIND_TILE`].
+ pub const RGFX_CMD_TILE_RENDER_PIPELINE_CREATE: u32 = 0x243;
++/// Command `RESIDENCY` ([`RgfxResidency`]), where the host offers [`RGFX_FEATURE_EXT_RESIDENCY`]:
++/// a residency set of the process committed allocation `obj_id`, or dropped it. The host keeps an
++/// allocation resident for the process's command buffers while any set holds it, and until its
++/// destroy at the latest. Ring 0 carries it out before any command buffer committed after it. Not
++/// answered.
++pub const RGFX_CMD_RESIDENCY: u32 = 0x244;
+ 
+ /// `CONTEXT_CLOSE` ([`RgfxContextClose`]), on ring 0 from the accelerator kext: the process that
+ /// held context `context` closed the device or died. The host ends the context's command queues
+@@ -4290,6 +4300,22 @@ pub struct RgfxBufferEscaped {
+     pub reserved_1c: u32,
+ }
+ 
++/// `RESIDENCY`: a residency set commits allocation `obj_id`, or drops it.
++#[repr(C)]
++#[derive(
++    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
++)]
++pub struct RgfxResidency {
++    /// [`RGFX_CMD_RESIDENCY`].
++    pub header: RgfxMsgHeader,
++    /// The buffer, texture or heap.
++    pub obj_id: u64,
++    /// 1 for a commit's add, 0 for its drop.
++    pub held: u32,
++    /// Pads to a multiple of 8; 0.
++    pub reserved_1c: u32,
++}
++
+ /// `PAGES_BUFFER_ADDRESS`: the GPU address of buffer `obj_id`, answered by an
+ /// [`RgfxPagesAnswer`].
+ #[repr(C)]
+@@ -6384,6 +6410,7 @@ const _: () = {
+     assert!(size_of::<RgfxBufferDidModifyRange>() == 40);
+     assert!(size_of::<RgfxTextureDidModifyData>() == 24);
+     assert!(size_of::<RgfxBufferEscaped>() == 32);
++    assert!(size_of::<RgfxResidency>() == 32);
+     assert!(size_of::<RgfxPagesBufferAddress>() == 24);
+     assert!(size_of::<RgfxRateMapCreate>() == 64);
+     assert!(size_of::<RgfxRateMapLayer>() == 16);
+diff --git a/crates/reims-vgpu-graphics/tests/header.rs b/crates/reims-vgpu-graphics/tests/header.rs
+index 93207b11f012497894ca76104ae6d18032944de6..cada4eaa30de246cc24ea625647bd04f1c92c925 100644
+--- a/crates/reims-vgpu-graphics/tests/header.rs
++++ b/crates/reims-vgpu-graphics/tests/header.rs
+@@ -292,6 +292,10 @@ CHECK(offsetof(RgfxMeshRenderPipelineCreate, colors) == 192);
+ CHECK(RGFX_PIPELINE_KIND_MESH == 2);
+ CHECK(RGFX_FEATURE_EXT_TILE_PIPELINES == (1 << 7));
+ CHECK(RGFX_CMD_TILE_RENDER_PIPELINE_CREATE == 0x243);
++CHECK(RGFX_FEATURE_EXT_RESIDENCY == (1 << 8));
++CHECK(RGFX_CMD_RESIDENCY == 0x244);
++CHECK(sizeof(RgfxResidency) == 32);
++CHECK(offsetof(RgfxResidency, held) == 24);
+ CHECK(RGFX_PIPELINE_KIND_TILE == 3);
+ CHECK(RGFX_TILE_PIPELINE_THREADGROUP_MATCHES_TILE == 1);
+ CHECK(sizeof(RgfxTileRenderPipelineCreate) == 112);
+diff --git a/crates/reims-vgpu-metal/src/gpu.rs b/crates/reims-vgpu-metal/src/gpu.rs
+index e2b91a94f3d09cff632a01c197fd41fe1a9b3acd..a86dc4ae9bf5b6a0969fddc118efdf26f79ae94a 100644
+--- a/crates/reims-vgpu-metal/src/gpu.rs
++++ b/crates/reims-vgpu-metal/src/gpu.rs
+@@ -19,6 +19,7 @@ pub mod event;
+ pub mod icb;
+ pub mod rate_map;
+ pub mod resource;
++mod resident;
+ mod surface_wrap;
+ pub mod shaders;
+ 
+diff --git a/crates/reims-vgpu-metal/src/gpu/device.rs b/crates/reims-vgpu-metal/src/gpu/device.rs
+index 790120a2a9abbae15c3897dc8970b8e5410148e8..f8802e1566fea7f6d8b868482c6bc36b0e3cd009 100644
+--- a/crates/reims-vgpu-metal/src/gpu/device.rs
++++ b/crates/reims-vgpu-metal/src/gpu/device.rs
+@@ -35,7 +35,7 @@ use reims_vgpu_vulkan::core::platform::caps::{
+     SPARSE_PAGE_SIZES, SPARSE_SAMPLE_COUNTS, TEXTURE_BUFFER_FORMATS, WRITE_ROUNDING_MODES,
+ };
+ use reims_vgpu_vulkan::core::platform::device::{
+-    GpuDevice, NoCopyDeallocator, SettleBounds, Settled,
++    GpuDevice, NoCopyDeallocator, ResidentRef, SettleBounds, Settled,
+ };
+ use reims_vgpu_vulkan::core::platform::types::{
+     ArgumentLayout, MtlSize, NsErrorText, PixelFormatInfo, SizeAndAlign, TextureLevelInfo,
+@@ -531,7 +531,9 @@ impl GpuDevice<MetalPlatform> for MetalDevice {
+ 
+     fn new_command_queue(&self) -> Option<MetalCommandQueue> {
+         let d = self.get();
+-        created(msg::get("newCommandQueue", || d.newCommandQueue()))
++        let queue = msg::get("newCommandQueue", || d.newCommandQueue())?;
++        super::resident::attach(d, &queue);
++        Some(Obj::from_retained(queue))
+     }
+ 
+     /// `newCommandQueue`'s queue: Metal has no call that keeps a queue from sharing the GPU's
+@@ -867,6 +869,20 @@ impl GpuDevice<MetalPlatform> for MetalDevice {
+         true
+     }
+ 
++    /// Yes: Metal makes only what a command names, or a residency set holds, resident
++    /// ([`super::resident`]).
++    fn takes_residency(&self) -> bool {
++        true
++    }
++
++    fn keep_resident(&self, what: ResidentRef<'_, MetalPlatform>) -> Option<Box<dyn Send + Sync>> {
++        match what {
++            ResidentRef::Buffer(b) => super::resident::buffer(b.get()),
++            ResidentRef::Texture(t) => super::resident::texture(t.get()),
++            ResidentRef::Heap(h) => super::resident::heap(h.get()),
++        }
++    }
++
+     fn new_tile_render_pipeline_state_full(
+         &self,
+         desc: &FullTileRenderPipelineDesc<'_, MetalPlatform>,
+diff --git a/crates/reims-vgpu-metal/src/gpu/resident.rs b/crates/reims-vgpu-metal/src/gpu/resident.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..cf8a500481c6bc373bb16b52439a089b69361d6c
+--- /dev/null
++++ b/crates/reims-vgpu-metal/src/gpu/resident.rs
+@@ -0,0 +1,189 @@
++// SPDX-License-Identifier: GPL-2.0-or-later OR LGPL-3.0-or-later
++//! The allocations a guest's `MTLResidencySet`s keep resident, kept so on Metal.
++//!
++//! A program that names its resources through argument buffers alone may leave out every
++//! `useResource:` and `useHeap:`, and add them to a residency set of its queue instead (Maps'
++//! satellite view does). The guest's device tells of each allocation its sets commit or drop
++//! (`RESIDENCY`), and each lies here in one residency set of the Metal device, which every queue
++//! the platform makes holds: so an allocation is resident for all of the device's work while any
++//! guest set holds it, which is at least what the guest asked. Without it a texture over an
++//! IOSurface read as zeros (measured on an M6 under macOS 27.3).
++
++use std::collections::HashMap;
++use std::sync::{Mutex, OnceLock, PoisonError};
++
++use objc2::rc::Retained;
++use objc2::runtime::{NSObjectProtocol as _, ProtocolObject};
++use objc2_metal::{
++    MTLAllocation, MTLBuffer, MTLCommandQueue, MTLDevice, MTLHeap, MTLResidencySet,
++    MTLResidencySetDescriptor, MTLResource, MTLTexture,
++};
++
++use crate::msg;
++
++/// A device's set, and how many holds each allocation in it has, by its address.
++struct Set {
++    set: Retained<ProtocolObject<dyn MTLResidencySet>>,
++    holds: Mutex<HashMap<usize, usize>>,
++}
++
++// SAFETY: Metal's residency sets are called from any thread, one at a time under `holds`' lock.
++unsafe impl Send for Set {}
++// SAFETY: as above.
++unsafe impl Sync for Set {}
++
++/// The set of `device`, made at the first ask and kept for the process, by the device's registry
++/// ID; `None` where Metal makes none (before macOS 15).
++fn set_of(device: &ProtocolObject<dyn MTLDevice>) -> Option<&'static Set> {
++    static SETS: OnceLock<Mutex<HashMap<u64, Option<&'static Set>>>> = OnceLock::new();
++    let id = msg::get("registryID", || device.registryID());
++    let mut sets =
++        (SETS.get_or_init(Mutex::default).lock()).unwrap_or_else(PoisonError::into_inner);
++    *sets.entry(id).or_insert_with(|| {
++        let makes = msg::get("respondsToSelector:", || {
++            device.respondsToSelector(objc2::sel!(newResidencySetWithDescriptor:error:))
++        });
++        if !makes {
++            return None;
++        }
++        let descriptor = msg::get("new", MTLResidencySetDescriptor::new);
++        let set = msg::get("newResidencySetWithDescriptor:error:", || {
++            device.newResidencySetWithDescriptor_error(&descriptor).ok()
++        })?;
++        Some(Box::leak(Box::new(Set {
++            set,
++            holds: Mutex::default(),
++        })))
++    })
++}
++
++/// Gives `queue`, one of `device`'s, the device's set.
++pub(crate) fn attach(
++    device: &ProtocolObject<dyn MTLDevice>,
++    queue: &ProtocolObject<dyn MTLCommandQueue>,
++) {
++    if let Some(s) = set_of(device) {
++        msg::get("addResidencySet:", || queue.addResidencySet(&s.set));
++    }
++}
++
++/// An allocation held in its device's set until the hold drops.
++struct Hold {
++    set: &'static Set,
++    allocation: Retained<ProtocolObject<dyn MTLAllocation>>,
++}
++
++// SAFETY: the allocation is retained and released alone, and added or removed under the set's
++// lock.
++unsafe impl Send for Hold {}
++// SAFETY: as above.
++unsafe impl Sync for Hold {}
++
++impl Hold {
++    fn key(&self) -> usize {
++        Retained::as_ptr(&self.allocation).cast::<()>() as usize
++    }
++
++    fn new(set: &'static Set, allocation: Retained<ProtocolObject<dyn MTLAllocation>>) -> Self {
++        let hold = Hold { set, allocation };
++        let mut holds = (set.holds.lock()).unwrap_or_else(PoisonError::into_inner);
++        let n = holds.entry(hold.key()).or_insert(0);
++        *n += 1;
++        if *n == 1 {
++            msg::get("addAllocation:", || set.set.addAllocation(&hold.allocation));
++            msg::get("commit", || set.set.commit());
++        }
++        drop(holds);
++        hold
++    }
++}
++
++impl Drop for Hold {
++    fn drop(&mut self) {
++        let mut holds = (self.set.holds.lock()).unwrap_or_else(PoisonError::into_inner);
++        let key = self.key();
++        let Some(n) = holds.get_mut(&key) else { return };
++        *n -= 1;
++        if *n == 0 {
++            holds.remove(&key);
++            let set = &self.set.set;
++            msg::get("removeAllocation:", || {
++                set.removeAllocation(&self.allocation)
++            });
++            msg::get("commit", || set.commit());
++        }
++    }
++}
++
++/// A hold on what `resource` lies in: its heap, or itself.
++fn hold_resource(
++    device: &ProtocolObject<dyn MTLDevice>,
++    heap: Option<Retained<ProtocolObject<dyn MTLHeap>>>,
++    itself: impl FnOnce() -> Retained<ProtocolObject<dyn MTLAllocation>>,
++) -> Option<Box<dyn Send + Sync>> {
++    let set = set_of(device)?;
++    let allocation = match heap {
++        Some(heap) => ProtocolObject::from_retained(heap),
++        None => itself(),
++    };
++    Some(Box::new(Hold::new(set, allocation)))
++}
++
++/// `buffer`, or the heap it lies in, resident until the answer drops.
++pub(crate) fn buffer(buffer: &ProtocolObject<dyn MTLBuffer>) -> Option<Box<dyn Send + Sync>> {
++    let device = msg::get("device", || buffer.device());
++    let heap = msg::get("heap", || buffer.heap());
++    hold_resource(&device, heap, || {
++        ProtocolObject::from_retained(objc2::Message::retain(buffer))
++    })
++}
++
++/// The memory `texture` lies in, resident until the answer drops: the buffer it is linear over,
++/// its heap, or itself, a view's being its texture's.
++pub(crate) fn texture(texture: &ProtocolObject<dyn MTLTexture>) -> Option<Box<dyn Send + Sync>> {
++    if let Some(parent) = msg::get("parentTexture", || texture.parentTexture()) {
++        return self::texture(&parent);
++    }
++    if let Some(under) = msg::get("buffer", || texture.buffer()) {
++        return buffer(&under);
++    }
++    let device = msg::get("device", || texture.device());
++    let heap = msg::get("heap", || texture.heap());
++    hold_resource(&device, heap, || {
++        ProtocolObject::from_retained(objc2::Message::retain(texture))
++    })
++}
++
++/// `heap` resident until the answer drops.
++pub(crate) fn heap(heap: &ProtocolObject<dyn MTLHeap>) -> Option<Box<dyn Send + Sync>> {
++    let device = msg::get("device", || heap.device());
++    hold_resource(&device, Some(objc2::Message::retain(heap)), || {
++        unreachable!("a heap is given")
++    })
++}
++
++#[cfg(test)]
++mod tests {
++    use objc2_metal::{MTLCreateSystemDefaultDevice, MTLResourceOptions};
++
++    use super::*;
++
++    /// An allocation is in the device's set while any hold on it lives, once
++    #[test]
++    fn an_allocation_is_resident_while_a_hold_on_it_lives() {
++        let device = MTLCreateSystemDefaultDevice().expect("a Metal device");
++        let made = device
++            .newBufferWithLength_options(4096, MTLResourceOptions::StorageModeShared)
++            .unwrap();
++        let set = &set_of(&device).expect("a residency set").set;
++        let allocation: &ProtocolObject<dyn MTLAllocation> = ProtocolObject::from_ref(&*made);
++        assert!(!set.containsAllocation(allocation));
++        let one = buffer(&made);
++        let two = buffer(&made);
++        assert!(set.containsAllocation(allocation));
++        drop(one);
++        assert!(set.containsAllocation(allocation), "the second hold");
++        drop(two);
++        assert!(!set.containsAllocation(allocation));
++    }
++}
+diff --git a/crates/reims-vgpu-vulkan/src/core/platform/device.rs b/crates/reims-vgpu-vulkan/src/core/platform/device.rs
+index 150a9e16d67814d0822deeba78cfa3a73b84def6..ab4570a069aa7b362c49751d01e2a8b7433c5700 100644
+--- a/crates/reims-vgpu-vulkan/src/core/platform/device.rs
++++ b/crates/reims-vgpu-vulkan/src/core/platform/device.rs
+@@ -90,6 +90,17 @@ pub struct Settled {
+     pub quiet: std::time::Duration,
+ }
+ 
++/// What a residency set holds ([`GpuDevice::keep_resident`]).
++#[derive(Clone, Copy, Debug)]
++pub enum ResidentRef<'a, P: Platform> {
++    /// A buffer.
++    Buffer(&'a P::Buffer),
++    /// A texture, or a view of one.
++    Texture(&'a P::Texture),
++    /// A heap.
++    Heap(&'a P::Heap),
++}
++
+ /// `id<MTLDevice>` (`id<MTLDeviceSPI>`).
+ pub trait GpuDevice<P: Platform>: Handle {
+     /// sel: allowLibrariesFromOtherPlatforms SPI
+@@ -596,6 +607,17 @@ pub trait GpuDevice<P: Platform>: Handle {
+         &self,
+         desc: &FullMeshRenderPipelineDesc<'_, P>,
+     ) -> Result<Option<P::RenderPipeline>, NsErrorText>;
++    /// Whether the platform needs to hear what the guest's residency sets hold
++    /// ([`GpuDevice::keep_resident`]): the default does not, as it keeps every allocation
++    /// resident.
++    fn takes_residency(&self) -> bool {
++        false
++    }
++    /// sel: addAllocation: of a residency set every queue holds — `what` resident until the answer
++    /// drops, which removes it; `None` where the platform keeps every allocation resident.
++    fn keep_resident(&self, _what: ResidentRef<'_, P>) -> Option<Box<dyn Send + Sync>> {
++        None
++    }
+     /// Whether this platform makes tile render pipelines. Only the Metal platform offers them.
+     fn makes_tile_pipelines(&self) -> bool {
+         false
+diff --git a/crates/reims-vgpu/src/graphics.rs b/crates/reims-vgpu/src/graphics.rs
+index 7e2352a73ef022fb06b79910eccb4e409df08d39..fedf6d5c133934c23df121d3ce6cabf56c4b3688 100644
+--- a/crates/reims-vgpu/src/graphics.rs
++++ b/crates/reims-vgpu/src/graphics.rs
+@@ -1305,6 +1305,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
+             }));
+             let answers = PipelineAnswers::open(gpu_device.pipeline_answers_identity().as_deref());
+             let tile_pipelines = gpu_device.makes_tile_pipelines();
++            let residency = gpu_device.takes_residency();
+             let control = Arc::new(GraphicsControl {
+                 decoders: decoder.decoders(),
+                 device: gpu_device,
+@@ -1362,6 +1363,11 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
+                 } else {
+                     0
+                 }
++                | if residency {
++                    reims_vgpu_graphics::wire::RGFX_FEATURE_EXT_RESIDENCY
++                } else {
++                    0
++                }
+                 | if unified_memory && decoder.surface_pages_available() {
+                     RGFX_FEATURE_EXT_SURFACE_HOLD
+                 } else {
+diff --git a/crates/reims-vgpu/src/graphics/decode/fuzz.rs b/crates/reims-vgpu/src/graphics/decode/fuzz.rs
+index 481aacd544f653928ce80e50aa8fcd9c05b93320..18659b76c41710232ec0c3259bd265e9c328b96a 100644
+--- a/crates/reims-vgpu/src/graphics/decode/fuzz.rs
++++ b/crates/reims-vgpu/src/graphics/decode/fuzz.rs
+@@ -64,35 +64,36 @@ use reims_vgpu_graphics::wire::{
+     RGFX_CMD_LINKED_SET_CREATE, RGFX_CMD_MANAGED_BUFFER_CREATE, RGFX_CMD_MANAGED_TEXTURE_CREATE,
+     RGFX_CMD_MESH_RENDER_PIPELINE_CREATE, RGFX_CMD_PAGES_BUFFER_ADDRESS, RGFX_CMD_PIPELINE_ANSWERS,
+     RGFX_CMD_QUEUE_CREATE, RGFX_CMD_RATE_MAP_CREATE, RGFX_CMD_RATE_MAP_QUERY,
+-    RGFX_CMD_RATE_MAP_RESET, RGFX_CMD_RENDER_PIPELINE_CREATE, RGFX_CMD_SAMPLER_CREATE,
+-    RGFX_CMD_SHARED_EVENT_CREATE, RGFX_CMD_SHARED_EVENT_IMPORT, RGFX_CMD_SHARED_EVENT_NAME,
+-    RGFX_CMD_SHARED_EVENT_SET_VALUE, RGFX_CMD_SHARED_EVENT_UNNAME, RGFX_CMD_SHARED_TEXTURE_IMPORT,
+-    RGFX_CMD_SHARED_TEXTURE_NAME, RGFX_CMD_SHARED_TEXTURE_UNNAME, RGFX_CMD_SURFACE_PAGES,
+-    RGFX_CMD_TEXTURE_CREATE, RGFX_CMD_TEXTURE_FROM_BUFFER, RGFX_CMD_TEXTURE_FROM_IOSURFACE,
+-    RGFX_CMD_TEXTURE_REPLACE_REGION, RGFX_CMD_TEXTURE_VIEW, RGFX_CMD_TILE_RENDER_PIPELINE_CREATE,
+-    RGFX_CMD_VIDEO_SESSION_CREATE, RGFX_CONTEXT_ALLOCATIONS_OFFSET, RGFX_CURSOR_SPAN,
+-    RGFX_EVT_CB_SCHEDULED, RGFX_LIBRARY_FLAG_KEYED, RGFX_LINKED_FUNCTIONS,
+-    RGFX_MANAGED_TEXTURE_LINEAR, RGFX_RATE_MAP_QUERY_COPY_PARAMETER_DATA,
+-    RGFX_RATE_MAP_QUERY_PHYSICAL_SIZE, RGFX_RATE_MAP_QUERY_PHYSICAL_TO_SCREEN,
+-    RGFX_RATE_MAP_QUERY_SCREEN_TO_PHYSICAL, RGFX_STATUS_OK, RGFX_SURFACE_NO_WRITERS,
+-    RGFX_SURFACE_PAGES_CACHED, RGFX_SURFACE_PAGES_PRIVATE, RGFX_TEXTURE_VIEW_SUBRANGE,
+-    RGFX_TEXTURE_VIEW_SWIZZLE, RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_CODEC_VP9,
+-    RGFX_VIDEO_DECODE, RGFX_VIDEO_ENCODE, RGFX_YCBCR_MATRIX_NONE, RgfxArgumentDescriptor,
+-    RgfxArgumentLayoutQuery, RgfxBufferAtOffset, RgfxBufferCreate, RgfxBufferDidModifyRange,
+-    RgfxBufferEscaped, RgfxBufferManagedAtOffset, RgfxBufferOverHostMemory, RgfxBufferOverPages,
+-    RgfxBufferOverSurfacePages, RgfxCbScheduled, RgfxColorAttachmentDesc,
+-    RgfxComputePipelineCreate, RgfxDepthStencilCreate, RgfxDynamicLibraryCreate,
+-    RgfxFunctionHandleCreate, RgfxFunctionTableCreate, RgfxFunctionTableSet, RgfxHeapCreate,
+-    RgfxHeapOverHostMemory, RgfxHeapOverPages, RgfxIcbCreate, RgfxIcbWrite, RgfxLibraryCreate,
+-    RgfxLibraryFromRegion, RgfxLibraryLookup, RgfxLinearTextureFromBuffer, RgfxLinkedFunction,
+-    RgfxLinkedSetCreate, RgfxManagedBufferCreate, RgfxManagedTextureCreate,
+-    RgfxMeshRenderPipelineCreate, RgfxMsgHeader, RgfxObjectCreate, RgfxPageRun,
+-    RgfxPagesBufferAddress, RgfxQueueCreate, RgfxRateMapCreate, RgfxRateMapLayer, RgfxRateMapQuery,
+-    RgfxRenderPipelineCreate, RgfxSamplerCreate, RgfxSharedEventCreate, RgfxSharedEventImport,
+-    RgfxSharedEventName, RgfxSharedEventSetValue, RgfxStencilDescriptor, RgfxSurfaceFacts,
+-    RgfxSurfacePages, RgfxTextureCreate, RgfxTextureDescriptor, RgfxTextureFromBuffer,
+-    RgfxTextureFromIOSurface, RgfxTextureReplaceRegion, RgfxTextureView,
+-    RgfxTileRenderPipelineCreate, RgfxVideoCodecCaps, RgfxVideoSessionCreate,
++    RGFX_CMD_RATE_MAP_RESET, RGFX_CMD_RENDER_PIPELINE_CREATE, RGFX_CMD_RESIDENCY,
++    RGFX_CMD_SAMPLER_CREATE, RGFX_CMD_SHARED_EVENT_CREATE, RGFX_CMD_SHARED_EVENT_IMPORT,
++    RGFX_CMD_SHARED_EVENT_NAME, RGFX_CMD_SHARED_EVENT_SET_VALUE, RGFX_CMD_SHARED_EVENT_UNNAME,
++    RGFX_CMD_SHARED_TEXTURE_IMPORT, RGFX_CMD_SHARED_TEXTURE_NAME, RGFX_CMD_SHARED_TEXTURE_UNNAME,
++    RGFX_CMD_SURFACE_PAGES, RGFX_CMD_TEXTURE_CREATE, RGFX_CMD_TEXTURE_FROM_BUFFER,
++    RGFX_CMD_TEXTURE_FROM_IOSURFACE, RGFX_CMD_TEXTURE_REPLACE_REGION, RGFX_CMD_TEXTURE_VIEW,
++    RGFX_CMD_TILE_RENDER_PIPELINE_CREATE, RGFX_CMD_VIDEO_SESSION_CREATE,
++    RGFX_CONTEXT_ALLOCATIONS_OFFSET, RGFX_CURSOR_SPAN, RGFX_EVT_CB_SCHEDULED,
++    RGFX_LIBRARY_FLAG_KEYED, RGFX_LINKED_FUNCTIONS, RGFX_MANAGED_TEXTURE_LINEAR,
++    RGFX_RATE_MAP_QUERY_COPY_PARAMETER_DATA, RGFX_RATE_MAP_QUERY_PHYSICAL_SIZE,
++    RGFX_RATE_MAP_QUERY_PHYSICAL_TO_SCREEN, RGFX_RATE_MAP_QUERY_SCREEN_TO_PHYSICAL, RGFX_STATUS_OK,
++    RGFX_SURFACE_NO_WRITERS, RGFX_SURFACE_PAGES_CACHED, RGFX_SURFACE_PAGES_PRIVATE,
++    RGFX_TEXTURE_VIEW_SUBRANGE, RGFX_TEXTURE_VIEW_SWIZZLE, RGFX_VIDEO_CODEC_H264,
++    RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_CODEC_VP9, RGFX_VIDEO_DECODE, RGFX_VIDEO_ENCODE,
++    RGFX_YCBCR_MATRIX_NONE, RgfxArgumentDescriptor, RgfxArgumentLayoutQuery, RgfxBufferAtOffset,
++    RgfxBufferCreate, RgfxBufferDidModifyRange, RgfxBufferEscaped, RgfxBufferManagedAtOffset,
++    RgfxBufferOverHostMemory, RgfxBufferOverPages, RgfxBufferOverSurfacePages, RgfxCbScheduled,
++    RgfxColorAttachmentDesc, RgfxComputePipelineCreate, RgfxDepthStencilCreate,
++    RgfxDynamicLibraryCreate, RgfxFunctionHandleCreate, RgfxFunctionTableCreate,
++    RgfxFunctionTableSet, RgfxHeapCreate, RgfxHeapOverHostMemory, RgfxHeapOverPages, RgfxIcbCreate,
++    RgfxIcbWrite, RgfxLibraryCreate, RgfxLibraryFromRegion, RgfxLibraryLookup,
++    RgfxLinearTextureFromBuffer, RgfxLinkedFunction, RgfxLinkedSetCreate, RgfxManagedBufferCreate,
++    RgfxManagedTextureCreate, RgfxMeshRenderPipelineCreate, RgfxMsgHeader, RgfxObjectCreate,
++    RgfxPageRun, RgfxPagesBufferAddress, RgfxQueueCreate, RgfxRateMapCreate, RgfxRateMapLayer,
++    RgfxRateMapQuery, RgfxRenderPipelineCreate, RgfxResidency, RgfxSamplerCreate,
++    RgfxSharedEventCreate, RgfxSharedEventImport, RgfxSharedEventName, RgfxSharedEventSetValue,
++    RgfxStencilDescriptor, RgfxSurfaceFacts, RgfxSurfacePages, RgfxTextureCreate,
++    RgfxTextureDescriptor, RgfxTextureFromBuffer, RgfxTextureFromIOSurface,
++    RgfxTextureReplaceRegion, RgfxTextureView, RgfxTileRenderPipelineCreate, RgfxVideoCodecCaps,
++    RgfxVideoSessionCreate,
+ };
+ use reims_vgpu_vulkan::core::memory::descriptor::{GuestPhysicalRange, MemoryMapDescriptor};
+ use reims_vgpu_vulkan::core::memory::map::MemoryMap;
+@@ -934,7 +935,7 @@ fn sized(mut m: Vec<u8>) -> Vec<u8> {
+ /// message names are rarely right at random. The fuzz seeds its messages with them well-formed
+ /// ([`seeded`]), over `setup`'s objects and video, so each is carried out, and later messages are
+ /// mutated from them.
+-const SEEDED: [u32; 38] = [
++const SEEDED: [u32; 39] = [
+     RGFX_CMD_TEXTURE_CREATE,
+     RGFX_CMD_BUFFER_AT_OFFSET,
+     RGFX_CMD_TEXTURE_FROM_BUFFER,
+@@ -967,6 +968,7 @@ const SEEDED: [u32; 38] = [
+     RGFX_CMD_RATE_MAP_RESET,
+     RGFX_CMD_RATE_MAP_QUERY,
+     RGFX_CMD_BUFFER_ESCAPED,
++    RGFX_CMD_RESIDENCY,
+     RGFX_CMD_BUFFER_DID_MODIFY_RANGE,
+     RGFX_CMD_DYNAMIC_LIBRARY_CREATE,
+     RGFX_CMD_VIDEO_SESSION_CREATE,
+@@ -1588,6 +1590,14 @@ fn seeded(rng: &mut Rng, made: &Made) -> Vec<u8> {
+         }
+         .as_bytes()
+         .to_vec(),
++        RGFX_CMD_RESIDENCY => RgfxResidency {
++            header: header(r#type, 0),
++            obj_id: MEMORY_BUFFER,
++            held: rng.below(3) as u32,
++            reserved_1c: 0,
++        }
++        .as_bytes()
++        .to_vec(),
+         RGFX_CMD_BUFFER_DID_MODIFY_RANGE => {
+             let location = 0x100 * rng.below(MANAGED_BUFFER_SIZE / 0x100);
+             RgfxBufferDidModifyRange {
+diff --git a/crates/reims-vgpu/src/graphics/decode/mod.rs b/crates/reims-vgpu/src/graphics/decode/mod.rs
+index 5449ed7e272d3f3e954939a52cc605c86e25f9a5..bd73b6185e8b6574430b3865acd2c9e84d37fe04 100644
+--- a/crates/reims-vgpu/src/graphics/decode/mod.rs
++++ b/crates/reims-vgpu/src/graphics/decode/mod.rs
+@@ -115,11 +115,12 @@ use reims_vgpu_graphics::wire::{
+     RGFX_CMD_LIBRARY_CREATE, RGFX_CMD_LIBRARY_FROM_REGION, RGFX_CMD_LINEAR_TEXTURE_FROM_BUFFER,
+     RGFX_CMD_LINKED_SET_CREATE, RGFX_CMD_MANAGED_BUFFER_CREATE, RGFX_CMD_MANAGED_TEXTURE_CREATE,
+     RGFX_CMD_MESH_RENDER_PIPELINE_CREATE, RGFX_CMD_OBJECT_DESTROY, RGFX_CMD_QUEUE_CREATE,
+-    RGFX_CMD_RENDER_PIPELINE_CREATE, RGFX_CMD_RESOURCE_ID_CHUNK, RGFX_CMD_RESOURCE_ID_SMALL_CHUNK,
+-    RGFX_CMD_SAMPLER_CREATE, RGFX_CMD_SHARED_EVENT_CREATE, RGFX_CMD_SHARED_EVENT_SET_VALUE,
+-    RGFX_CMD_SHARED_TEXTURE_CREATE, RGFX_CMD_TEXTURE_CREATE, RGFX_CMD_TEXTURE_DID_MODIFY_DATA,
+-    RGFX_CMD_TEXTURE_FROM_BUFFER, RGFX_CMD_TEXTURE_FROM_IOSURFACE, RGFX_CMD_TEXTURE_REPLACE_REGION,
+-    RGFX_CMD_TEXTURE_VIEW, RGFX_CMD_TILE_RENDER_PIPELINE_CREATE, RGFX_CMD_VIDEO_SESSION_CREATE,
++    RGFX_CMD_RENDER_PIPELINE_CREATE, RGFX_CMD_RESIDENCY, RGFX_CMD_RESOURCE_ID_CHUNK,
++    RGFX_CMD_RESOURCE_ID_SMALL_CHUNK, RGFX_CMD_SAMPLER_CREATE, RGFX_CMD_SHARED_EVENT_CREATE,
++    RGFX_CMD_SHARED_EVENT_SET_VALUE, RGFX_CMD_SHARED_TEXTURE_CREATE, RGFX_CMD_TEXTURE_CREATE,
++    RGFX_CMD_TEXTURE_DID_MODIFY_DATA, RGFX_CMD_TEXTURE_FROM_BUFFER,
++    RGFX_CMD_TEXTURE_FROM_IOSURFACE, RGFX_CMD_TEXTURE_REPLACE_REGION, RGFX_CMD_TEXTURE_VIEW,
++    RGFX_CMD_TILE_RENDER_PIPELINE_CREATE, RGFX_CMD_VIDEO_SESSION_CREATE,
+     RGFX_COMPUTE_PIPELINE_OPENCL_MODE, RGFX_COMPUTE_PIPELINE_SUPPORT_ICB,
+     RGFX_COMPUTE_PIPELINE_TG_MULTIPLE_OF_EXEC_WIDTH, RGFX_CONTEXT_ALLOCATIONS_OFFSET,
+     RGFX_CONTEXT_OBJ_ID_SHIFT, RGFX_CURSOR_SPAN, RGFX_EVT_PIPELINE_REFLECTION,
+@@ -231,6 +232,7 @@ pub(crate) mod prepass;
+ mod rate_map;
+ mod refused;
+ mod render;
++mod residency;
+ mod sequencer;
+ mod shared_textures;
+ pub(crate) mod shares;
+@@ -5428,6 +5430,7 @@ impl<P: Platform> GraphicsDecoder<P> {
+                 self.texture_did_modify_data(message, drain)
+             }
+             RGFX_CMD_BUFFER_ESCAPED => Ok(self.buffer_escaped(message)),
++            RGFX_CMD_RESIDENCY => Ok(self.residency(device, message)),
+             RGFX_CMD_HEAP_CREATE => {
+                 let Some(m) = read::<RgfxHeapCreate>(message) else {
+                     return Ok(Err(DecodeError::Malformed));
+diff --git a/crates/reims-vgpu/src/graphics/decode/residency.rs b/crates/reims-vgpu/src/graphics/decode/residency.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..65d456637ad12296f8697d0f9dacea4fbb40351a
+--- /dev/null
++++ b/crates/reims-vgpu/src/graphics/decode/residency.rs
+@@ -0,0 +1,113 @@
++// SPDX-License-Identifier: GPL-2.0-or-later OR LGPL-3.0-or-later
++//! `RESIDENCY`: what the guest's residency sets hold, kept resident by a platform that keeps
++//! nothing so by itself ([`GpuDevice::keep_resident`]). An allocation's hold lies in its entry, so
++//! it goes with the last set that drops it, or with the object, its context's close included.
++//!
++//! [`GpuDevice::keep_resident`]: reims_vgpu_vulkan::core::platform::device::GpuDevice::keep_resident
++
++use reims_vgpu_graphics::wire::RgfxResidency;
++use reims_vgpu_vulkan::core::platform::Platform;
++use reims_vgpu_vulkan::core::platform::device::{GpuDevice as _, ResidentRef};
++use reims_vgpu_vulkan::core::sync::Mutex;
++
++use super::tables::Entry;
++use super::{DecodeError, GraphicsDecoder, ObjHandle, read};
++
++/// The sets that hold an object, and the platform's hold on it while there are any.
++#[derive(Default)]
++pub(crate) struct Resident(Mutex<(u32, Option<Box<dyn Send + Sync>>)>);
++
++impl Resident {
++    /// One more set holds the object, which `keep` keeps resident where it is the first.
++    fn add(&self, keep: impl FnOnce() -> Option<Box<dyn Send + Sync>>) {
++        let mut held = self.0.lock();
++        held.0 = held.0.saturating_add(1);
++        if held.0 == 1 {
++            held.1 = keep();
++        }
++    }
++
++    /// One set fewer holds it: false where none did.
++    fn remove(&self) -> bool {
++        let mut held = self.0.lock();
++        let Some(left) = held.0.checked_sub(1) else {
++            return false;
++        };
++        held.0 = left;
++        if left == 0 {
++            held.1 = None;
++        }
++        true
++    }
++}
++
++impl<P: Platform> GraphicsDecoder<P> {
++    /// `RESIDENCY`: the object it names held by one more residency set, or by one fewer. A message
++    /// too short, or that neither adds nor drops, is malformed; an object the sender does not hold
++    /// or no set holds, or one that is no buffer, texture or heap, is a bad reference; one whose
++    /// create the host refused is named as such, and nothing more.
++    pub(super) fn residency(&self, device: &P::Device, message: &[u8]) -> Result<(), DecodeError> {
++        let m = read::<RgfxResidency>(message).ok_or(DecodeError::Malformed)?;
++        let Some(Entry {
++            handle, resident, ..
++        }) = self.entry(m.obj_id)
++        else {
++            return Err(DecodeError::BadReference);
++        };
++        let what = match handle {
++            ObjHandle::Buffer(b) => ResidentRef::Buffer(b),
++            ObjHandle::Texture(t) => ResidentRef::Texture(t),
++            ObjHandle::Heap(h) => ResidentRef::Heap(h),
++            ObjHandle::Refused(refused) => {
++                refused.used(m.obj_id);
++                return Ok(());
++            }
++            _ => return Err(DecodeError::BadReference),
++        };
++        match m.held {
++            1 => {
++                resident.add(|| device.keep_resident(what));
++                Ok(())
++            }
++            0 if resident.remove() => Ok(()),
++            0 => Err(DecodeError::BadReference),
++            _ => Err(DecodeError::Malformed),
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use std::sync::Arc;
++    use std::sync::atomic::{AtomicUsize, Ordering};
++
++    use super::Resident;
++
++    /// Counts its drops.
++    struct Held(Arc<AtomicUsize>);
++
++    impl Drop for Held {
++        fn drop(&mut self) {
++            self.0.fetch_add(1, Ordering::Relaxed);
++        }
++    }
++
++    /// The platform's hold is made for the first set, let go with the last or with the object, and
++    /// a drop no add came before is refused.
++    #[test]
++    fn an_object_is_kept_while_any_set_holds_it() {
++        let gone = Arc::new(AtomicUsize::new(0));
++        let hold = || Some(Box::new(Held(Arc::clone(&gone))) as Box<dyn Send + Sync>);
++        let resident = Resident::default();
++        assert!(!resident.remove());
++        resident.add(hold);
++        resident.add(|| panic!("held already"));
++        assert!(resident.remove());
++        assert_eq!(gone.load(Ordering::Relaxed), 0);
++        assert!(resident.remove());
++        assert_eq!(gone.load(Ordering::Relaxed), 1);
++        resident.add(hold);
++        drop(resident);
++        assert_eq!(gone.load(Ordering::Relaxed), 2);
++    }
++}
+diff --git a/crates/reims-vgpu/src/graphics/decode/tables.rs b/crates/reims-vgpu/src/graphics/decode/tables.rs
+index 9d40e7eddf9953acad8aef100c6db815225766a8..37dabdbf303937abd5ff3cb926e50316f746f62b 100644
+--- a/crates/reims-vgpu/src/graphics/decode/tables.rs
++++ b/crates/reims-vgpu/src/graphics/decode/tables.rs
+@@ -215,6 +215,9 @@ pub(crate) struct Entry<P: Platform> {
+     /// A no-copy buffer whose identity the guest may hand on with no message naming it, and
+     /// whether it did ([`super::escape`]); `None` for any other object.
+     pub(crate) escape: Option<super::escape::Escape>,
++    /// How many of the guest's residency sets hold it, and the platform's hold that keeps it
++    /// resident while any does ([`super::residency`]).
++    pub(crate) resident: super::residency::Resident,
+     /// A heap over a copy of its pages on its process's escaped copies, which it leaves at its drop
+     /// ([`super::escape::Listed`]); `None` for any other object.
+     pub(crate) listed: Option<super::escape::Listed>,
+@@ -252,6 +255,7 @@ impl<P: Platform> Entry<P> {
+             over_cache: false,
+             unshaped: None,
+             escape: None,
++            resident: super::residency::Resident::default(),
+             listed: None,
+             shown_view: None,
+             made: 0,
+diff --git a/guest/bundle/src/RgfxMetalDevice.mm b/guest/bundle/src/RgfxMetalDevice.mm
+index caeff2ca4b70d74e937964c1659ed96fbfb62075..04ff0dfe087bc22e2bb08870f4d32100be2ec9a1 100644
+--- a/guest/bundle/src/RgfxMetalDevice.mm
++++ b/guest/bundle/src/RgfxMetalDevice.mm
+@@ -1349,6 +1349,7 @@ - (instancetype)initWithAcceleratorPort:(mach_port_t)port
+ 	_serializer->setCarriesTextureDidModifyData(
+ 	    (_caps.features() & RGFX_FEATURE_TEXTURE_DID_MODIFY_DATA) != 0);
+ 	_serializer->setCarriesBufferEscaped((_caps.features() & RGFX_FEATURE_BUFFER_ESCAPED) != 0);
++	_serializer->setCarriesResidency((_caps.kextFeatures() & kRgfxKextFeatureResidency) != 0);
+ 	_serializer->setCarriesRateMaps((_caps.features() & RGFX_FEATURE_RATE_MAPS) != 0);
+ 	_serializer->setSharesPipelines(_controlRing->shares());
+ 	_serializer->setCarriesLinkedSets((_caps.kextFeatures() & kRgfxKextFeatureLinkedSets) != 0);
+diff --git a/guest/bundle/src/RgfxResidencySet.h b/guest/bundle/src/RgfxResidencySet.h
+index 5dcfde397da8d85ff84c189d9b41eb9579e78317..e454ea04c64c097dc054f663c6085302ef182a45 100644
+--- a/guest/bundle/src/RgfxResidencySet.h
++++ b/guest/bundle/src/RgfxResidencySet.h
+@@ -3,9 +3,10 @@
+  * answer to newResidencySetWithDescriptor:error:, as Apple silicon's Metal makes one; the x86
+  * device makes none, as the x86 Macs make none (RgfxMakesResidencySets).
+  *
+- * The device keeps every allocation resident, so a set is bookkeeping alone: it sends nothing to
+- * the host, requestResidency and endResidency do nothing, and a queue or a command buffer holds
+- * the sets it is given. One thing more: a command buffer that uses a set, or is committed to a
++ * A host on Vulkan keeps every allocation resident, and one on Metal hears what each commit adds
++ * and drops (RGFX_CMD_RESIDENCY) and keeps it resident for all of the process's command buffers,
++ * whichever queue or buffer the set is given to: so requestResidency and endResidency do nothing,
++ * and a queue or a command buffer holds the sets it is given. One thing more: a command buffer that uses a set, or is committed to a
+  * queue that holds one, names at its commit each texture over an IOSurface, or view of one, the
+  * set holds committed, as a resource it uses (rgfxSurfaces), so that the surface's copy or
+  * device cache takes the CPU's writes before the GPU reads it through the set. What the set
+diff --git a/guest/bundle/src/RgfxResidencySet.mm b/guest/bundle/src/RgfxResidencySet.mm
+index cbb025df80affc80340a39c2dde3f1f66f9f828f..7a86657b4d9b16538ac811ea4569a561320449cf 100644
+--- a/guest/bundle/src/RgfxResidencySet.mm
++++ b/guest/bundle/src/RgfxResidencySet.mm
+@@ -10,6 +10,7 @@
+ #import "RgfxResource.h"
+ #import "RgfxTexture.h"
+ #include "RgfxLog.hpp"
++#include "RgfxSerializer.hpp"
+ 
+ namespace {
+ 
+@@ -52,6 +53,20 @@ bool overSurface(id allocation)
+ 	return RgfxIsResource(allocation) && ((RgfxResource *)allocation)->_rgfxSurfaceRoot != nil;
+ }
+ 
++// Tells the host that a set commits each of `allocations` (`held`), or drops it, where the host
++// keeps nothing resident by itself (RgfxSerializer::residency); a resource of no host object is
++// none of its.
++void tellHost(id<NSFastEnumeration> allocations, bool held)
++{
++	for (id allocation in allocations) {
++		if (!RgfxIsResource(allocation))
++			continue;
++		RgfxResource *resource = allocation;
++		if (resource->_serializer != nullptr && resource->_objId != 0)
++			resource->_serializer->residency(resource->_objId, held);
++	}
++}
++
+ } // namespace
+ 
+ @implementation RgfxResidencySet {
+@@ -89,6 +104,12 @@ - (instancetype)initWithDevice:(id<MTLDevice>)device descriptor:(MTLResidencySet
+ 	return self;
+ }
+ 
++// What the set held committed is held no more.
++- (void)dealloc
++{
++	tellHost(_committed, false);
++}
++
+ - (id<MTLDevice>)device
+ {
+ 	return _device;
+@@ -119,7 +140,7 @@ - (uint64_t)allocatedSize
+ 	return size;
+ }
+ 
+-// The device keeps every allocation resident, so neither a request nor its end has anything to
++// The host keeps what the set commits resident from its commit, so neither a request nor its end has anything to
+ // do, and neither changes what the set answers, as on the M3 Max (measured).
+ - (void)requestResidency
+ {
+@@ -265,6 +286,10 @@ - (void)commit
+ 			_allocatedSize -= [(id<MTLAllocation>)memory allocatedSize];
+ 	}
+ 	[_removed removeAllObjects];
++	// The host hears it under the lock, so two commits tell in the order they were made, and the
++	// drops before `dropped` lets the allocations go.
++	tellHost(dropped, false);
++	tellHost(_added, true);
+ 	for (id allocation in _added) {
+ 		[_committed addObject:allocation];
+ 		if (overSurface(allocation))
+diff --git a/guest/bundle/src/RgfxSerializer.cpp b/guest/bundle/src/RgfxSerializer.cpp
+index 8fba24d1afaa42dbe0cc56c89aaa3dfcfbba42be..18c51e612bed47e866d6eec593d85a78ad65e5f5 100644
+--- a/guest/bundle/src/RgfxSerializer.cpp
++++ b/guest/bundle/src/RgfxSerializer.cpp
+@@ -906,6 +906,17 @@ bool RgfxSerializer::bufferEscaped(RgfxObjId buffer, uint32_t kind)
+ 	return postUnwaited(RGFX_CMD_BUFFER_ESCAPED, &msg, sizeof(msg), &seqno);
+ }
+ 
++bool RgfxSerializer::residency(RgfxObjId object, bool held)
++{
++	if (!m_residency)
++		return false;
++	RgfxResidency msg = {};
++	msg.obj_id = object;
++	msg.held = held ? 1 : 0;
++	uint64_t seqno = 0;
++	return postUnwaited(RGFX_CMD_RESIDENCY, &msg, sizeof(msg), &seqno);
++}
++
+ RgfxCreated RgfxSerializer::createManagedTexture(const RgfxTextureDescriptor &desc,
+                                                  RgfxObjId cpu_buffer, uint32_t bytes_per_block,
+                                                  uint32_t block_width, uint32_t block_height,
+diff --git a/guest/bundle/src/RgfxSerializer.hpp b/guest/bundle/src/RgfxSerializer.hpp
+index 06864d45268d5f496afa6f70ca28fe356c51a145..69fb0780d460aade6a9b7703a99aa566d167e2b8 100644
+--- a/guest/bundle/src/RgfxSerializer.hpp
++++ b/guest/bundle/src/RgfxSerializer.hpp
+@@ -422,6 +422,10 @@ public:
+ 	/// buffer; off by default, and then no buffer notes its escape (RgfxBuffer.h, RgfxNoteEscape).
+ 	void setCarriesBufferEscaped(bool carries) { m_bufferEscaped = carries; }
+ 	bool carriesBufferEscaped() const { return m_bufferEscaped; }
++	/// Whether the host hears what the process's residency sets hold (residency): it offered
++	/// RGFX_FEATURE_EXT_RESIDENCY. Set once, before the first set; off by default.
++	void setCarriesResidency(bool carries) { m_residency = carries; }
++	bool carriesResidency() const { return m_residency; }
+ 	/// Whether the host makes rasterization rate maps (createRateMap, resetRateMap and
+ 	/// queryRateMap): it took RGFX_FEATURE_RATE_MAPS. Set once, before the first map; off by
+ 	/// default.
+@@ -630,6 +634,11 @@ public:
+ 	/// carry it (carriesBufferEscaped), which posts nothing.
+ 	bool bufferEscaped(RgfxObjId buffer, uint32_t kind);
+ 
++	/// A residency set commits allocation `object` (`held`), or drops it: a message no one waits
++	/// for, in order with bufferEscaped's. False where it was neither held nor posted, and where
++	/// the host does not carry it (carriesResidency), which posts nothing.
++	bool residency(RgfxObjId object, bool held);
++
+ 	// --- textures -------------------------------------------------------------
+ 
+ 	/// Gives a texture's resource id back as the texture goes (RgfxIdSpace::freeResourceId).
+@@ -1026,6 +1035,7 @@ private:
+ 	bool m_privateRenderState = false;
+ 	bool m_textureDidModifyData = false;
+ 	bool m_bufferEscaped = false;
++	bool m_residency = false;
+ 	bool m_rateMaps = false;
+ 	bool m_functionPointers = false;
+ 	bool m_dynamicLibraries = false;
+diff --git a/guest/kext/src/RgfxAcceleratorUserClientContexts.cpp b/guest/kext/src/RgfxAcceleratorUserClientContexts.cpp
+index 84063d7c969ea5017c8f8730bc84e88d2f29b04d..369c16ba746cd3d036fa714087374ca5d950b544 100644
+--- a/guest/kext/src/RgfxAcceleratorUserClientContexts.cpp
++++ b/guest/kext/src/RgfxAcceleratorUserClientContexts.cpp
+@@ -491,6 +491,8 @@ IOReturn RgfxAcceleratorUserClient::contextMethod(uint32_t selector,
+ 			out[1] |= kRgfxKextFeatureLinkedSets;
+ 		if (owner->featureExt() & RGFX_FEATURE_EXT_TILE_PIPELINES)
+ 			out[1] |= kRgfxKextFeatureTilePipelines;
++		if (owner->featureExt() & RGFX_FEATURE_EXT_RESIDENCY)
++			out[1] |= kRgfxKextFeatureResidency;
+ 		out[2] = kRgfxSelectorMap;
+ 		return kIOReturnSuccess;
+ 	}
+diff --git a/guest/kext/src/RgfxSubmitGate.hpp b/guest/kext/src/RgfxSubmitGate.hpp
+index 2fed0185b840d45011bca99d144cec6bf628fd2a..9b97b46c749b240b5955927377091f851ea1778a 100644
+--- a/guest/kext/src/RgfxSubmitGate.hpp
++++ b/guest/kext/src/RgfxSubmitGate.hpp
+@@ -94,6 +94,8 @@ inline uint32_t rgfxSubmitBatchSize(uint32_t type)
+ 		return sizeof(RgfxBufferDidModifyRange);
+ 	case RGFX_CMD_BUFFER_ESCAPED:
+ 		return sizeof(RgfxBufferEscaped);
++	case RGFX_CMD_RESIDENCY:
++		return sizeof(RgfxResidency);
+ 	default:
+ 		return 0;
+ 	}
+diff --git a/guest/kext/src/RgfxUserClientABI.hpp b/guest/kext/src/RgfxUserClientABI.hpp
+index f8567527a2d0507ec10e6e756afbd579b575f8f4..0ccbcfd66d06266a047dd060cb4e97ee466beacd 100644
+--- a/guest/kext/src/RgfxUserClientABI.hpp
++++ b/guest/kext/src/RgfxUserClientABI.hpp
+@@ -537,6 +537,8 @@ enum {
+ 	kRgfxKextFeatureLinkedSets = 1 << 24,
+ 	// The host offered tile pipelines in FEATURES_EXT; the bundle may send their creates.
+ 	kRgfxKextFeatureTilePipelines = 1 << 25,
++	// The host offered RGFX_FEATURE_EXT_RESIDENCY; the bundle tells what its residency sets hold.
++	kRgfxKextFeatureResidency = 1 << 26,
+ };
+ 
+ // Where a cached block's header holds its surface's CPU generation, a 64-bit count the kext

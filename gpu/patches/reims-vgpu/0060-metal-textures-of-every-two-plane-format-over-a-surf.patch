@@ -1,0 +1,119 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Everett <everettjf@live.com>
+Date: Mon, 21 Dec 2026 16:37:16 -0800
+Subject: [PATCH] metal: textures of every two-plane format over a surface
+
+Only seven of the two-plane formats were made through an IOSurface on the
+buffer's bytes; the rest, the sRGB twins (520 to 530) and 4:2:2 among them,
+were refused. Maps samples its satellite tiles as 520. Metal makes each
+unpacked YCbCr format and its sRGB twin over a surface of its kind (a test).
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+Signed-off-by: Everett <everettjf@live.com>
+---
+ .../reims-vgpu-metal/src/gpu/surface_wrap.rs  | 70 +++++++++++++++++--
+ 1 file changed, 66 insertions(+), 4 deletions(-)
+
+diff --git a/crates/reims-vgpu-metal/src/gpu/surface_wrap.rs b/crates/reims-vgpu-metal/src/gpu/surface_wrap.rs
+index 009beca97cdfae41ed7caff5c62f06e8d5d20394..8a1052fcec7c156875fe3b4e98e34b91175e9976 100644
+--- a/crates/reims-vgpu-metal/src/gpu/surface_wrap.rs
++++ b/crates/reims-vgpu-metal/src/gpu/surface_wrap.rs
+@@ -2,8 +2,7 @@
+ //! Textures of the two-plane formats over a buffer's own bytes, through an IOSurface that lies on
+ //! them.
+ //!
+-//! Metal makes a two-plane YCbCr or XR10 texture (pixel formats 500, 503, 505, 540, 542, 550 and
+-//! 551) only with `newTextureWithDescriptor:iosurface:plane:` over an `IOSurfaceRef`: neither
++//! Metal makes a two-plane YCbCr, RGB or XR10 texture ([`wraps`]' pixel formats) only with `newTextureWithDescriptor:iosurface:plane:` over an `IOSurfaceRef`: neither
+ //! `newTextureWithDescriptor:` nor a buffer's `newTextureWithDescriptor:offset:bytesPerRow:` makes
+ //! one (both answer nil, measured on an Apple M6 under macOS 27.2). The guest's surface lies in a
+ //! buffer that stands for it ([`SurfacePlane`]), so the texture is made over an IOSurface whose
+@@ -30,9 +29,14 @@ use reims_vgpu_vulkan::core::platform::values::{SurfaceFacts, SurfaceMatrix, Sur
+ use crate::msg::{get, value};
+ use crate::spi::methods::{DeviceSpi as _, IOSurfaceOpaque};
+ 
+-/// The pixel formats Metal makes over an IOSurface alone: the two-plane YCbCr and XR10 ones.
++/// The pixel formats Metal makes over an IOSurface alone, the two-plane ones: YCbCr at 8 and 10
++/// bits, plain and packed (500 to 510), their sRGB twins (520 to 530, as Maps samples satellite
++/// tiles), RGB (540 to 545) and XR10 (550 and 551).
+ pub(crate) fn wraps(pixel_format: u64) -> bool {
+-    matches!(pixel_format, 500 | 503 | 505 | 540 | 542 | 550 | 551)
++    matches!(
++        pixel_format,
++        500 | 502 | 503 | 505..=510 | 520 | 522 | 523 | 525..=530 | 540..=545 | 550 | 551
++    )
+ }
+ 
+ #[link(name = "IOSurface", kind = "framework")]
+@@ -99,6 +103,8 @@ fn planes_of(os_type: u32, width: u64, height: u64) -> Option<[PlaneShape; 2]> {
+         b"x444" | b"xf44" => [plane(2, width, height), plane(4, width, height)],
+         // 8-bit 4:2:2.
+         b"422v" | b"422f" => [plane(1, width, height), plane(2, half(width), height)],
++        // 10-bit 4:2:2 in 16-bit elements.
++        b"x422" | b"xf22" => [plane(2, width, height), plane(4, half(width), height)],
+         // XR10 colour with an 8-bit alpha plane.
+         b"b3a8" => [plane(4, width, height), plane(1, width, height)],
+         _ => return None,
+@@ -308,6 +314,62 @@ mod tests {
+         assert_eq!((t.width(), t.height()), (512, 512));
+     }
+ 
++    /// Metal makes a texture of each unpacked YCbCr format, and of its sRGB twin, over the surface
++    /// of its chroma format and depth laid on a buffer
++    #[test]
++    fn each_two_plane_format_and_its_srgb_twin_lies_on_a_surface_of_its_kind() {
++        use objc2_metal::{
++            MTLCreateSystemDefaultDevice, MTLDevice as _, MTLResourceOptions, MTLTextureDescriptor,
++        };
++        let device = MTLCreateSystemDefaultDevice().expect("a Metal device");
++        let buffer = device
++            .newBufferWithLength_options(0x10000, MTLResourceOptions::StorageModeShared)
++            .unwrap();
++        for (format, kind) in [
++            (500, b"420f"),
++            (502, b"422f"),
++            (503, b"444f"),
++            (505, b"xf20"),
++            (506, b"xf22"),
++            (507, b"xf44"),
++            (520, b"420f"),
++            (522, b"422f"),
++            (523, b"444f"),
++            (525, b"xf20"),
++            (526, b"xf22"),
++            (527, b"xf44"),
++        ] {
++            assert!(wraps(format));
++            // SAFETY: a plain 2D descriptor of a format Metal has.
++            let descriptor = unsafe {
++                MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(
++                    std::mem::transmute::<u64, objc2_metal::MTLPixelFormat>(format),
++                    64,
++                    64,
++                    false,
++                )
++            };
++            let plane = SurfacePlane {
++                plane: 0,
++                offset: 0,
++                bytes_per_row: 128,
++                planar: true,
++                facts: None,
++            };
++            let facts = SurfaceFacts {
++                pixel_format: u32::from_be_bytes(*kind),
++                plane_count: 2,
++                width: 64,
++                height: 64,
++                chroma_offset: 0x4000,
++                chroma_bytes_per_row: 256,
++                ycbcr_matrix: Some(SurfaceMatrix::Itu709),
++            };
++            let made = texture(&buffer, &descriptor, &plane, &facts);
++            assert_eq!(made.map(|t| t.pixelFormat().0 as u64), Some(format));
++        }
++    }
++
+     /// A texture of format 500 is made over a Shared buffer's bytes through the wrapping IOSurface,
+     /// at the facts' size; a Private buffer, with no bytes to lie on, makes none
+     #[test]

@@ -1,0 +1,412 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Everett <everettjf@live.com>
+Date: Mon, 21 Dec 2026 16:05:51 -0800
+Subject: [PATCH] video: a Mac host decodes HEIC images' alpha
+
+A HEIC image's alpha is an 8-bit monochrome HEVC picture, which the codec
+refuses and iOS has no decoder of its own for, so an image with one (a
+title's logo in the Apple TV app) drew nothing. Apple's hardware decoder
+takes them into one plane of 8-bit samples, L008; the VideoToolbox arm now
+does too, and a surface without planes is lent as its one plane.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+Signed-off-by: Everett <everettjf@live.com>
+---
+ .../reims-vgpu-video/src/paravirt/decoder.rs  | 49 ++++++++++--
+ .../src/paravirt/decoder/tests.rs             | 46 +++++++++++
+ .../src/videotoolbox/decoder.rs               | 13 ++-
+ .../reims-vgpu-video/src/videotoolbox/ffi.rs  |  4 +
+ .../reims-vgpu/src/graphics/decode/video.rs   |  5 ++
+ .../reims-vgpu/src/graphics/videotoolbox.rs   | 15 ++++
+ crates/reims-vgpu/src/graphics/vt.rs          | 80 ++++++++++++++++++-
+ 7 files changed, 200 insertions(+), 12 deletions(-)
+
+diff --git a/crates/reims-vgpu-video/src/paravirt/decoder.rs b/crates/reims-vgpu-video/src/paravirt/decoder.rs
+index e5a291088bc508b21ab50937fadcbd1d87193c4e..cb094b05f9ba210710e56b3185aaff0aed684864 100644
+--- a/crates/reims-vgpu-video/src/paravirt/decoder.rs
++++ b/crates/reims-vgpu-video/src/paravirt/decoder.rs
+@@ -386,6 +386,13 @@ pub trait Backend: Send + Sync {
+         }
+     }
+ 
++    /// Whether the arm decodes HEVC's 8-bit monochrome pictures (a HEIC image's alpha item),
++    /// which the codec refuses: into one plane of their samples ([`MONOCHROME_8_BIT`]). The
++    /// default decodes none.
++    fn decodes_monochrome(&self) -> bool {
++        false
++    }
++
+     /// The alignments `Dpba` asks the guest's output buffers of `width` by `height` pictures,
+     /// whose luma samples are `sample_bytes` bytes, in. The default lays them as the host's
+     /// drivers write them in place ([`OutputAlignment::in_place_of_drivers`]).
+@@ -861,7 +868,7 @@ impl Worker {
+             .format
+             .ok_or(status::VIDEO_DECODER_UNSUPPORTED_DATA_FORMAT)?;
+         let decoder = self.backend.open(config)?;
+-        self.send_buffer_attributes(config, format);
++        self.send_buffer_attributes(config, format, output_fourcc(&record.stream, format));
+         self.decoder = Some(decoder);
+         self.unmade = false;
+         self.config = Some(config.clone());
+@@ -874,7 +881,7 @@ impl Worker {
+     /// lands in, the description's size, IOSurface backing, which the host needs to reach them,
+     /// the row and plane alignments the backend asks ([`Backend::output_alignment`]), and the
+     /// cache mode a hardware decoder's buffers have.
+-    fn send_buffer_attributes(&self, config: &DecoderConfig, format: PixelFormat) {
++    fn send_buffer_attributes(&self, config: &DecoderConfig, format: PixelFormat, fourcc: FourCc) {
+         let alignment = self.backend.output_alignment(
+             config.width,
+             config.height,
+@@ -883,7 +890,7 @@ impl Worker {
+         let attributes = Value::dictionary([
+             (
+                 "PixelFormatType",
+-                Value::Array(vec![Value::Integer(i64::from(format.fourcc().0))]),
++                Value::Array(vec![Value::Integer(i64::from(fourcc.0))]),
+             ),
+             ("Width", Value::Integer(i64::from(config.width))),
+             ("Height", Value::Integer(i64::from(config.height))),
+@@ -1031,7 +1038,7 @@ impl Worker {
+         let format = record.format.ok_or(status::UNIMPLEMENTED)?;
+         let decoder = self.backend.open(config)?;
+         let limits = decoder.tile_limits().ok_or(status::UNIMPLEMENTED)?;
+-        self.send_tile_requirements(format, limits);
++        self.send_tile_requirements(output_fourcc(&record.stream, format), limits);
+         self.tiles = Some(TileSession {
+             decoder,
+             length_size: record.length_size,
+@@ -1046,12 +1053,12 @@ impl Worker {
+     /// smallest picture, [`TILE_PIXEL_ALIGNMENT`], [`TILE_BYTE_ALIGNMENT`], and rows of an output
+     /// buffer up to the widest tile's, at the row alignment asked, so that a buffer as wide as
+     /// the widest tile has rows within them.
+-    fn send_tile_requirements(&self, format: PixelFormat, limits: TileLimits) {
++    fn send_tile_requirements(&self, fourcc: FourCc, limits: TileLimits) {
+         let alignment = self.backend.tile_alignment();
+         let attributes = Value::dictionary([
+             (
+                 "PixelFormatType",
+-                Value::Array(vec![Value::Integer(i64::from(format.fourcc().0))]),
++                Value::Array(vec![Value::Integer(i64::from(fourcc.0))]),
+             ),
+             ("IOSurfaceProperties", Value::Dictionary(Vec::new())),
+             (
+@@ -1568,8 +1575,13 @@ fn config_from_format(format: &SerializedFormatDescription) -> Option<DecoderCon
+ }
+ 
+ /// The CoreVideo format a stream's pictures land in: the two-plane format of its chroma format,
+-/// depth and range ([`PixelFormat::of`]); `None` for one of none (monochrome, or past 12 bits).
++/// depth and range ([`PixelFormat::of`]); an 8-bit monochrome stream's, 4:2:0's at 8 bits
++/// ([`Backend::decodes_monochrome`]); `None` for one of none (deeper monochrome, or past 12
++/// bits).
+ fn pixel_format(stream: &Stream, full_range: bool) -> Option<PixelFormat> {
++    if is_monochrome_8_bit(stream) {
++        return PixelFormat::of(Chroma::Yuv420, 8, full_range);
++    }
+     PixelFormat::of(
+         Chroma::of_idc(stream.chroma_format_idc)?,
+         stream.luma_bits,
+@@ -1577,6 +1589,26 @@ fn pixel_format(stream: &Stream, full_range: bool) -> Option<PixelFormat> {
+     )
+ }
+ 
++/// The CoreVideo format the guest's output buffers of `stream`'s pictures are asked in (`Dpba`,
++/// `TDsr`): `format`'s, or one plane of 8-bit samples (`L008`) for 8-bit monochrome pictures, as
++/// Apple's hardware decoder lands them and the guest's CMPhoto takes a HEIC image's alpha.
++fn output_fourcc(stream: &Stream, format: PixelFormat) -> FourCc {
++    if is_monochrome_8_bit(stream) {
++        MONOCHROME_8_BIT
++    } else {
++        format.fourcc()
++    }
++}
++
++/// `L008`, `kCVPixelFormatType_OneComponent8`.
++pub const MONOCHROME_8_BIT: FourCc = FourCc(u32::from_be_bytes(*b"L008"));
++
++/// Whether `stream` is HEVC's of 8-bit monochrome pictures, which an arm that
++/// [`Backend::decodes_monochrome`] takes though the codec refuses it.
++fn is_monochrome_8_bit(stream: &Stream) -> bool {
++    stream.codec == Codec::Hevc && stream.chroma_format_idc == 0 && stream.luma_bits == 8
++}
++
+ /// A `dtil`'s region from its `,tco`, `,tcd` and `,opb`: `None` for a negative or empty one, one
+ /// from an odd column or row of the picture, or one off [`TILE_PIXEL_ALIGNMENT`] in its output. Its
+ /// width and height may be odd, as an image's last column and row of tiles' are.
+@@ -1739,7 +1771,8 @@ fn spelled(n: u32) -> String {
+ /// Why the host decodes none of `record`'s stream's pictures on `backend`, where it decodes none:
+ /// what the codec refuses of it, else what the arm declines.
+ fn undecoded(backend: &dyn Backend, record: &Record) -> Option<Undecoded> {
+-    (record.undecoded.clone()).or_else(|| {
++    let taken_by_arm = backend.decodes_monochrome() && is_monochrome_8_bit(&record.stream);
++    (record.undecoded.clone().filter(|_| !taken_by_arm)).or_else(|| {
+         let why = backend.declines(&record.stream)?;
+         Some(Undecoded {
+             why,
+diff --git a/crates/reims-vgpu-video/src/paravirt/decoder/tests.rs b/crates/reims-vgpu-video/src/paravirt/decoder/tests.rs
+index c4e0c736301cb036cd238dd3ce6c047ff4134690..7f9e7d02e85768c9a43ed594159fe7f402b92f0e 100644
+--- a/crates/reims-vgpu-video/src/paravirt/decoder/tests.rs
++++ b/crates/reims-vgpu-video/src/paravirt/decoder/tests.rs
+@@ -203,6 +203,23 @@ impl Backend for RangeExtensions {
+     }
+ }
+ 
++/// A fake backend whose arm decodes 8-bit monochrome pictures too, as VideoToolbox's does.
++struct Monochrome(FakeBackend);
++
++impl Backend for Monochrome {
++    fn open(&self, config: &DecoderConfig) -> Result<Box<dyn BackendDecoder>, OsStatus> {
++        self.0.open(config)
++    }
++
++    fn declines(&self, _: &Stream) -> Option<String> {
++        None
++    }
++
++    fn decodes_monochrome(&self) -> bool {
++        true
++    }
++}
++
+ /// A fake backend that asks its output buffers in the pictures' own alignments
+ /// ([`OutputAlignment::PICTURES_OWN`]), as VideoToolbox's arm on a Mac host does.
+ struct PicturesOwn(FakeBackend);
+@@ -1770,6 +1787,35 @@ fn each_hevc_stream_lands_in_its_format_or_is_refused_at_its_start() {
+     }
+ }
+ 
++/// A HEIC image's 8-bit monochrome alpha item lands in one plane of its samples on an arm that
++/// decodes them ([`Backend::decodes_monochrome`]), a decoder session's and a tile session's
++/// buffers alike; a deeper one is refused there too.
++#[test]
++fn an_eight_bit_monochrome_stream_lands_in_one_plane_where_the_arm_takes_it() {
++    let guest = |deeper| {
++        let arm: fn(FakeBackend) -> Arc<dyn Backend> = |fake| Arc::new(Monochrome(fake));
++        let landed = Ok(Decoded::Landed(LandedBy::Hardware));
++        let guest = Guest::built(Codec::Hevc, landed, Some(TILES), arm, None, None);
++        let sps = crate::codec::hevc::tests::sps_of(4, 0, deeper, true, Some(true));
++        (guest, hvcc_of(&sps))
++    };
++    let l008 = Value::Array(vec![Value::Integer(i64::from(MONOCHROME_8_BIT.0))]);
++    let (alpha, record) = guest(0);
++    alpha.start(&record);
++    let (_, dpba) = alpha.next_of(b"Dpba");
++    let attributes = plist_of(&dpba, names::PIXEL_BUFFER_ATTRIBUTES);
++    assert_eq!(attributes.get("PixelFormatType"), Some(&l008));
++    let (alpha, record) = guest(0);
++    alpha.start_tiles(&record);
++    let (_, tdsr) = alpha.next_of(b"TDsr");
++    let attributes = plist_of(&tdsr, names::TILE_BUFFER_ATTRIBUTES);
++    assert_eq!(attributes.get("PixelFormatType"), Some(&l008));
++    let (deep, record) = guest(2);
++    deep.start_tiles(&record);
++    let (_, reply) = deep.next_of(b"dsts");
++    assert_eq!(status_of(&reply), Some(status::UNIMPLEMENTED));
++}
++
+ /// What a session on `backend` refuses of a record's stream, the codec's refusal or the arm's:
+ /// `None` where both take it.
+ fn undecoded_on(backend: &dyn Backend, codec: Codec, record: Vec<u8>) -> Option<Undecoded> {
+diff --git a/crates/reims-vgpu-video/src/videotoolbox/decoder.rs b/crates/reims-vgpu-video/src/videotoolbox/decoder.rs
+index 8a89dc8b7da050155ee1e46939adc3c93f3de5b1..8756698a57b954e4e8104bdf9eb14c5ada2a2dee 100644
+--- a/crates/reims-vgpu-video/src/videotoolbox/decoder.rs
++++ b/crates/reims-vgpu-video/src/videotoolbox/decoder.rs
+@@ -332,12 +332,21 @@ impl Surface {
+         unsafe { ffi::IOSurfaceGetAllocSize(self.0.as_ptr()) }
+     }
+ 
+-    /// Its planes, in order; `None` where a plane lies before the base address.
++    /// Its planes, in order, a surface without planes (`L008`) as one; `None` where a plane lies before the base address.
+     pub fn planes(&self) -> Option<Vec<SurfacePlane>> {
+         let s = self.0.as_ptr();
+         let base = self.base_address()?.as_ptr() as usize;
+-        // SAFETY: plain queries of a live surface's planes, each index below its count.
++        // SAFETY: plain queries of a live surface, and of its planes, each index below its count.
+         unsafe {
++            if ffi::IOSurfaceGetPlaneCount(s) == 0 {
++                return Some(vec![SurfacePlane {
++                    offset: 0,
++                    bytes_per_row: ffi::IOSurfaceGetBytesPerRow(s),
++                    width: ffi::IOSurfaceGetWidth(s),
++                    height: ffi::IOSurfaceGetHeight(s),
++                    bytes_per_element: ffi::IOSurfaceGetBytesPerElement(s),
++                }]);
++            }
+             (0..ffi::IOSurfaceGetPlaneCount(s))
+                 .map(|p| {
+                     let at = ffi::IOSurfaceGetBaseAddressOfPlane(s, p) as usize;
+diff --git a/crates/reims-vgpu-video/src/videotoolbox/ffi.rs b/crates/reims-vgpu-video/src/videotoolbox/ffi.rs
+index 883a801ecc1ed1205a00092b775dfcf696736e80..ef06c6fde42c67ecfb31723f47590c0dfdff1ac4 100644
+--- a/crates/reims-vgpu-video/src/videotoolbox/ffi.rs
++++ b/crates/reims-vgpu-video/src/videotoolbox/ffi.rs
+@@ -299,6 +299,10 @@ unsafe extern "C" {
+     pub(super) fn IOSurfaceGetID(buffer: IOSurfaceRef) -> u32;
+     pub(super) fn IOSurfaceGetBaseAddress(buffer: IOSurfaceRef) -> *mut c_void;
+     pub(super) fn IOSurfaceGetAllocSize(buffer: IOSurfaceRef) -> usize;
++    pub(super) fn IOSurfaceGetBytesPerRow(buffer: IOSurfaceRef) -> usize;
++    pub(super) fn IOSurfaceGetWidth(buffer: IOSurfaceRef) -> usize;
++    pub(super) fn IOSurfaceGetHeight(buffer: IOSurfaceRef) -> usize;
++    pub(super) fn IOSurfaceGetBytesPerElement(buffer: IOSurfaceRef) -> usize;
+     pub(super) fn IOSurfaceGetPlaneCount(buffer: IOSurfaceRef) -> usize;
+     pub(super) fn IOSurfaceGetBaseAddressOfPlane(
+         buffer: IOSurfaceRef,
+diff --git a/crates/reims-vgpu/src/graphics/decode/video.rs b/crates/reims-vgpu/src/graphics/decode/video.rs
+index 86257df54791dd22c110e707dd4f78aa05ce11d4..9ed14678dedbae1fb6173c553e65597473a44408 100644
+--- a/crates/reims-vgpu/src/graphics/decode/video.rs
++++ b/crates/reims-vgpu/src/graphics/decode/video.rs
+@@ -200,6 +200,11 @@ pub trait GraphicsVideo<P: Platform>: Send + Sync {
+     fn guest_decoder_list(&self) -> Option<Vec<reims_vgpu_video::paravirt::Decoder>> {
+         None
+     }
++    /// Whether a decoder from [`Self::guest_decoder`] decodes HEVC's 8-bit monochrome pictures
++    /// (`reims_vgpu_video::paravirt::Backend::decodes_monochrome`); the default decodes none.
++    fn guest_decodes_monochrome(&self) -> bool {
++        false
++    }
+     /// Why a decoder of `codec` from [`Self::guest_decoder`] decodes none of `stream`'s pictures,
+     /// a stream the codec crate's decoder takes, for VideoToolbox's session of it to be refused
+     /// at its start (`reims_vgpu_video::paravirt::Backend::declines`); `None` where it decodes
+diff --git a/crates/reims-vgpu/src/graphics/videotoolbox.rs b/crates/reims-vgpu/src/graphics/videotoolbox.rs
+index 840f69f6ff5c438be16ffef102972ec520f92a4e..b3d2482ef692362517489c390ad729239f4a7f92 100644
+--- a/crates/reims-vgpu/src/graphics/videotoolbox.rs
++++ b/crates/reims-vgpu/src/graphics/videotoolbox.rs
+@@ -280,7 +280,22 @@ impl<P: Platform> GraphicsVideo<P> for VtVideo<P> {
+         true
+     }
+ 
++    /// Where the hardware decodes HEVC Main: Apple's hardware decoder takes HEIC images' 8-bit
++    /// monochrome alpha items too, into `L008` (measured on an M6 under macOS 27.3).
++    fn guest_decodes_monochrome(&self) -> bool {
++        self.offers.iter().any(|o| {
++            o.codec == Codec::Hevc
++                && o.profile_idc == 1
++                && o.chroma_format_idc == 1
++                && o.bit_depth == 8
++        })
++    }
++
+     fn guest_declines(&self, codec: u32, stream: &Stream) -> Option<String> {
++        let monochrome = stream.chroma_format_idc == 0 && stream.luma_bits == 8;
++        if monochrome && codec_of(codec) == Some(Codec::Hevc) && self.guest_decodes_monochrome() {
++            return None;
++        }
+         match codec_of(codec) {
+             Some(codec) => declines(&self.offers, codec, stream),
+             None => Some("the host's VideoToolbox decodes no such codec here".to_owned()),
+diff --git a/crates/reims-vgpu/src/graphics/vt.rs b/crates/reims-vgpu/src/graphics/vt.rs
+index 7800b874d8581b471652b5ed69d135fe7dfdf3fa..55f1f53e9b8d2dedd6eb9dd63f16bf301f61f42f 100644
+--- a/crates/reims-vgpu/src/graphics/vt.rs
++++ b/crates/reims-vgpu/src/graphics/vt.rs
+@@ -162,6 +162,11 @@ impl<P: Platform> Backend for VtBackend<P> {
+         self.video.guest_declines(codec_of(stream.codec), stream)
+     }
+ 
++    /// The arm's answer ([`GraphicsVideo::guest_decodes_monochrome`]).
++    fn decodes_monochrome(&self) -> bool {
++        self.video.guest_decodes_monochrome()
++    }
++
+     /// The arm's answer ([`GraphicsVideo::guest_output_alignment`]).
+     fn output_alignment(&self, width: u32, height: u32, sample_bytes: u32) -> OutputAlignment {
+         self.video
+@@ -612,14 +617,22 @@ fn answered_once_written<T>(
+ /// format, size and two planes, each from its offset at its own pitch. `Err` says why a surface
+ /// is not one a picture lands in: not of two planes.
+ pub(super) fn layout_of(record: &RgfxVtSurface) -> Result<SurfaceLayout, String> {
+-    if record.plane_count as usize != RGFX_VT_SURFACE_PLANES {
++    // A monochrome picture's surface has no planes: its plane 0 describes it whole.
++    let monochrome =
++        FourCc(record.pixel_format) == reims_vgpu_video::paravirt::decoder::MONOCHROME_8_BIT;
++    let planes = match (record.plane_count as usize, monochrome) {
++        (0 | 1, true) => 1,
++        (RGFX_VT_SURFACE_PLANES, false) => RGFX_VT_SURFACE_PLANES,
++        _ => 0,
++    };
++    if planes == 0 {
+         return Err(format!(
+             "a surface of {} planes, '{}'",
+             record.plane_count,
+             FourCc(record.pixel_format)
+         ));
+     }
+-    let planes = (record.planes.iter())
++    let planes = (record.planes.iter().take(planes))
+         .map(|plane| -> Result<PlaneLayout, String> {
+             Ok(PlaneLayout {
+                 offset: usize::try_from(plane.offset).map_err(|_| "a plane past 2^64")?,
+@@ -648,6 +661,40 @@ pub(super) fn layout_of(record: &RgfxVtSurface) -> Result<SurfaceLayout, String>
+ /// `TDsr` names their format.
+ fn region_layout(layout: &SurfaceLayout, region: TileRegion) -> Result<SurfaceLayout, String> {
+     let format = layout.pixel_format;
++    // A monochrome stream's tiles (a HEIC image's alpha): one plane of a byte a sample.
++    if format == reims_vgpu_video::paravirt::decoder::MONOCHROME_8_BIT {
++        let fits = (region.x.checked_add(region.width)).is_some_and(|end| end <= layout.width)
++            && (region.y.checked_add(region.height)).is_some_and(|end| end <= layout.height);
++        let [plane] = layout.planes[..] else {
++            return Err(format!(
++                "an 'L008' surface of {} planes",
++                layout.planes.len()
++            ));
++        };
++        let offset = (plane.bytes_per_row.checked_mul(region.y.to_usize())).and_then(|down| {
++            plane
++                .offset
++                .checked_add(down)?
++                .checked_add(region.x.to_usize())
++        });
++        let (true, Some(offset)) = (fits, offset) else {
++            return Err(format!(
++                "a tile of {}x{} at ({}, {}) of a surface of {}x{}",
++                region.width, region.height, region.x, region.y, layout.width, layout.height
++            ));
++        };
++        return Ok(SurfaceLayout {
++            width: region.width,
++            height: region.height,
++            planes: vec![PlaneLayout {
++                offset,
++                width: region.width,
++                height: region.height,
++                ..plane
++            }],
++            ..layout.clone()
++        });
++    }
+     let Some(pixels) = PixelFormat::from_fourcc(format) else {
+         return Err(format!("tiles in '{format}'"));
+     };
+@@ -1503,6 +1550,35 @@ mod tests {
+         );
+     }
+ 
++    /// A monochrome picture's surface, `L008`, has no planes, its plane 0 describing it whole: a
++    /// tile's region of it is its rows of a byte a sample, and one past it is refused.
++    #[test]
++    fn a_monochrome_surface_is_one_plane() {
++        let mut record = nv12();
++        record.pixel_format = u32::from_be_bytes(*b"L008");
++        record.plane_count = 0;
++        record.planes[0].offset = 0;
++        let layout = layout_of(&record).unwrap();
++        assert_eq!(layout.planes.len(), 1);
++        let region = TileRegion {
++            source_x: 0,
++            source_y: 0,
++            width: 23,
++            height: 15,
++            x: 40,
++            y: 32,
++        };
++        let plane = PlaneLayout {
++            offset: 32 * 64 + 40,
++            bytes_per_row: 64,
++            width: 23,
++            height: 15,
++        };
++        assert_eq!(region_layout(&layout, region).unwrap().planes, [plane]);
++        let past = TileRegion { x: 48, ..region };
++        assert!(region_layout(&layout, past).is_err());
++    }
++
+     #[test]
+     fn a_surface_without_two_planes_takes_no_picture() {
+         let mut record = nv12();

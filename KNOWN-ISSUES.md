@@ -10,7 +10,7 @@ again on 0.4.0: all 49 open, none crashes, and none takes the Home Screen down (
 opening Contacts restarted iOS).
 
 **Works** (opens to its normal first screen; what needs an account, a SIM or hardware says so):
-App Store (browsing; no Apple Account), Books, Calculator, Calendar, Camera (photos from the Mac's camera or a movie; see below),
+App Store (opens, but says "Cannot Connect"; no Apple Account), Books, Calculator, Calendar, Camera (photos from the Mac's camera or a movie; see below),
 Clock, Compass (heading from Settings > Device), Contacts, FaceTime (asks for an Apple Account), Feedback, Files, Find My (asks to
 sign in), Fitness, Freeform, Games (opens; its service needs an account), Health, Home, Journal, Magnifier (no camera), Mail (add an account),
 Maps, Messages, Music, News, Notes, Passwords, Phone, Photos, Podcasts, Preview, Reminders, Remote (needs
@@ -76,13 +76,13 @@ Also known:
 - Wi-Fi shows as off in Settings, and apps that ask the Wi-Fi service itself (Remote) say to
   turn it on: no Wi-Fi chip is emulated, so its daemon does not run. The network works (it is
   the Mac's), and apps that ask which kind of network they are on are told Wi-Fi.
-- The small map in the "Allow … to use your location?" prompt stays black, with only the blue
-  location dot on it. The map itself is drawn (on the GPU, correctly); the prompt then copies
-  that picture on the CPU (VTPixelTransferSession) and shows the copy, and the copy comes out
-  black. (0.6.1 fixed one cause, map tiles of a 4:4:4 RGB kind the Mac's GPU refused.)
-- Maps' Satellite view is dark, with only the labels: its imagery tiles are HEVC pictures of
-  kinds (monochrome, and Main Still Picture) the Mac's hardware decoder is not asked to decode,
-  and iOS has no software HEVC decoder to fall back on.
+- The small map in the "Allow … to use your location?" prompt draws (seen in 0.10.34 on an
+  iPhone Duo's inner screen; the outer one's is black, above). Before 0.6.1 it was black
+  everywhere.
+- Maps' Satellite view shows its imagery since 0.10.34. Before, it was dark, with only the
+  labels: its tiles are HEVC pictures the Mac did not decode for iOS, sampled in a format the
+  Mac's GPU host refused, and found through arrays in an argument buffer that kept only their
+  first element and a residency set the host never heard of.
 - Before 0.6.2, when iOS restarted its location service (it does under memory pressure), iOS
   lost the position the Mac app gives it until the next start of iOS; the location prompt's
   map then had no dot. Since 0.6.2 the position is given again to each new location service.
@@ -132,11 +132,10 @@ Also known:
   settings (Match Frame Rate and the like do nothing), and it is tried on an M6 only so far.
   On the Home Screen, Photos' tile in the top row is drawn black while it has the focus (the
   other apps' tiles, focused or not, show their icons).
-  In the Apple TV app the tall posters of most rows stay blank (their titles show; the wide
-  pictures at the top, Search's and other rows' load): their HEIC images do not decode, with
-  "decodeImageImp failed" in the app's log. Part of it is HEIC alpha items, 8-bit monochrome
-  HEVC, which the Mac's decoder is not asked for; decoding those on the Mac alone did not bring
-  the posters back.
+  Before 0.10.34 the tall posters of most rows in the Apple TV app were blank: a HEIC image of
+  one picture, or with an alpha, did not decode (nor did it on the other models). The app keeps
+  the pictures it made, so a poster it kept blank before the update may stay so until the app
+  lets go of it.
 - An iPhone Duo (since 0.6.6) folds and unfolds since 0.8.5 (Device > Unfold, or the button at
   the top of its window): the hinge, the inner screen and its touches are there, and the
   window takes the shape of the screen in use. Since 0.8.7 the hinge also stays anywhere in

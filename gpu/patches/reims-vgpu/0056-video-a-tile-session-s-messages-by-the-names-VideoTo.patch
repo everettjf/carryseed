@@ -1,0 +1,311 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Everett <everettjf@live.com>
+Date: Mon, 21 Dec 2026 16:00:13 -0800
+Subject: [PATCH] video: a tile session's messages by the names VideoToolbox
+ gives them
+
+Four of them had two letters swapped: a tile session's requirements are
+`TDsr` with `,tdr` (not `TDrs`, `,trd`), and a tile's output buffer and
+its place there are `,uui` and `,opb` (not `,uiu`, `,obp`). iOS 27.2.1's
+and macOS 27.3's VideoToolbox spell them alike. A guest left the
+requirements unhandled, and no tile was ever decoded.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+Signed-off-by: Everett <everettjf@live.com>
+---
+ .../reims-vgpu-video/src/paravirt/decoder.rs  | 26 +++++++++----------
+ .../src/paravirt/decoder/tests.rs             | 24 ++++++++---------
+ crates/reims-vgpu-video/src/paravirt/names.rs | 16 ++++++------
+ crates/reims-vgpu/src/graphics/vt.rs          |  2 +-
+ docs/graphics-kext/design.md                  |  4 +--
+ docs/video/devices.md                         |  2 +-
+ 6 files changed, 37 insertions(+), 37 deletions(-)
+
+diff --git a/crates/reims-vgpu-video/src/paravirt/decoder.rs b/crates/reims-vgpu-video/src/paravirt/decoder.rs
+index 9a20f00e3db0b69150a9f50fd4501043163794f0..e5a291088bc508b21ab50937fadcbd1d87193c4e 100644
+--- a/crates/reims-vgpu-video/src/paravirt/decoder.rs
++++ b/crates/reims-vgpu-video/src/paravirt/decoder.rs
+@@ -54,16 +54,16 @@
+ //!   [`NO_DECODER`].
+ //! - **Tiles** (a `VTTileDecompressionSession`'s, such as CMPhoto's for a HEIC image's grid):
+ //!   `dsts` starts a tile session on its format description (`,fds`) where the backend decodes
+-//!   tiles into regions ([`BackendDecoder::tile_limits`]), sending `TDrs` first: the attributes
+-//!   the guest's output buffers are to have (`,cba`) and the tiles it decodes (`,trd`); else it
++//!   tiles into regions ([`BackendDecoder::tile_limits`]), sending `TDsr` first: the attributes
++//!   the guest's output buffers are to have (`,cba`) and the tiles it decodes (`,tdr`); else it
+ //!   answers `kVTUnimplementedErr`, and the guest's VideoToolbox decodes the image in software.
+ //!   It answers the same for a stream whose pictures the host decodes none of (as `dsta` refuses
+-//!   it), so a session's tiles land only in the format `TDrs` names, laid out as the guest lent
++//!   it), so a session's tiles land only in the format `TDsr` names, laid out as the guest lent
+ //!   each buffer.
+ //!   `dtil` decodes one tile's sample (`,sbf`, in fragments as `dfrm`'s) into the one surface it
+-//!   lends, with whichever fragment, each fragment's lends held until its last fragment's job: the `,tcd` columns and rows of the tile's picture from `,tco` land at `,obp` in it
++//!   lends, with whichever fragment, each fragment's lends held until its last fragment's job: the `,tcd` columns and rows of the tile's picture from `,tco` land at `,opb` in it
+ //!   ([`TileRegion`]). The host emits the tile (`TDem`: its `,til`, status, info flags and the
+-//!   buffer's `,uiu`, waiting [`EMIT_REPLY_WAIT`]) before the reply, which says noErr, and lets
++//!   buffer's `,uui`, waiting [`EMIT_REPLY_WAIT`]) before the reply, which says noErr, and lets
+ //!   go of the surface. Tiles decode in order, one a `dtil`, so `dtfi` has none left to finish.
+ //! - **The rest**: `dsup` lists `UsingHardwareAcceleratedVideoDecoder` (true, read-only),
+ //!   `RealTime` and `MaximizePowerEfficiency` (taken); `dcop` and `dset` answer them;
+@@ -172,7 +172,7 @@ const OUTPUT_ROW_ALIGNMENTS: [u32; 4] = [LEAST_ROW_ALIGNMENT, 1024, 2048, PAGE_R
+ /// The plane alignment `Dpba` asks (CoreVideo's documented `kCVPixelBufferPlaneAlignmentKey`): a
+ /// page, so that each plane starts one ([`output_row_alignment`]).
+ const OUTPUT_PLANE_ALIGNMENT: u32 = 4096;
+-/// The row alignment `TDrs` asks of a tile session's output buffers, whose size the guest picks
++/// The row alignment `TDsr` asks of a tile session's output buffers, whose size the guest picks
+ /// (no picture's size to pick by, as [`output_row_alignment`] does): the least of
+ /// [`OUTPUT_ROW_ALIGNMENTS`].
+ const TILE_ROW_ALIGNMENT: u32 = LEAST_ROW_ALIGNMENT;
+@@ -213,7 +213,7 @@ pub(crate) fn output_row_alignment(width: u32, height: u32, sample_bytes: u32) -
+         .unwrap_or(PAGE_ROW_ALIGNMENT)
+ }
+ 
+-/// The row and plane alignments the guest's output buffers are asked in, `Dpba`'s and `TDrs`'s
++/// The row and plane alignments the guest's output buffers are asked in, `Dpba`'s and `TDsr`'s
+ /// `BytesPerRowAlignment` and `PlaneAlignment` (CoreVideo's documented
+ /// `kCVPixelBufferBytesPerRowAlignmentKey` and `kCVPixelBufferPlaneAlignmentKey`): each arm's
+ /// own ([`Backend::output_alignment`], [`Backend::tile_alignment`]).
+@@ -348,9 +348,9 @@ pub struct TileRegion {
+     pub width: u32,
+     /// The rows that land (`,tcd`).
+     pub height: u32,
+-    /// The output buffer's column they land at (`,obp`).
++    /// The output buffer's column they land at (`,opb`).
+     pub x: u32,
+-    /// The output buffer's row they land at (`,obp`).
++    /// The output buffer's row they land at (`,opb`).
+     pub y: u32,
+ }
+ 
+@@ -393,7 +393,7 @@ pub trait Backend: Send + Sync {
+         OutputAlignment::in_place_of_drivers(width, height, sample_bytes)
+     }
+ 
+-    /// The alignments `TDrs` asks a tile session's output buffers in. The default lays them as
++    /// The alignments `TDsr` asks a tile session's output buffers in. The default lays them as
+     /// the host's drivers write them in place ([`OutputAlignment::TILES_IN_PLACE_OF_DRIVERS`]).
+     fn tile_alignment(&self) -> OutputAlignment {
+         OutputAlignment::TILES_IN_PLACE_OF_DRIVERS
+@@ -1013,7 +1013,7 @@ impl Worker {
+         self.reply_status(message, status)
+     }
+ 
+-    /// Opens a tile session's decoder of `config`, sending `TDrs`, or the status it is refused
++    /// Opens a tile session's decoder of `config`, sending `TDsr`, or the status it is refused
+     /// with: `kVTUnimplementedErr` where the backend decodes no tiles, and for a stream whose
+     /// pictures the host decodes none of, whose tiles the guest then decodes in software, as
+     /// where the backend decodes none.
+@@ -1040,7 +1040,7 @@ impl Worker {
+         Ok(())
+     }
+ 
+-    /// `TDrs`: the attributes the guest's output buffers are to have (the format the tiles land
++    /// `TDsr`: the attributes the guest's output buffers are to have (the format the tiles land
+     /// in, IOSurface backing, and the row and plane alignments the backend asks,
+     /// [`Backend::tile_alignment`]), and the tiles the session decodes: the backend's largest and
+     /// smallest picture, [`TILE_PIXEL_ALIGNMENT`], [`TILE_BYTE_ALIGNMENT`], and rows of an output
+@@ -1577,7 +1577,7 @@ fn pixel_format(stream: &Stream, full_range: bool) -> Option<PixelFormat> {
+     )
+ }
+ 
+-/// A `dtil`'s region from its `,tco`, `,tcd` and `,obp`: `None` for a negative or empty one, one
++/// A `dtil`'s region from its `,tco`, `,tcd` and `,opb`: `None` for a negative or empty one, one
+ /// from an odd column or row of the picture, or one off [`TILE_PIXEL_ALIGNMENT`] in its output. Its
+ /// width and height may be odd, as an image's last column and row of tiles' are.
+ fn tile_region(origin: (i32, i32), size: (i32, i32), at: (i32, i32)) -> Option<TileRegion> {
+diff --git a/crates/reims-vgpu-video/src/paravirt/decoder/tests.rs b/crates/reims-vgpu-video/src/paravirt/decoder/tests.rs
+index c15eb0cf45b52295ab2ee1854568b51dcc600b84..c4e0c736301cb036cd238dd3ce6c047ff4134690 100644
+--- a/crates/reims-vgpu-video/src/paravirt/decoder/tests.rs
++++ b/crates/reims-vgpu-video/src/paravirt/decoder/tests.rs
+@@ -1523,7 +1523,7 @@ const TILES: TileLimits = TileLimits {
+ fn a_tile_session_sends_its_requirements_then_its_reply() {
+     let guest = Guest::with_tiles(Ok(Decoded::Landed(LandedBy::Hardware)), Some(TILES));
+     guest.start_tiles(&avcc(&SPS, 4));
+-    let (tdrs, requirements) = guest.next_of(b"TDrs");
++    let (tdrs, requirements) = guest.next_of(b"TDsr");
+     assert!(!tdrs.flags.contains(MessageFlags::HOST_EXPECTS_REPLY));
+     let attributes = plist_of(&requirements, names::TILE_BUFFER_ATTRIBUTES);
+     assert_eq!(
+@@ -1563,7 +1563,7 @@ fn a_tile_session_sends_its_requirements_then_its_reply() {
+ 
+ /// An arm answers the alignments its output buffers are asked in ([`Backend::output_alignment`],
+ /// [`Backend::tile_alignment`]): one that asks the pictures' own, as VideoToolbox's arm on a Mac
+-/// host does, gets `Dpba` and `TDrs` with rows of 64 bytes and planes of 256, where the default's
++/// host does, gets `Dpba` and `TDsr` with rows of 64 bytes and planes of 256, where the default's
+ /// are 512 and 4096 (the two tests above), and a canvas whose rows reach the widest tile's.
+ #[test]
+ fn an_arm_asks_the_output_buffers_in_its_own_alignments() {
+@@ -1581,7 +1581,7 @@ fn an_arm_asks_the_output_buffers_in_its_own_alignments() {
+ 
+     let guest = Guest::in_pictures_own_alignment(Some(TILES));
+     guest.start_tiles(&avcc(&SPS, 4));
+-    let (_, requirements) = guest.next_of(b"TDrs");
++    let (_, requirements) = guest.next_of(b"TDsr");
+     let attributes = plist_of(&requirements, names::TILE_BUFFER_ATTRIBUTES);
+     assert_eq!(
+         attributes.get("BytesPerRowAlignment"),
+@@ -1605,7 +1605,7 @@ fn a_tile_session_on_a_backend_that_decodes_no_tiles_is_refused_unimplemented()
+     assert_eq!(
+         status_of(&reply),
+         Some(status::UNIMPLEMENTED),
+-        "no TDrs first"
++        "no TDsr first"
+     );
+     let buffer = GuestUuid([0xc0; 16]);
+     guest.tile(
+@@ -1653,7 +1653,7 @@ fn hvcc_of(sps: &[u8]) -> Vec<u8> {
+ /// Starts a decoder session and a tile session of `codec` on `record`, and checks that each
+ /// names `format` for its buffers, or, where it is `None`, that each is refused at its start:
+ /// the decoder session `kVTVideoDecoderUnsupportedDataFormatErr` without `Dpba`, the tile
+-/// session `kVTUnimplementedErr` without `TDrs`, and neither decodes after.
++/// session `kVTUnimplementedErr` without `TDsr`, and neither decodes after.
+ fn starts_in(
+     codec: Codec,
+     record: &[u8],
+@@ -1697,7 +1697,7 @@ fn starts_in(
+     );
+     guest.start_tiles(record);
+     if let Some(named) = &named {
+-        let (_, tdrs) = guest.next_of(b"TDrs");
++        let (_, tdrs) = guest.next_of(b"TDsr");
+         let attributes = plist_of(&tdrs, names::TILE_BUFFER_ATTRIBUTES);
+         assert_eq!(attributes.get("PixelFormatType"), Some(named), "{what}");
+     }
+@@ -1912,7 +1912,7 @@ fn each_h264_stream_lands_in_its_4_2_0_format_or_is_refused_at_its_start() {
+ fn a_tile_lands_its_region_in_the_surface_it_lends_then_is_emitted_and_let_go() {
+     let guest = Guest::with_tiles(Ok(Decoded::Landed(LandedBy::Hardware)), Some(TILES));
+     guest.start_tiles(&avcc(&SPS, 4));
+-    guest.next_of(b"TDrs");
++    guest.next_of(b"TDsr");
+     guest.next_of(b"dsts");
+     let buffer = GuestUuid([0xc1; 16]);
+     guest.tile(
+@@ -2111,7 +2111,7 @@ fn a_hosts_teardown_closes_each_session() {
+ fn a_reset_waits_for_the_write_in_hand_and_no_session_writes_past_it() {
+     let (guest, held) = Guest::gated(Some(TILES));
+     guest.start_tiles(&avcc(&SPS, 4));
+-    guest.next_of(b"TDrs");
++    guest.next_of(b"TDsr");
+     guest.next_of(b"dsts");
+     let sample = one_sample(&SAMPLE, None, false);
+     let whole = ((0, 0), (64, 48), (0, 0));
+@@ -2164,7 +2164,7 @@ fn a_reset_waits_for_the_write_in_hand_and_no_session_writes_past_it() {
+ fn a_tile_in_fragments_lands_in_the_surface_its_first_fragment_lends() {
+     let guest = Guest::with_tiles(Ok(Decoded::Landed(LandedBy::Hardware)), Some(TILES));
+     guest.start_tiles(&avcc(&SPS, 4));
+-    guest.next_of(b"TDrs");
++    guest.next_of(b"TDsr");
+     guest.next_of(b"dsts");
+     let buffer = GuestUuid([0xc5; 16]);
+     let sample = one_sample(&SAMPLE, None, false);
+@@ -2210,7 +2210,7 @@ fn a_tile_in_fragments_lands_in_the_surface_its_first_fragment_lends() {
+ fn a_tile_the_host_cannot_place_is_emitted_with_a_parameter_error_undecoded() {
+     let guest = Guest::with_tiles(Ok(Decoded::Landed(LandedBy::Hardware)), Some(TILES));
+     guest.start_tiles(&avcc(&SPS, 4));
+-    guest.next_of(b"TDrs");
++    guest.next_of(b"TDsr");
+     guest.next_of(b"dsts");
+     let buffer = GuestUuid([0xc2; 16]);
+     for (tile, region) in [
+@@ -2231,7 +2231,7 @@ fn a_tile_the_host_cannot_place_is_emitted_with_a_parameter_error_undecoded() {
+ fn a_tile_whose_reference_is_missing_is_emitted_with_that_status_and_the_next_gets_the_sets() {
+     let guest = Guest::with_tiles(Ok(Decoded::ReferenceMissing), Some(TILES));
+     guest.start_tiles(&avcc(&SPS, 4));
+-    guest.next_of(b"TDrs");
++    guest.next_of(b"TDsr");
+     guest.next_of(b"dsts");
+     let buffer = GuestUuid([0xc4; 16]);
+     for tile in 0..2 {
+@@ -2254,7 +2254,7 @@ fn a_tile_whose_reference_is_missing_is_emitted_with_that_status_and_the_next_ge
+ fn a_tile_that_does_not_decode_is_emitted_with_its_status_and_the_next_gets_the_sets() {
+     let guest = Guest::with_tiles(Err(status::VIDEO_DECODER_BAD_DATA), Some(TILES));
+     guest.start_tiles(&avcc(&SPS, 4));
+-    guest.next_of(b"TDrs");
++    guest.next_of(b"TDsr");
+     guest.next_of(b"dsts");
+     let buffer = GuestUuid([0xc3; 16]);
+     for tile in 0..2 {
+diff --git a/crates/reims-vgpu-video/src/paravirt/names.rs b/crates/reims-vgpu-video/src/paravirt/names.rs
+index 89692a8a0ac9120c0f1252c426c05d354dfdce60..014e2293a6f85b5391f3f15b00c3721304f8ef70 100644
+--- a/crates/reims-vgpu-video/src/paravirt/names.rs
++++ b/crates/reims-vgpu-video/src/paravirt/names.rs
+@@ -79,8 +79,8 @@ pub const CREATE_PIXEL_BUFFER: FourCc = FourCc::new(*b"Dbuf");
+ pub const EMIT_DECODED_FRAME: FourCc = FourCc::new(*b"Demt");
+ /// `Dfub`: output buffers let go of unemitted.
+ pub const FREE_UNUSED_PIXEL_BUFFERS: FourCc = FourCc::new(*b"Dfub");
+-/// `TDrs`: what a tile session's output buffers are to have, and the tiles it decodes.
+-pub const SET_TILE_DECODE_REQUIREMENTS: FourCc = FourCc::new(*b"TDrs");
++/// `TDsr`: what a tile session's output buffers are to have, and the tiles it decodes.
++pub const SET_TILE_DECODE_REQUIREMENTS: FourCc = FourCc::new(*b"TDsr");
+ /// `TDem`: emit a decoded tile.
+ pub const EMIT_DECODED_TILE: FourCc = FourCc::new(*b"TDem");
+ 
+@@ -90,14 +90,14 @@ pub const TILE: FourCc = FourCc::new(*b",til");
+ pub const TILE_SOURCE_ORIGIN: FourCc = FourCc::new(*b",tco");
+ /// `,tcd`: the columns and rows of the tile's picture that land, `=32s`.
+ pub const TILE_SOURCE_SIZE: FourCc = FourCc::new(*b",tcd");
+-/// `,obp`: where in the output buffer they land, `=32p`.
+-pub const TILE_OUTPUT_POINT: FourCc = FourCc::new(*b",obp");
+-/// `,uiu`: a tile's output buffer's UUID, `=uui`.
+-pub const TILE_BUFFER_UUID: FourCc = FourCc::new(*b",uiu");
++/// `,opb`: where in the output buffer they land, `=32p`.
++pub const TILE_OUTPUT_POINT: FourCc = FourCc::new(*b",opb");
++/// `,uui`: a tile's output buffer's UUID, `=uui`.
++pub const TILE_BUFFER_UUID: FourCc = FourCc::new(*b",uui");
+ /// `,cba`: a tile session's output buffer attributes, `=pls`.
+ pub const TILE_BUFFER_ATTRIBUTES: FourCc = FourCc::new(*b",cba");
+-/// `,trd`: a tile session's tile requirements, `=pls`.
+-pub const TILE_REQUIREMENTS: FourCc = FourCc::new(*b",trd");
++/// `,tdr`: a tile session's tile requirements, `=pls`.
++pub const TILE_REQUIREMENTS: FourCc = FourCc::new(*b",tdr");
+ 
+ /// `,fds`: a format description, `=fds`.
+ pub const FORMAT_DESCRIPTION: FourCc = FourCc::new(*b",fds");
+diff --git a/crates/reims-vgpu/src/graphics/vt.rs b/crates/reims-vgpu/src/graphics/vt.rs
+index 5650bb3e1107d53d0b1edf8695ac9452a36aa5af..7800b874d8581b471652b5ed69d135fe7dfdf3fa 100644
+--- a/crates/reims-vgpu/src/graphics/vt.rs
++++ b/crates/reims-vgpu/src/graphics/vt.rs
+@@ -645,7 +645,7 @@ pub(super) fn layout_of(record: &RgfxVtSurface) -> Result<SurfaceLayout, String>
+ /// or row, is refused, as is a surface of a format other than the two-plane ones a picture lands
+ /// in ([`PixelFormat`]): a tile session starts only on a stream of pictures the arm decodes
+ /// (`reims_vgpu_video::paravirt`'s decoder refuses the rest at the session's `dsts`), and its
+-/// `TDrs` names their format.
++/// `TDsr` names their format.
+ fn region_layout(layout: &SurfaceLayout, region: TileRegion) -> Result<SurfaceLayout, String> {
+     let format = layout.pixel_format;
+     let Some(pixels) = PixelFormat::from_fourcc(format) else {
+diff --git a/docs/graphics-kext/design.md b/docs/graphics-kext/design.md
+index 2b4b83940e39339e191ef1e9d630c7e90d6f4206..684aabe04d4bdcab2bb967677d50806e579b77ab 100644
+--- a/docs/graphics-kext/design.md
++++ b/docs/graphics-kext/design.md
+@@ -2186,7 +2186,7 @@ Stages:
+       driver's decoder of the stream's range extensions profile with the
+       render targets and surfaces it needs at that size (iHD's). Each
+       picture lands in the format the guest's own software decoder gives
+-      the stream, which `TDrs` names (`PixelFormat::of`: '420v', 'x420' and
++      the stream, which `TDsr` names (`PixelFormat::of`: '420v', 'x420' and
+       'tv20' at 8, 10 and 12 bits of 4:2:0, '422v', 'x422' and 'tv22' of
+       4:2:2, '444v', 'x444' and 'tv44' of 4:4:4, and their full-range
+       forms): NVDEC's 4:2:0 and 4:2:2 (NV16, P216) and VA-API's P012 by a
+@@ -2212,7 +2212,7 @@ Stages:
+       refused at
+       the session's start, not at
+       each tile or frame, and every tile a session takes lands in the
+-      format its `TDrs` names. The refusal's warning names the stream and
++      format its `TDsr` names. The refusal's warning names the stream and
+       why: the codec's refusal or the arm's decline, its codec, its
+       profile (HEVC's `general_profile_idc`, H.264's `profile_idc`, AV1's
+       `seq_profile`), its
+diff --git a/docs/video/devices.md b/docs/video/devices.md
+index da2d281e2aa02e2ec04a7ba9460be6a29e57340d..55b3ccdc0a743a3819bfa566a3ad0851ddf9a91d 100644
+--- a/docs/video/devices.md
++++ b/docs/video/devices.md
+@@ -125,7 +125,7 @@ frames at its encoder's `vtefrm`.
+ A decoder session's `Dpba` asks the guest's output buffers for planes on a page and rows of the
+ least of 512, 1024, 2048 and 4096 bytes that makes the luma plane's rows whole pages
+ (`output_row_alignment` in `paravirt/decoder.rs`, which says what it costs), and a tile session's
+-`TDrs` for planes on a page and rows of 512. So the chroma plane lies whole rows after the luma,
++`TDsr` for planes on a page and rows of 512. So the chroma plane lies whole rows after the luma,
+ and radeonsi and iHD write each picture into the buffer in place, by their video processing
+ ([vaapi.md](vaapi.md), zero copy). The 64-byte rows and 256-byte planes asked before put the
+ luma plane 512 bytes into the buffer's first page, as the guest's CoreVideo lays it out

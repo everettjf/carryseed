@@ -1,0 +1,53 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Everett <everettjf@live.com>
+Date: Mon, 21 Dec 2026 16:37:16 -0800
+Subject: [PATCH] video: Main's decoder takes Main Still Picture on a Mac host
+
+A HEIC image may be of HEVC's Main Still Picture profile (3), one picture
+of Main, which the host's hardware list does not name; its tile session was
+refused.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+Signed-off-by: Everett <everettjf@live.com>
+---
+ crates/reims-vgpu/src/graphics/videotoolbox.rs       | 9 +++++++--
+ crates/reims-vgpu/src/graphics/videotoolbox/tests.rs | 3 +++
+ 2 files changed, 10 insertions(+), 2 deletions(-)
+
+diff --git a/crates/reims-vgpu/src/graphics/videotoolbox.rs b/crates/reims-vgpu/src/graphics/videotoolbox.rs
+index b3d2482ef692362517489c390ad729239f4a7f92..b028fc28c592b36fbfbfde9363c2c51f2ad1eaf1 100644
+--- a/crates/reims-vgpu/src/graphics/videotoolbox.rs
++++ b/crates/reims-vgpu/src/graphics/videotoolbox.rs
+@@ -173,11 +173,16 @@ pub(crate) fn decoder_list(offers: &[Offer]) -> Vec<paravirt::Decoder> {
+ }
+ 
+ /// Why `offers` decode none of `stream`, a stream of `codec`: no offer of its codec, profile,
+-/// chroma format and depth, the host having answered for those alone.
++/// chroma format and depth, the host having answered for those alone. HEVC's Main Still Picture,
++/// some HEIC images', is one picture of Main (A.3.4), and a decoder of Main's takes it.
+ pub(crate) fn declines(offers: &[Offer], codec: Codec, stream: &Stream) -> Option<String> {
++    let profile = match (codec, stream.profile) {
++        (Codec::Hevc, 3) => 1,
++        (_, profile) => profile,
++    };
+     let taken = offers.iter().any(|o| {
+         o.codec == codec
+-            && o.profile_idc == stream.profile
++            && o.profile_idc == profile
+             && o.chroma_format_idc == stream.chroma_format_idc
+             && o.bit_depth == stream.luma_bits
+             && o.bit_depth == stream.chroma_bits
+diff --git a/crates/reims-vgpu/src/graphics/videotoolbox/tests.rs b/crates/reims-vgpu/src/graphics/videotoolbox/tests.rs
+index d08c67e314d23933a1bf749230178feeac1fb596..a97a286d80cbd3677b65447d69550c66e5022e5c 100644
+--- a/crates/reims-vgpu/src/graphics/videotoolbox/tests.rs
++++ b/crates/reims-vgpu/src/graphics/videotoolbox/tests.rs
+@@ -190,6 +190,9 @@ fn a_stream_the_host_answers_none_of_is_declined() {
+     assert!(declines(&offers, Codec::H264, &h264(2, 8)).is_some());
+     let hevc = |profile, chroma, bits| stream(paravirt::Codec::Hevc, profile, chroma, bits);
+     assert_eq!(declines(&offers, Codec::Hevc, &hevc(1, 1, 8)), None);
++    // Main Still Picture, which Main's decoder takes, and nothing past Main's 4:2:0 at 8 bits.
++    assert_eq!(declines(&offers, Codec::Hevc, &hevc(3, 1, 8)), None);
++    assert!(declines(&offers, Codec::Hevc, &hevc(3, 1, 10)).is_some());
+     assert_eq!(declines(&offers, Codec::Hevc, &hevc(4, 2, 10)), None);
+     let why = declines(&offers, Codec::Hevc, &hevc(4, 1, 8)).expect("declined");
+     assert!(why.contains("profile 4, chroma format 1"), "{why}");
