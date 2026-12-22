@@ -1,0 +1,80 @@
+From 04319b2caadbf8298199017728b0120168e7d5c3 Mon Sep 17 00:00:00 2001
+From: Ryan Nair <ryan@swiftbyte.app>
+Date: Fri, 18 Dec 2026 13:38:13 -0500
+Subject: [PATCH 6/7] vsock/unix: 256 KiB send buffers on macOS
+
+A macOS Unix stream socket lets a sender queue only
+net.local.stream.sendspace (8 KiB) ahead of its reader, so a large message
+over a vsock port mapped to a Unix socket (gpu-host's GPU commands, for
+one) moves 8 KiB per wakeup of the reader. Measured on an M4 Pro (macOS 27)
+with a blocking writer and a kqueue-driven non-blocking reader, as the muxer
+reads, one message and a 1-byte answer a round:
+
+  message   reader wakeups      round trip (quietest of several runs)
+            8 KiB   256 KiB     8 KiB      256 KiB
+  64 KiB      8       1          44.7 us     9.0 us
+  256 KiB    32       1         177.3 us    21.5 us
+  1 MiB     128       1         717.4 us    48.3 us
+
+Raising the receiver's SO_RCVBUF alone changed neither, so only the send
+buffer is raised. Linux's default is already about 208 KiB.
+
+The unit tests that need backpressure set their 4 KiB buffer after
+configure_socket() now.
+
+Signed-off-by: Ryan Nair <ryan@swiftbyte.app>
+---
+ src/devices/src/virtio/vsock/unix.rs | 17 ++++++++++++++++-
+ 1 file changed, 16 insertions(+), 1 deletion(-)
+
+diff --git a/src/devices/src/virtio/vsock/unix.rs b/src/devices/src/virtio/vsock/unix.rs
+index d5690a3c..047a39f4 100644
+--- a/src/devices/src/virtio/vsock/unix.rs
++++ b/src/devices/src/virtio/vsock/unix.rs
+@@ -73,6 +73,10 @@ fn configure_socket(fd: &OwnedFd) -> Result<(), ProxyError> {
+                 std::mem::size_of_val(&option_value) as libc::socklen_t,
+             )
+         };
++        // A macOS Unix stream socket sends at most net.local.stream.sendspace (8 KiB) before
++        // the peer reads: a 256 KiB message took 32 reads and wakeups. The sender's buffer
++        // is what limits it (the receiver's does not matter), so this sets that one.
++        let _ = nix::sys::socket::setsockopt(fd, nix::sys::socket::sockopt::SndBuf, &(256 << 10));
+     }
+ 
+     Ok(())
+@@ -829,7 +833,6 @@ mod tests {
+ 
+     fn socket_pair() -> (UnixProxy, UnixStream, VsockPacket) {
+         let (writer, reader) = UnixStream::pair().unwrap();
+-        nix::sys::socket::setsockopt(&writer, nix::sys::socket::sockopt::SndBuf, &4096).unwrap();
+         writer
+             .set_write_timeout(Some(Duration::from_secs(2)))
+             .unwrap();
+@@ -858,12 +861,24 @@ mod tests {
+             Arc::new(Mutex::new(MuxerRxQ::new())),
+         )
+         .unwrap();
++        // After configure_socket(): a small send buffer, so that the tests reach backpressure.
++        nix::sys::socket::setsockopt(&proxy.fd, nix::sys::socket::sockopt::SndBuf, &4096).unwrap();
+         proxy.process_op_response(&pkt);
+         let flags = fcntl(&proxy.fd, FcntlArg::F_GETFL).unwrap();
+         assert_ne!(flags & libc::O_NONBLOCK, 0);
+         (proxy, reader, pkt)
+     }
+ 
++    #[cfg(target_os = "macos")]
++    #[test]
++    fn configured_socket_sends_256k_at_once() {
++        let (a, _b) = UnixStream::pair().unwrap();
++        let fd: OwnedFd = a.into();
++        configure_socket(&fd).unwrap();
++        let size = nix::sys::socket::getsockopt(&fd, nix::sys::socket::sockopt::SndBuf).unwrap();
++        assert!(size >= 256 << 10, "SO_SNDBUF {size}");
++    }
++
+     #[test]
+     fn refused_connect_resets_the_guest_stream() {
+         let mem = GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 0x20000)]).unwrap();
+-- 
+2.54.0 (Apple Git-157)
+
