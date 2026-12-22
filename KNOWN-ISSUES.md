@@ -104,7 +104,8 @@ Also known:
   (Morning Light, the Seasons) show nothing: they tint the room around you, and there is no
   picture of one here. The places (White Sands, Mount Hood and the others) open since 0.10.36, as
   does the Digital Crown: see
-  [Environments on the Apple Vision Pro](docs/vision-environments.md).
+  [Environments on the Apple Vision Pro](docs/vision-environments.md). On a page that
+  animates, Safari there can show a small black rectangle beside a button for a moment.
 - An Apple TV 4K (since 0.10.29) runs tvOS 27.3, a newer build than the other models' 27.2.1,
   from the update Apple's servers give an Apple TV (there is no restore image to download):
   its first start downloads about 5 GB and unpacks it with the help of the Mac (macOS 27's

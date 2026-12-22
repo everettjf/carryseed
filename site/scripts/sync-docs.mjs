@@ -20,11 +20,11 @@ export const pages = [
   { src: 'docs/agents.md', id: 'agents', label: 'Agents (MCP)', about: 'Let an AI agent on your Mac (Claude Code, Codex, Cursor) see and operate a device: the settings, the carryseed command, the MCP server and the skill.' },
   { src: 'docs/tweak-development.md', id: 'tweak-development', label: 'Developing tweaks', about: 'Develop tweaks on a device in Carryseed: build on the Mac, install in seconds, check that the tweak loaded, read logs and crash reports.' },
   { src: 'docs/device-tools.md', id: 'device-tools', label: 'Tools on the device', about: 'Developer tools that run on the device itself in Carryseed: an IDE, a terminal over SSH, a process inspector, a file manager, a crash viewer.' },
-  { src: 'KNOWN-ISSUES.md', id: 'known-issues', label: 'Known issues', cut: "The rest of this file is iDroid's", about: 'What does not work yet in Carryseed, what each Mac and model needs, and what was fixed in which version.' },
+  { src: 'KNOWN-ISSUES.md', id: 'known-issues', label: 'Known issues', about: 'What does not work yet in Carryseed, what each Mac and model needs, and what was fixed in which version.' },
   { src: 'tools/mac-panel/README.md', id: 'mac-app', label: 'The Mac app', about: 'The Mac app: its Linux VM, devices and their disks, settings, and the device control service the carryseed command talks to.' },
   { src: 'docs/vm.md', id: 'build', label: 'Build Carryseed', about: 'Build Carryseed yourself on an Apple Silicon Mac: the Linux VM, the kernel stand-in, the app, and packaging.' },
   { src: 'docs/development.md', id: 'development', label: 'Development & debugging', about: "Developing Carryseed: ikernel's flags and logs, running programs and tests on a device, and debugging guest processes." },
-  { src: 'docs/building.md', id: 'building', label: 'Building components', about: "Building Carryseed's components one by one: toolchains, ikernel, fwprep, and the code that runs inside iOS." },
+  { src: 'docs/building.md', id: 'building', label: 'Firmware files & fwprep', about: "Where Carryseed's scripts look for firmware on a development Mac, and what fwprep does with it." },
   { src: 'docs/performance.md', id: 'performance', label: 'Measuring performance', about: "How Carryseed's speed is measured: a device's idle CPU, its start time, and a benchmark of kernel calls beside the Mac's own XNU." },
   { src: 'tests/abi/README.md', id: 'abi-tests', label: 'ABI tests', about: "The ABI tests: programs run on both a Mac's XNU and Carryseed's kernel, whose records must agree, and how to add one." },
   { src: 'docs/how-it-works.md', id: 'how-it-works', label: 'How it works', about: "How Carryseed runs Apple's unmodified iOS on a Mac without CPU emulation: a Linux VM, a stand-in for XNU, and the Mac's GPU through Metal." },
@@ -52,12 +52,6 @@ function rewrite(target, from) {
 function convert(page) {
   let text = fs.readFileSync(path.join(repo, page.src), 'utf8');
   text = text.replace(/^<!--\s*SPDX-License-Identifier:[^>]*-->\n/, '');
-  if (page.cut) {
-    const at = text.indexOf(page.cut);
-    if (at < 0) throw new Error(`${page.src}: "${page.cut}" not found`);
-    text = text.slice(0, at).trimEnd() +
-      `\n\nThe rest of [${page.src}](${github}/blob/main/${page.src}) is iDroid's, about its Android app.\n`;
-  }
   // Links outside fenced code: [text](target) and ![alt](target).
   const parts = text.split(/(^```[\s\S]*?^```)/m);
   for (let i = 0; i < parts.length; i += 2) {
