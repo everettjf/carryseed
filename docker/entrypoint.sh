@@ -199,7 +199,10 @@ rm -rf "$BUNDLE"
 cp -R "$GPU_DIR/reims-graphics.bundle" "$BUNDLE"
 # Core Animation blurs with render passes: its compute kernels made fast flings of the Home Screen
 # drop frames, and leave green blocks in the Calendar widget (0.10.35, cause not known).
-GPU_ARGS=(--gpu "$IDROID_GPU_HOST" --guest-env CA_DISABLE_COMPUTE_BLUR=1)
+# And it composites every layer itself: the display here shows one surface, and Core Animation
+# would give a Metal layer (the location prompt's map) a plane of its own under a hole in the
+# rest. It does so only where it does not know of the virtual machine, as on an iPhone Duo.
+GPU_ARGS=(--gpu "$IDROID_GPU_HOST" --guest-env CA_DISABLE_COMPUTE_BLUR=1 --guest-env CA_DISABLE_DETACHED=1)
 # A watch's backboardd composites on the CPU and its apps draw on the GPU, as upstream
 # tiann/iDroid boots a watch (Gpu.java, Probe.APPS). With backboardd on the GPU, Carousel's
 # display-state change to off never completes and its backlight watchdog ends it
