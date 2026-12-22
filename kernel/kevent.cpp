@@ -274,22 +274,10 @@ inline void mark_tracked_fd(int fd) {
     g_ever_tracked_fd[fd >> 6].fetch_or(1ull << (fd & 63), std::memory_order_seq_cst);
 }
 
-uint64_t clock_ns(clockid_t clock) {
+uint64_t mono_now_ns() {
   struct timespec ts;
-  clock_gettime(clock, &ts);
+  clock_gettime(CLOCK_MONOTONIC, &ts);
   return static_cast<uint64_t>(ts.tv_sec) * 1000000000ull + static_cast<uint64_t>(ts.tv_nsec);
-}
-
-uint64_t mono_now_ns() { return clock_ns(CLOCK_MONOTONIC); }
-
-// Whether the host was suspended since it booted (CLOCK_BOOTTIME counts the time suspended,
-// CLOCK_MONOTONIC does not): an Android phone, a laptop, but not the Mac's VM, whose Linux the Mac's
-// sleep pauses. There the counter (CNTVCT_EL0) runs on in suspend while a futex's CLOCK_MONOTONIC
-// timeout does not.
-bool host_suspends() {
-  uint64_t mono = clock_ns(CLOCK_MONOTONIC);
-  uint64_t boot = clock_ns(CLOCK_BOOTTIME);
-  return boot > mono && boot - mono > 1000000;
 }
 
 uint64_t abs_to_ns(uint64_t ticks) {
@@ -682,15 +670,12 @@ void* timer_main(void*) {
         if (k.deadline && k.deadline < next) next = k.deadline;
       }
       g_timer_next_deadline = next;
-      const bool timers = next != UINT64_MAX;
       if (watchdog_at && watchdog_at < next) next = watchdog_at;
       if (network_at && network_at < next) next = network_at;
       if (next != UINT64_MAX) wait_ns = next > now ? abs_to_ns(next - now) : 0;
-      // Where the host suspends, a guest timer's wait is a second at most, so the timer fires at
-      // most a second late after a suspend (the counter ran on; the futex's timeout did not).
-      if (timers && wait_ns > 1000000000ull && host_suspends()) wait_ns = 1000000000ull;
-      // The host CLOCK_MONOTONIC wake bound, recorded inside g_lock, so timer_set() wakes this
-      // thread for a timer due before it (or after it passed, the thread late after a suspend).
+      // The CLOCK_MONOTONIC wake bound, recorded inside g_lock, so timer_set() wakes this thread for
+      // a timer due before it. (The VM's Linux never suspends: the Mac's sleep pauses it whole, the
+      // counter and CLOCK_MONOTONIC with it, so a long wait needs no cap.)
       g_timer_wake_mono_ns = saturating_add(mono_now_ns(), wait_ns);
     }
     struct timespec ts, *tp = nullptr;
