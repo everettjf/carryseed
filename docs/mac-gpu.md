@@ -98,7 +98,7 @@ native: reims-vgpu built by its own `cargo xtask dist`, Vulkan on Mesa 26.3 **Ko
 | Shared RAM, both ways (`/dev/mem` window; 100 000 handshakes; 4 MiB checksum) | coherent |
 | Atomics: 5 M `fetch_add` from each side on one word of the huge page | 10 000 000, exact |
 | `metaltri` over the link | `RgfxMetalDevice "Apple M6"`, 0 wrong pixels, compute right |
-| Every process on the GPU (Android's `--guest-env` set: `CA_DISABLE_PRECOMPILED_PIPELINES=1`, …) | Lock Screen, Home Screen, widgets, wallpaper, apps drawn on the Mac's GPU |
+| Every process on the GPU (until 0.10.35 with Android's `--guest-env` set: `CA_DISABLE_PRECOMPILED_PIPELINES=1`, …) | Lock Screen, Home Screen, widgets, wallpaper, apps drawn on the Mac's GPU |
 | 2 s drags on the Home Screen | 165–190 frames each, no `held > 5 s` |
 | Camera, frames from a movie (`camsrc.py` or the app's movie source) | live preview ~34 fps, the host near 0% CPU |
 | Taking a photo | saved to DCIM and shown in Photos (needs the surface RAM: without it `IOSurface` textures in place are refused and the capture never completes) |

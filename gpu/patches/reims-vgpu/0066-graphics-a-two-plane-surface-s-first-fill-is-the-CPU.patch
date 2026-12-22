@@ -1,0 +1,81 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Everett <everettjf@live.com>
+Date: Mon, 21 Dec 2026 23:07:48 -0800
+Subject: [PATCH] graphics: a two-plane surface's first fill is the CPU's
+
+A two-plane texture lies on an IOSurface of its own over the cache's bytes, at
+another GPU address than the cache's buffer. The first fill, a blit into the
+buffer, overwrote tiles of the draw after it with the pages' zeros, in one of
+about ten new surfaces: iOS's widgets, drawn by RenderBox in _RB4 surfaces,
+came out green. Nothing has used the cache by then, so the CPU copies.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+Signed-off-by: Everett <everettjf@live.com>
+---
+ .../src/graphics/decode/surface_cache.rs      | 46 +++++++++++++++++++
+ 1 file changed, 46 insertions(+)
+
+diff --git a/crates/reims-vgpu/src/graphics/decode/surface_cache.rs b/crates/reims-vgpu/src/graphics/decode/surface_cache.rs
+index 7c157ba59dd6d6570c61f70ea118f741cdedcbca..a621d015e2dfc971b092d58e623c141cf00bdaa7 100644
+--- a/crates/reims-vgpu/src/graphics/decode/surface_cache.rs
++++ b/crates/reims-vgpu/src/graphics/decode/surface_cache.rs
+@@ -1390,6 +1390,42 @@ impl<P: Platform> SurfaceCache<P> {
+             || (self.holds_write() && !self.pages_hold_all())
+     }
+ 
++    /// The first fill the cache owes made by the CPU, where its surface has two planes, both its
++    /// buffer and its pages' view have CPU bytes laid out alike, and no command buffer used it:
++    /// whether it was. On Metal a two-plane texture over the cache lies on an `IOSurfaceRef` of its
++    /// own over the buffer's bytes, at a GPU address of its own, so a fill on the GPU writes the
++    /// same memory at another address than the draw that follows it. On an M6 under macOS 27.3
++    /// such a fill, though its command buffer ends before the draw's begins, overwrites tiles of
++    /// the draw with the pages' zeros in one of about ten new surfaces: iOS's widgets, which
++    /// RenderBox draws in `_RB4` surfaces, came out green where the second plane was lost.
++    fn fill_first_here(&mut self) -> bool {
++        if self.first_fill.is_none()
++            || self.planes < 2
++            || self.repitched.is_some()
++            || !self.users.is_empty()
++            || !self.copy_through(MemoryFor::Fill)
++        {
++            return false;
++        }
++        let Some(CachePages::View(pages)) = &self.pages else {
++            return false;
++        };
++        let (from, to) = (pages.contents(), self.device.contents());
++        if from.is_null() || to.is_null() || pages.length() < self.length {
++            return false;
++        }
++        // SAFETY: two buffers of at least `length` bytes the CPU maps, of different memory: the
++        // pages', and the cache's own, which no work of the GPU's has used yet.
++        unsafe {
++            std::ptr::copy_nonoverlapping(
++                from.as_ptr::<u8>().cast_const(),
++                to.as_ptr::<u8>(),
++                self.length.to_usize(),
++            );
++        }
++        true
++    }
++
+     /// Whether a fill of its shapes from its buffer would copy zeros (the module doc of `shapes`,
+     /// "Zeros"): its buffer holds no memory yet, so it reads zero, as every copy into it makes its
+     /// memory first; no fill went straight into the shapes ([`Self::lacks`]), whose new shapes
+@@ -7363,6 +7399,16 @@ impl<P: Platform> SurfaceCaches<P> {
+         // ("Straight fills"); else the buffer's memory first, as for every copy through it
+         // ("Deferred memory").
+         let straight = self.shaped && cache.fills_straight(self.spares.piece);
++        // A two-plane surface's first fill, by the CPU: nothing has used the cache yet.
++        if signal.is_none() && !self.shaped && cache.fill_first_here() {
++            cache.generation = Some(cache.generation.map_or(generation, |g| g.max(generation)));
++            cache.host_read = host;
++            let (length, at) = (cache.moved(Way::In), cache.filled_at);
++            self.owes_none(block);
++            self.counts.fills += 1;
++            self.counts.filled_bytes += length;
++            return Ok(Some(at));
++        }
+         let Some(cb) = transfer.queue.command_buffer(ON)? else {
+             self.fill_not_made(block, WHAT, "no command buffer");
+             return Ok(None);

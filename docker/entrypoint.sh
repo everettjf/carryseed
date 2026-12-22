@@ -197,8 +197,8 @@ if [ -z "${IDROID_GPU_HOST:-}" ] || [ ! -d "$GPU_DIR/reims-graphics.bundle" ]; t
 fi
 rm -rf "$BUNDLE"
 cp -R "$GPU_DIR/reims-graphics.bundle" "$BUNDLE"
-# Core Animation blurs with render passes: its compute kernels made fast flings of the Home Screen
-# drop frames, and leave green blocks in the Calendar widget (0.10.35, cause not known).
+# Core Animation blurs with render passes: with its compute kernels fast flings of the Home Screen
+# dropped frames.
 # And it composites every layer itself: the display here shows one surface, and Core Animation
 # would give a Metal layer (the location prompt's map) a plane of its own under a hole in the
 # rest. It does so only where it does not know of the virtual machine, as on an iPhone Duo.

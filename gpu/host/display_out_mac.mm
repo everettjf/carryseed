@@ -7,6 +7,10 @@
 //
 // The link is a Unix stream socket this process listens on, one app at a time, 16-byte packets:
 //   to the app:   'IDCX' context ID, width, height   (at connect, and when the size changes)
+//                 Each size has a context of its own, told once a picture of that size is in
+//                 it; the one before keeps its last picture. So the app changes from one to the
+//                 other in a step of its own (an iPhone Duo's screens stand differently: a
+//                 shared layer showed one's picture turned as the other's for a frame or two).
 //                 'IDLV' live (1: the layer shows the guest's picture; 0: the app shows its own)
 //                 'IDFR' pictures drawn, in so many milliseconds (about once a second, while they come)
 //   from the app: 'IDSH' showing (1: its window is on screen)
@@ -24,9 +28,11 @@
 #include <time.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <mutex>
 #include <thread>
+#include <vector>
 
 #include "display_out.hpp"
 
@@ -51,10 +57,20 @@ bool send_packet(int fd, uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
 }
 }  // namespace
 
-struct DisplayOut::Impl {
-  void (*say)(const char* fmt, ...) = nullptr;
+// A layer the app can show: one a panel size (an iPhone Duo has two), its context with it.
+struct Shown {
   CAContext* context = nil;
   CAMetalLayer* layer = nil;
+  uint32_t width = 0, height = 0;
+};
+
+struct DisplayOut::Impl {
+  void (*say)(const char* fmt, ...) = nullptr;
+  // The layer the library draws into, in no context: the drawables it asks of it are the latest
+  // shown layer's (the guards below).
+  CAMetalLayer* layer = nil;
+  Shown shown;         // lock held: the one the app is told of
+  bool untold = false;  // lock held: `shown` is another since the app was last told
   int listener = -1;
   std::mutex lock;
   int app = -1;  // lock held
@@ -79,11 +95,11 @@ struct DisplayOut::Impl {
         std::lock_guard<std::mutex> hold(lock);
         if (app >= 0) close(app);
         app = fd;
-        send_packet(fd, kContext, context.contextId, static_cast<uint32_t>(layer.drawableSize.width),
-                    static_cast<uint32_t>(layer.drawableSize.height));
+        send_packet(fd, kContext, shown.context.contextId, shown.width, shown.height);
         send_packet(fd, kLive, live, 0, 0);
+        untold = false;
+        say("the display: the app connected (context %u)", shown.context.contextId);
       }
-      say("the display: the app connected (context %u)", context.contextId);
       uint32_t words[4];
       for (;;) {
         size_t got = 0;
@@ -111,22 +127,24 @@ struct DisplayOut::Impl {
 
 namespace {
 
-// reims-vgpu's Metal presenter configures and resizes the host's CAMetalLayer from worker
-// threads with no CFRunLoop (rvg_macos_set_metal_layer on the hello thread and
-// MetalPresenter::draw on reims-vgpu.window, calling setDrawableSize: on every frame).
-// Leaving uncommitted implicit CATransactions on runloop-less threads emits QuartzCore
-// warnings and can stall CAMetalLayer's CAImageQueue drawable return across processes.
-// Configure the layer up front in a flushed CATransaction, skip redundant no-op setter calls
-// on this layer, and flush real changes immediately.
+// reims-vgpu's Metal presenter sets its CAMetalLayer up and sizes it from worker threads with no
+// CFRunLoop (rvg_macos_set_metal_layer on the hello thread and MetalPresenter::draw on
+// reims-vgpu.window, calling setDrawableSize: on every frame). An implicit CATransaction left
+// uncommitted on a thread without a run loop emits QuartzCore warnings and can stall a layer's
+// drawables across processes. So the layer it is given (the face) is in no layer tree: it has the
+// first panel's size, which the library lays the picture out by, its other settings are the
+// shown layers' already (make_shown), and its drawables are those of the latest shown layer,
+// of that one's size (the presenter fits the picture to the drawable it gets).
 //
 // Only CAMetalLayer's own methods are replaced, and only those the presenter calls or that
-// belong to the drawables (CALayer's setBackgroundColor: and setOpaque: are every layer's in
-// the process, and nothing sets them after start()). Each original is stored before its
-// replacement can be called, and read atomically.
-std::atomic<const void*> g_display_layer{nullptr};
+// belong to the drawables. Each original is stored before its replacement can be called, and
+// read atomically.
+std::atomic<const void*> g_face{nullptr};
 std::atomic<void (*)(const char*, ...)> g_display_say{nullptr};
 std::atomic<uint64_t> g_next_drawable_nils{0};
 std::atomic<uint64_t> g_next_drawable_said_ns{0};  // when a nil was last logged
+std::mutex g_shown_lock;
+std::vector<Shown> g_shown;       // g_shown_lock held: the latest last, two at most
 
 using SetSizeFn = void (*)(id, SEL, CGSize);
 using SetObjFn = void (*)(id, SEL, id);
@@ -142,102 +160,47 @@ std::atomic<SetBoolFn> g_orig_set_fb_only{nullptr};
 std::atomic<SetCSFn> g_orig_set_colorspace{nullptr};
 std::atomic<NextDrawableFn> g_orig_next_drawable{nullptr};
 
-inline bool is_display_layer(id self) {
-  return (__bridge const void*)self == g_display_layer.load(std::memory_order_acquire);
+inline bool is_face(id self) { return (__bridge const void*)self == g_face.load(std::memory_order_acquire); }
+
+void face_set_drawable_size(id self, SEL _cmd, CGSize size) {
+  if (!is_face(self)) g_orig_set_drawable_size.load()(self, _cmd, size);
 }
 
-void safe_set_drawable_size(id self, SEL _cmd, CGSize size) {
-  if (!is_display_layer(self)) {
-    g_orig_set_drawable_size.load()(self, _cmd, size);
-    return;
-  }
-  const CGSize cur = ((CAMetalLayer*)self).drawableSize;
-  if (cur.width == size.width && cur.height == size.height) return;
-  @autoreleasepool {
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    g_orig_set_drawable_size.load()(self, _cmd, size);
-    [CATransaction commit];
-    [CATransaction flush];
-  }
+void face_set_device(id self, SEL _cmd, id device) {
+  if (!is_face(self)) g_orig_set_device.load()(self, _cmd, device);
 }
 
-void safe_set_device(id self, SEL _cmd, id device) {
-  if (!is_display_layer(self)) {
-    g_orig_set_device.load()(self, _cmd, device);
-    return;
-  }
-  if (((CAMetalLayer*)self).device == device) return;
-  @autoreleasepool {
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    g_orig_set_device.load()(self, _cmd, device);
-    [CATransaction commit];
-    [CATransaction flush];
-  }
+void face_set_pixel_format(id self, SEL _cmd, MTLPixelFormat fmt) {
+  if (!is_face(self)) g_orig_set_pixel_format.load()(self, _cmd, fmt);
 }
 
-void safe_set_pixel_format(id self, SEL _cmd, MTLPixelFormat fmt) {
-  if (!is_display_layer(self)) {
-    g_orig_set_pixel_format.load()(self, _cmd, fmt);
-    return;
-  }
-  if (((CAMetalLayer*)self).pixelFormat == fmt) return;
-  @autoreleasepool {
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    g_orig_set_pixel_format.load()(self, _cmd, fmt);
-    [CATransaction commit];
-    [CATransaction flush];
-  }
+void face_set_fb_only(id self, SEL _cmd, BOOL fb_only) {
+  if (!is_face(self)) g_orig_set_fb_only.load()(self, _cmd, fb_only);
 }
 
-void safe_set_fb_only(id self, SEL _cmd, BOOL fb_only) {
-  if (!is_display_layer(self)) {
-    g_orig_set_fb_only.load()(self, _cmd, fb_only);
-    return;
-  }
-  if (((CAMetalLayer*)self).framebufferOnly == fb_only) return;
-  @autoreleasepool {
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    g_orig_set_fb_only.load()(self, _cmd, fb_only);
-    [CATransaction commit];
-    [CATransaction flush];
-  }
+void face_set_colorspace(id self, SEL _cmd, CGColorSpaceRef cs) {
+  if (!is_face(self)) g_orig_set_colorspace.load()(self, _cmd, cs);
 }
 
-void safe_set_colorspace(id self, SEL _cmd, CGColorSpaceRef cs) {
-  if (!is_display_layer(self)) {
-    g_orig_set_colorspace.load()(self, _cmd, cs);
-    return;
+id face_next_drawable(id self, SEL _cmd) {
+  if (!is_face(self)) return g_orig_next_drawable.load()(self, _cmd);
+  CAMetalLayer* layer = nil;
+  {
+    std::lock_guard<std::mutex> hold(g_shown_lock);
+    if (g_shown.empty()) return nil;
+    layer = g_shown.back().layer;
   }
-  CGColorSpaceRef cur = ((CAMetalLayer*)self).colorspace;
-  if (cur == cs || (cur && cs && CFEqual(cur, cs))) return;
-  @autoreleasepool {
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    g_orig_set_colorspace.load()(self, _cmd, cs);
-    [CATransaction commit];
-    [CATransaction flush];
-  }
-}
-
-id safe_next_drawable(id self, SEL _cmd) {
-  id drawable = g_orig_next_drawable.load()(self, _cmd);
-  if (!drawable && is_display_layer(self)) {
+  id drawable = g_orig_next_drawable.load()(layer, _cmd);
+  if (!drawable) {
     // The first few, then one line in five seconds at most: a stalled presenter asks again
     // and again.
     const uint64_t n = ++g_next_drawable_nils;
     const uint64_t now = clock_gettime_nsec_np(CLOCK_MONOTONIC);
     uint64_t said = g_next_drawable_said_ns.load();
     if ((n <= 5 || now - said >= 5000000000ull) && g_next_drawable_said_ns.compare_exchange_strong(said, now)) {
-      if (auto say = g_display_say.load(std::memory_order_acquire)) {
-        CAMetalLayer* l = (CAMetalLayer*)self;
-        say("the display: nextDrawable returned nil (%llu so far, %.0fx%.0f, sync=%d)",
-            (unsigned long long)n, l.drawableSize.width, l.drawableSize.height,
-            (int)l.displaySyncEnabled);
-      }
+      if (auto say = g_display_say.load(std::memory_order_acquire))
+        say("the display: nextDrawable returned nil (%llu so far, %.0fx%.0f, sync=%d)", (unsigned long long)n,
+            layer.drawableSize.width, layer.drawableSize.height, (int)layer.displaySyncEnabled);
     }
   }
   return drawable;
@@ -253,19 +216,73 @@ void guard_method(Class cls, SEL sel, std::atomic<Fn>& orig, Fn mine) {
   orig.store(reinterpret_cast<Fn>(method_setImplementation(m, reinterpret_cast<IMP>(mine))));
 }
 
-void install_metal_layer_guards(CAMetalLayer* layer, void (*say)(const char* fmt, ...)) {
+void install_metal_layer_guards(CAMetalLayer* face, void (*say)(const char* fmt, ...)) {
   g_display_say.store(say, std::memory_order_release);
-  g_display_layer.store((__bridge const void*)layer, std::memory_order_release);
+  g_face.store((__bridge const void*)face, std::memory_order_release);
   static std::once_flag once;
   std::call_once(once, [] {
     Class cls = [CAMetalLayer class];
-    guard_method(cls, @selector(setDrawableSize:), g_orig_set_drawable_size, &safe_set_drawable_size);
-    guard_method(cls, @selector(setDevice:), g_orig_set_device, &safe_set_device);
-    guard_method(cls, @selector(setPixelFormat:), g_orig_set_pixel_format, &safe_set_pixel_format);
-    guard_method(cls, @selector(setFramebufferOnly:), g_orig_set_fb_only, &safe_set_fb_only);
-    guard_method(cls, @selector(setColorspace:), g_orig_set_colorspace, &safe_set_colorspace);
-    guard_method(cls, @selector(nextDrawable), g_orig_next_drawable, &safe_next_drawable);
+    guard_method(cls, @selector(setDrawableSize:), g_orig_set_drawable_size, &face_set_drawable_size);
+    guard_method(cls, @selector(setDevice:), g_orig_set_device, &face_set_device);
+    guard_method(cls, @selector(setPixelFormat:), g_orig_set_pixel_format, &face_set_pixel_format);
+    guard_method(cls, @selector(setFramebufferOnly:), g_orig_set_fb_only, &face_set_fb_only);
+    guard_method(cls, @selector(setColorspace:), g_orig_set_colorspace, &face_set_colorspace);
+    guard_method(cls, @selector(nextDrawable), g_orig_next_drawable, &face_next_drawable);
   });
+}
+
+// The first panel's size, on the face: the library lays its picture out by it.
+void size_face(CAMetalLayer* face, uint32_t width, uint32_t height) {
+  @autoreleasepool {
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    face.bounds = CGRectMake(0, 0, width, height);
+    const CGSize size = CGSizeMake(width, height);
+    if (auto original = g_orig_set_drawable_size.load())
+      original(face, @selector(setDrawableSize:), size);
+    else
+      face.drawableSize = size;
+    [CATransaction commit];
+    [CATransaction flush];
+  }
+}
+
+// The shown layer of a size, the latest from now on: the one there is, or a new one in a context
+// of its own. One of a third size takes the place of the older of two.
+Shown make_shown(uint32_t width, uint32_t height) {
+  std::lock_guard<std::mutex> hold(g_shown_lock);
+  for (size_t i = 0; i < g_shown.size(); ++i) {
+    if (g_shown[i].width != width || g_shown[i].height != height) continue;
+    std::rotate(g_shown.begin() + static_cast<ptrdiff_t>(i), g_shown.begin() + static_cast<ptrdiff_t>(i) + 1,
+                g_shown.end());
+    return g_shown.back();
+  }
+  Shown s;
+  s.width = width, s.height = height;
+  @autoreleasepool {
+    s.context = [CAContext contextWithCGSConnection:CGSMainConnectionID() options:@{}];
+    if (!s.context) return s;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    s.layer = [CAMetalLayer layer];
+    s.layer.anchorPoint = CGPointZero;
+    s.layer.bounds = CGRectMake(0, 0, width, height);
+    s.layer.contentsScale = 1;
+    s.layer.drawableSize = CGSizeMake(width, height);
+    s.layer.device = MTLCreateSystemDefaultDevice();
+    s.layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
+    // No color space is set, as before: with one, every Mac would show iOS's colors differently.
+    s.layer.backgroundColor = CGColorGetConstantColor(kCGColorBlack);
+    s.layer.opaque = YES;
+    s.layer.framebufferOnly = NO;
+    // displaySyncEnabled stays the layer's default (on), as before: off changes every Mac's frame pacing.
+    s.context.layer = s.layer;
+    [CATransaction commit];
+    [CATransaction flush];
+  }
+  if (g_shown.size() == 2) g_shown.erase(g_shown.begin());
+  g_shown.push_back(s);
+  return s;
 }
 
 }  // namespace
@@ -277,28 +294,13 @@ DisplayOut::~DisplayOut() = default;
 bool DisplayOut::start(uint32_t width, uint32_t height, const std::string& socket_path) {
   Impl& d = *impl_;
   @autoreleasepool {
-    d.context = [CAContext contextWithCGSConnection:CGSMainConnectionID() options:@{}];
-    if (!d.context) {
+    d.shown = make_shown(width, height);
+    if (!d.shown.context) {
       d.say("the display: no Core Animation context");
       return false;
     }
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
     d.layer = [CAMetalLayer layer];
-    d.layer.anchorPoint = CGPointZero;
-    d.layer.bounds = CGRectMake(0, 0, width, height);
-    d.layer.contentsScale = 1;
-    d.layer.drawableSize = CGSizeMake(width, height);
-    d.layer.device = MTLCreateSystemDefaultDevice();
-    d.layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
-    // No color space is set, as before: with one, every Mac would show iOS's colors differently.
-    d.layer.backgroundColor = CGColorGetConstantColor(kCGColorBlack);
-    d.layer.opaque = YES;
-    d.layer.framebufferOnly = NO;
-    // displaySyncEnabled stays the layer's default (on), as before: off changes every Mac's frame pacing.
-    d.context.layer = d.layer;
-    [CATransaction commit];
-    [CATransaction flush];
+    size_face(d.layer, width, height);
     install_metal_layer_guards(d.layer, d.say);
   }
   sockaddr_un addr = {};
@@ -315,7 +317,7 @@ bool DisplayOut::start(uint32_t width, uint32_t height, const std::string& socke
   width_ = width;
   height_ = height;
   std::thread([&d] { d.serve(); }).detach();
-  d.say("the display: context %u, %ux%u, app link %s", d.context.contextId, width, height, addr.sun_path);
+  d.say("the display: context %u, %ux%u, app link %s", d.shown.context.contextId, width, height, addr.sun_path);
   return true;
 }
 
@@ -341,19 +343,22 @@ void DisplayOut::note_presented() {
 void DisplayOut::resize(uint32_t width, uint32_t height) {
   Impl& d = *impl_;
   if (!width || !height || (width == width_ && height == height_)) return;
-  @autoreleasepool {
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    d.layer.bounds = CGRectMake(0, 0, width, height);
-    d.layer.drawableSize = CGSizeMake(width, height);
-    [CATransaction commit];
-    [CATransaction flush];
-  }
+  const Shown next = make_shown(width, height);
+  if (!next.context) return;
   width_ = width;
   height_ = height;
   d.say("the display: %ux%u now", width, height);
   std::lock_guard<std::mutex> hold(d.lock);
-  send_packet(d.app, kContext, d.context.contextId, width, height);
+  d.shown = next;
+  d.untold = true;
+}
+
+void DisplayOut::tell() {
+  Impl& d = *impl_;
+  std::lock_guard<std::mutex> hold(d.lock);
+  if (!d.untold) return;
+  d.untold = false;
+  send_packet(d.app, kContext, d.shown.context.contextId, d.shown.width, d.shown.height);
   send_packet(d.app, kLive, d.live, 0, 0);
 }
 

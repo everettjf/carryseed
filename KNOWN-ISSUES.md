@@ -20,13 +20,6 @@ Weather (no forecasts; see below), iTunes Store.
 **Partly**: Field Test (no SIM); Continuity and Xcode Previews (they serve a Mac or Xcode and show an
 empty screen on their own).
 
-**On an iPhone Duo's outer screen, the location prompt's map is black.** The small map in
-"Allow … to use your location?" draws on the inner screen but is black on the outer one, whether
-the prompt opens there or the phone is folded with it open (the rest of the prompt draws). The
-prompt is a remote view of CoreLocation's extension, whose map layer is given a drawable of 0x0
-there; on the inner screen its scene moves screens and is laid out again. Not the cause: the
-outer display's IOMFBUUID, and one layer per swap. The cause is not found yet.
-
 **The Maps widget's map was black** (and every picture of a map that MapKit's snapshot service
 makes: `MKMapSnapshotter` in an app gave a black picture too). Fixed in 0.9.5. The service
 draws the map into a surface with the GPU and hands the surface to the process that asked,
@@ -76,9 +69,9 @@ Also known:
 - Wi-Fi shows as off in Settings, and apps that ask the Wi-Fi service itself (Remote) say to
   turn it on: no Wi-Fi chip is emulated, so its daemon does not run. The network works (it is
   the Mac's), and apps that ask which kind of network they are on are told Wi-Fi.
-- The small map in the "Allow … to use your location?" prompt draws (seen in 0.10.34 on an
-  iPhone Duo's inner screen; the outer one's is black, above). Before 0.6.1 it was black
-  everywhere.
+- The small map in the "Allow … to use your location?" prompt draws. Before 0.6.1 it was black
+  everywhere, and until 0.10.35 on an iPhone Duo's outer screen: there iOS gave the map a display
+  plane of its own, under a hole in the rest of the picture, and Carryseed shows one plane.
 - Maps' Satellite view shows its imagery since 0.10.34. Before, it was dark, with only the
   labels: its tiles are HEVC pictures the Mac did not decode for iOS, sampled in a format the
   Mac's GPU host refused, and found through arrays in an argument buffer that kept only their
@@ -130,8 +123,8 @@ Also known:
   stop at their welcome or sign-in screen or say they cannot connect. It has
   no Apple Account, App Store, packages, tweaks or app installs, no HDMI television's
   settings (Match Frame Rate and the like do nothing), and it is tried on an M6 only so far.
-  On the Home Screen, Photos' tile in the top row is drawn black while it has the focus (the
-  other apps' tiles, focused or not, show their icons).
+  Until 0.10.35 Photos' and Podcasts' tiles on the Home Screen were black while they had the
+  focus: tvOS draws those two live, with a part of iOS that Carryseed kept off the GPU.
   Before 0.10.34 the tall posters of most rows in the Apple TV app were blank: a HEIC image of
   one picture, or with an alpha, did not decode (nor did it on the other models). The app keeps
   the pictures it made, so a poster it kept blank before the update may stay so until the app
@@ -150,11 +143,12 @@ Also known:
   picture while the hinge was part open (iOS switches the panel it is not using on and off
   there, and each time was taken for the panel in use). Unfolding still shows black for a
   moment between the two screens: iOS fades the outer one out before it draws the inner one.
-  Now and then the outer screen's picture shows sideways for a few frames as the phone shuts. The phone does not turn to landscape. The browser's panel shows the inner
+  Until 0.10.35 the outer screen's picture now and then showed sideways for a frame or two as the
+  phone shut, and the inner screen was drawn at the outer one's resolution. The phone does not turn to landscape. The browser's panel shows the inner
   screen on its side. A Duo set up before 0.8.5 gets all of this the next time it starts. Its
   camera works on the outer screen (since 0.8.6: preview, photos, recordings, the back camera
-  and the one above the outer screen as the front camera); unfolded, Camera's preview is black
-  (the inner screen's preview takes a compressed picture format nothing here writes yet).
+  and the one above the outer screen as the front camera), and unfolded since 0.10.35 (its
+  preview was black: iOS was told of hardware that compresses the camera's pictures).
   From 0.6.6 to 0.8.1 its Home Screen's icons and pages, the Lock Screen's swipe and iOS's own
   questions ("Allow … to use your location?") took no touch, while apps and widgets did: with
   no hinge to read, iOS took neither screen for the one in use and kept a window of its own

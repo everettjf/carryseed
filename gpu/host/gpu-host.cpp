@@ -3512,9 +3512,16 @@ class Host {
     *copied = 0;
     if (!display_out_) return kIOReturnUnsupported;
 #ifdef __APPLE__
-    // The panel the surface is for, where it is another than the display's so far.
-    if (surface && panel)
+    // The panel the surface is for, where it is another than the display's so far: once the
+    // present before this one was drawn, into the layer of its own panel.
+    if (surface && panel) {
+      std::lock_guard<std::mutex> drawn(present_lock_);
       display_out_->resize(static_cast<uint32_t>(panel >> 32), static_cast<uint32_t>(panel));
+    }
+    struct Tell {
+      DisplayOut& out;
+      ~Tell() { out.tell(); }
+    } told{*display_out_};  // whichever way this present ends
 #endif
     if (surface == 0 || !display_out_->showing()) {
 #ifdef __APPLE__

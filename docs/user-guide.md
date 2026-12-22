@@ -205,8 +205,7 @@ choose **Device > Hinge**: the window shows the phone as far open as its hinge
 is, and clicks land where the picture shows them. Part open, iOS chooses the
 screen: shut from flat it stays on the inner one down to about 30 degrees, and
 opened slowly from shut it stays on the outer one, with the phone's other half
-showing beside it, to about 150. The device remembers how you left it. Its camera works folded, on the outer screen;
-unfolded, Camera shows a black preview for now.
+showing beside it, to about 150. The device remembers how you left it. Its camera works folded and unfolded.
 
 ### iPad
 

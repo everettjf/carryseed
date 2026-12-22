@@ -1,0 +1,58 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Everett <everettjf@live.com>
+Date: Mon, 21 Dec 2026 23:07:48 -0800
+Subject: [PATCH] metal: the window's picture fits the drawable its layer gives
+
+A host that shows panels of more than one size (an iPhone Duo's two) gives
+drawables of the panel's size over the one layer it registered.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+Signed-off-by: Everett <everettjf@live.com>
+---
+ .../reims-vgpu/src/graphics/metal_window.rs   | 22 ++++++++++++++++++-
+ 1 file changed, 21 insertions(+), 1 deletion(-)
+
+diff --git a/crates/reims-vgpu/src/graphics/metal_window.rs b/crates/reims-vgpu/src/graphics/metal_window.rs
+index 00bf7272c99787608267ece1951e575d2b155bfa..a5fb013ab8b1b712e44d0d604a76686e356c7dc7 100644
+--- a/crates/reims-vgpu/src/graphics/metal_window.rs
++++ b/crates/reims-vgpu/src/graphics/metal_window.rs
+@@ -108,6 +108,22 @@ impl MetalPresenter {
+     }
+ }
+ 
++/// `region` of a `laid` out picture, in a drawable of `got` pixels: a host that shows panels of
++/// more than one size over one layer gives drawables of the panel's, and the picture fills them.
++fn fitted(region: PixelRect, laid: (u64, u64), got: (u64, u64)) -> PixelRect {
++    if laid == got || laid.0 == 0 || laid.1 == 0 {
++        return region;
++    }
++    let fit = |at: u64, laid: u64, got: u64| at * got / laid;
++    let (left, top) = (fit(region.x, laid.0, got.0), fit(region.y, laid.1, got.1));
++    PixelRect {
++        x: left,
++        y: top,
++        width: fit(region.x + region.width, laid.0, got.0) - left,
++        height: fit(region.y + region.height, laid.1, got.1) - top,
++    }
++}
++
+ impl Presenter for MetalPresenter {
+     fn draw(
+         &mut self,
+@@ -130,6 +146,11 @@ impl Presenter for MetalPresenter {
+             };
+             let texture: <MetalPlatform as Platform>::Texture =
+                 Obj::from_retained(msg::get("texture", || next.texture()));
++            let got = {
++                use reims_vgpu_vulkan::core::platform::resource::Texture as _;
++                (texture.width(), texture.height())
++            };
++            let region = fitted(region, drawable, got);
+             let presented = self.draw.scoped(|| {
+                 let (command_buffer, presents) =
+                     self.draw.encode(&texture, region, cursor, overlay)?;
+@@ -149,4 +170,3 @@ impl Presenter for MetalPresenter {
+         })
+     }
+ }
+-
