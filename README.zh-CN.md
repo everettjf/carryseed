@@ -136,7 +136,7 @@ brew install --cask everettjf/tap/carryseed
 | 0.7 | 让 AI 替你操作 iPhone，第一部分：本地 MCP 服务器（默认关闭）让 Claude Code 这样的 agent 看屏幕、读文字、点按、滑动、输入和打开应用（[docs/agents.md](docs/agents.md)）；`carryseed skill install` 把 skill 交给你的 agent |
 | 0.8 | 第二部分，看得见、管得住：窗口显示 AI 在做什么并有停止按钮；付款、发送、删除之前先问你；可以不让它碰某些应用；能输入任何语言 |
 | 0.9 | 开发插件的地方，先在 iPhone Duo 上：Mac 上构建，`carryseed tweak install` 装进设备并告诉你 SpringBoard 是否加载；崩溃的插件自动取出；`carryseed log` 读日志（[docs/tweak-development.md](docs/tweak-development.md)）。0.9.11：崩溃报告（`carryseed crash`）。0.9.12：iOS 自己重启后设备会回来 |
-| **0.10** | **设备上的开发工具**（当前）：新设置的设备用 Irisin 作包管理器（0.10.0）；设备上的 IDE Apelin 能构建插件（0.10.1）；`carryseed forward` 把 Mac 的端口接到设备里（0.10.2）；终端 iGhostVT、进程查看器 Inspector、文件管理器 Fila 可用（0.10.3、0.10.4），它们的扩展也能运行（0.10.5）；终端有自己的名字（0.10.6）；程序出错时会询问它自己的 Mach 异常处理者（0.10.7、0.10.9）；OpenSSH 包的服务在 22 端口应答（0.10.10）；set-user-ID 程序和 `sudo`（0.10.11）；程序自己的崩溃信号处理函数会被调用（0.10.16）；Apple Vision Pro（0.10.20，来自 PR #14）和 tvOS 27.3 的 Apple TV 4K（0.10.29）；`carryseed stacks` 显示进程卡在哪里（0.10.30）。0.10 接下来：Vision Pro 的 Environments，现在还打不开（[调查结论](docs/vision-environments.md)） |
+| **0.10** | **设备上的开发工具**（当前）：新设置的设备用 Irisin 作包管理器（0.10.0）；设备上的 IDE Apelin 能构建插件（0.10.1）；`carryseed forward` 把 Mac 的端口接到设备里（0.10.2）；终端 iGhostVT、进程查看器 Inspector、文件管理器 Fila 可用（0.10.3、0.10.4），它们的扩展也能运行（0.10.5）；终端有自己的名字（0.10.6）；程序出错时会询问它自己的 Mach 异常处理者（0.10.7、0.10.9）；OpenSSH 包的服务在 22 端口应答（0.10.10）；set-user-ID 程序和 `sudo`（0.10.11）；程序自己的崩溃信号处理函数会被调用（0.10.16）；Apple Vision Pro（0.10.20，来自 PR #14）和 tvOS 27.3 的 Apple TV 4K（0.10.29）；`carryseed stacks` 显示进程卡在哪里（0.10.30）；Vision Pro 的 Environments 和数码表冠（0.10.36，[说明](docs/vision-environments.md)）；Apple HomeView（0.10.38） |
 | 0.11 | 让你自己的 AI agent 更会操作设备：更准的读屏、每一步的记录，以及按住说话，把你说的话交给你的 agent（Mac 自带的语音识别，在 Mac 上完成） |
 | 1.0 | 稳定版：自动更新、可以回退的 iOS 数据快照，能修的已知问题都修掉 |
 
