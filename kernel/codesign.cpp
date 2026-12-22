@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
+#include <new>
 
 #include "codesign_parse.h"
 #include "darwin.h"
@@ -164,6 +165,15 @@ int copy_token(const void* start, uint32_t length, uint64_t usize, uint64_t uadd
 }
 
 }  // namespace
+
+// A fork's child may look up a signature before anything else (exec_image's sandbox check):
+// no thread of the parent's may hold the lock, or be changing the cache, when it forks.
+void codesign_before_fork() { g_sig_mu.lock(); }
+
+void codesign_after_fork(bool child) {
+  if (child) new (&g_sig_mu) std::mutex();
+  else g_sig_mu.unlock();
+}
 
 // The value of an entitlement in a program's signature, read from the XML form
 // (<key>NAME</key> followed by the value): "" when the entitlement is absent or false, the

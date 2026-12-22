@@ -304,15 +304,19 @@ bool layout_rows(uint64_t width, uint64_t height, uint64_t ew, uint64_t eh, uint
 // Maps surface id here (or adds a reference to its mapping): its own file, or with `in_ram`
 // its part of the surface RAM from `ram_at`.
 bool attach(uint32_t id, uint64_t alloc_size, bool create, Local* out, bool in_ram = false, uint64_t ram_at = 0) {
+  // The surface RAM before the lock: the first call in a process asks gpu-host for it, and a
+  // fork waits for this lock (before_fork). Its answer is kept, so later calls are quick.
+  int ram_fd = -1;
+  uint64_t ram_size = 0;
+  const bool have_ram = in_ram && gpu::surface_ram(&ram_fd, &ram_size);
   std::lock_guard<std::mutex> hold(g_local_lock);
   for (auto& l : g_local)
     if (l.id == id) { l.refs++; *out = l; return true; }
   char f[path::kMax + 64];
   uint64_t len = kStatePage + alloc_size;
-  int fd = -1;
-  uint64_t ram_size = 0;
+  int fd = ram_fd;
   if (in_ram) {
-    if (!gpu::surface_ram(&fd, &ram_size) || ram_at > ram_size || len > ram_size - ram_at) {
+    if (!have_ram || ram_at > ram_size || len > ram_size - ram_at) {
       logf("ikernel: IOSurface %u: no surface RAM here for its %llu bytes at %#llx", id, (unsigned long long)len,
            (unsigned long long)ram_at);
       return false;
@@ -743,6 +747,11 @@ void reset() {
   g_fails_logged = 0;
   g_fallbacks_logged = 0;
 }
+
+// Around fork (proc.cpp fork_guest): no thread of the parent's is changing g_local as it forks.
+void before_fork() { g_local_lock.lock(); }
+
+void after_fork() { g_local_lock.unlock(); }  // (the forking thread holds it, in the child too)
 
 void reset_after_fork() {
   // Held, perhaps, by a thread of the parent's that is not here.

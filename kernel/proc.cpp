@@ -69,8 +69,14 @@ pid_t fork_guest() {
   hostlink::torch_before_fork();
   fileport::before_fork();
   trap::necp_before_fork();
+  trap::codesign_before_fork();
+  iosurface::before_fork();
+  vm::before_fork();
   pid_t child = ::fork();
   const int saved_errno = errno;
+  vm::after_fork();
+  iosurface::after_fork();
+  trap::codesign_after_fork(child == 0);
   if (child == 0) {
     shm::forked();
     path::fork_child();

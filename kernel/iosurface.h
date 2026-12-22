@@ -53,6 +53,9 @@ void init();
 void reset();
 // In a fork's child: a lock a thread of the parent's held is not held here.
 void reset_after_fork();
+// Around fork (proc.cpp fork_guest): this process's mappings.
+void before_fork();
+void after_fork();
 void port_gone(uint32_t id);
 void event_port_gone(uint64_t name);
 

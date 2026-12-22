@@ -45,6 +45,9 @@ void reserve_all();
 
 // Drops every guest mapping and starts over (exec).
 void reset();
+// Around fork (proc.cpp fork_guest): the allocator's lock, so a child never starts with it held.
+void before_fork();
+void after_fork();
 
 struct Range { uint64_t lo, hi; };  // page-aligned [lo, hi)
 // Drops every guest mapping except the sorted, non-overlapping `kept` ranges (inherited
