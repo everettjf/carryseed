@@ -696,7 +696,11 @@ class Host {
     if (ram_size_ && (features_ & RGFX_FEATURE_VT_MESSAGES))
       high |= static_cast<uint32_t>((RGFX_FEATURE_VT_MESSAGES | (features_ & RGFX_FEATURE_VT_RING)) >> 32);
 #endif
-    // The one feature from bit 3 this driver carries out (RgfxFeatures.hpp).
+    // Function pointers: a pipeline's function handles and visible function tables, whose creates
+    // and answers go through the calls below as any create's. RealityKit fetches its vertices
+    // through a table: without one its vertex functions call through a null one, and the GPU faults.
+    high |= static_cast<uint32_t>((features_ & RGFX_FEATURE_FUNCTION_POINTERS) >> 32);
+    // The one feature from bit 3 to 31 this driver carries out (RgfxFeatures.hpp).
     write_reg(RGFX_REG_DRIVER_FEATURES_LO,
               static_cast<uint32_t>(features_ & RGFX_FEATURE_SHARED_EVENT_NAMES));
     write_reg(RGFX_REG_DRIVER_FEATURES_HI, high);
