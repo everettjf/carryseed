@@ -134,8 +134,8 @@ Also known:
   keeps the outer screen to about 150 degrees, opened quickly it takes the inner one sooner,
   and shut from flat it keeps the inner one down to about 30. An app that lays itself out
   for a half open phone has not been seen to (the Home Screen and the apps tried draw as
-  they do flat). Widgets that show only on the inner Home Screen are blank after a fold and an
-  unfold, until an app is opened and left. Until 0.8.11 the window went black in turns with the
+  they do flat). Until 0.10.37 some widgets of the inner Home Screen were blank after a fold and an
+  unfold, until an app was opened and left. Until 0.8.11 the window went black in turns with the
   picture while the hinge was part open (iOS switches the panel it is not using on and off
   there, and each time was taken for the panel in use). Unfolding still shows black for a
   moment between the two screens: iOS fades the outer one out before it draws the inner one.
