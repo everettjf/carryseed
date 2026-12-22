@@ -792,6 +792,11 @@ var duoCodePatches = []codePatch{
 	{addr: 0x1BB4A42D0, words: []uint32{0x39410040},
 		sum: "6f048efdbe0ccddd5bae54c2cc2a016eefe51de703c28bfa80993f8e1f90c5aa"},
 	x1ProviderPatch,
+	// WidgetRenderer lets the widgets on screen cover three times UIScreen.mainScreen, which is
+	// the cover display, and leaves a widget past that blank for good. After a fold and an unfold
+	// SpringBoard shows both displays' widgets, more than that. Nine covers are three times the
+	// two displays together (mov w0, #3 is the units at its start).
+	{addr: 0x204098AD8, expect: []uint32{0x52800060}, words: []uint32{0x52800120}},
 }
 
 // CMCapture's plug-in for an AppleCamera service, "/System/Library/MediaCapture/
