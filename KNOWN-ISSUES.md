@@ -29,6 +29,10 @@ zeros. A surface another process looks up is now brought up to date then. Seen o
 Duo: a snapshot asked through the service, the widget gallery's preview and a Maps widget put
 on the Home Screen draw their maps.
 
+**Search's index was built in a loop of crashes.** From 0.10.15 to 0.10.41 `searchd` crashed again
+and again on an iPhone or iPad's first start, and what a program wrote to a file it also had
+mapped could read back as zeros near the file's old end. Fixed in 0.10.50.
+
 **Safari's page in Settings was blank** on an iPhone or iPad. Fixed in 0.10.40: the page is in a
 small part of the firmware (the App cryptex) Carryseed did not install. A device made before gets
 it, 9 MB from Apple, the next time it starts with a network.
@@ -108,9 +112,9 @@ Also known:
   (Morning Light, the Seasons) show nothing: they tint the room around you, and there is no
   picture of one here. The places (White Sands, Mount Hood and the others) open since 0.10.36, as
   does the Digital Crown: see
-  [Environments on the Apple Vision Pro](docs/vision-environments.md). On some
-  pages Safari there draws a small layer without its transparency, as a dark rectangle behind a
-  button (on apple.com's front page in about one load of four); loading the page again clears it.
+  [Environments on the Apple Vision Pro](docs/vision-environments.md). Until
+  0.10.50 Safari there now and then drew a dark rectangle behind a button or a text (on apple.com's
+  front page in about four loads of ten).
 - An Apple TV 4K (since 0.10.29) runs tvOS 27.3, a newer build than the other models' 27.2.1,
   from the update Apple's servers give an Apple TV (there is no restore image to download):
   its first start downloads about 5 GB and unpacks it with the help of the Mac (macOS 27's

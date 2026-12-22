@@ -10,6 +10,7 @@ scripts/build-guest.sh      # tests/guest -> build/guest (needs the iOS SDK)
 scripts/run.sh --log missing /usr/local/bin/foundation   # run one guest program under ikernel
 scripts/test-guest.sh       # run all self-checking guest and host tests
 scripts/test-abi.sh         # compare ikernel's answers with XNU's (tests/abi/README.md)
+scripts/guest-kept.sh publish   # on a Mac, after changing tests/guest or tests/abi: keeps the built tests for CI
 scripts/sym.sh 0x18053efd8  # resolve a guest address in the firmware's shared cache
 scripts/cache-sym.py 0x181c76ac0 0x1b25ed4cc  # nearest names and sections without .symbols (unslid, 24B156)
 ```
