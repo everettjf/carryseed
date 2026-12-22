@@ -236,9 +236,9 @@ int request(uint64_t key, Op op, int fd = -1) {
 }
 
 bool can_duplicate() {
-  if (!pidfd::allowed(31) || prctl(PR_GET_DUMPABLE, 0, 0, 0, 0) != 1) return false;
+  if (prctl(PR_GET_DUMPABLE, 0, 0, 0, 0) != 1) return false;
   // On Linux a self-dup can succeed even when Yama denies a child access
-  // to its parent. In that case use the same explicit transfer as Android 11.
+  // to its parent. In that case have the file sent explicitly.
   int policy = open("/proc/sys/kernel/yama/ptrace_scope", O_RDONLY | O_CLOEXEC);
   if (policy >= 0) {
     char scope;
@@ -254,7 +254,7 @@ bool can_duplicate() {
 
 }  // namespace
 
-// Android init normally supplies this limit. Linux shells and containers
+// Linux shells and containers
 // often start with only 1024, too few for even the first private queue.
 bool raise_open_files(rlimit& was, rlimit& now) {
   if (getrlimit(RLIMIT_NOFILE, &was)) return false;

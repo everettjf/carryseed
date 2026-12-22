@@ -1792,23 +1792,6 @@ int dns_servers(Nameserver (&servers)[4]) {
       ++nservers;
     }
   };
-  // The app publishes the default network's DNS servers (NetworkLink): on Android the
-  // resolver socket above is not connectable from an app UID, and there is no
-  // /etc/resolv.conf, so these are the only usable servers on phones. The companion
-  // app change withholds this file's servers while Private DNS is active on the
-  // default network, so strict Private DNS never falls back to plaintext UDP here.
-  {
-    char pathbuf[path::kMax + 32];
-    snprintf(pathbuf, sizeof pathbuf, "%s/../network-dns", path::root());
-    if (FILE* f = fopen(pathbuf, "r")) {
-      char line[128];
-      while (nservers < 4 && fgets(line, sizeof line, f)) {
-        char ip[96];
-        if (sscanf(line, " %95s", ip) == 1) add_server(ip);
-      }
-      fclose(f);
-    }
-  }
   if (FILE* f = fopen("/etc/resolv.conf", "r")) {
     char line[256];
     while (nservers < 4 && fgets(line, sizeof line, f)) {
@@ -1821,8 +1804,8 @@ int dns_servers(Nameserver (&servers)[4]) {
   return nservers;
 }
 
-// Minimal RFC 1035 IPv4 A-record resolver against /etc/resolv.conf for plain Linux hosts
-// (where Android's /dev/socket/dnsproxyd does not exist and static glibc NSS is unavailable).
+// Minimal RFC 1035 IPv4 A-record resolver against /etc/resolv.conf (static glibc
+// has no NSS).
 void resolve4_linux_dns(const char* name, size_t name_len, uint8_t* out, size_t cap, size_t* len) {
   // A fully qualified name can have a final dot after its 253 characters.
   if (name_len && name[name_len - 1] == '.') --name_len;
@@ -2308,9 +2291,8 @@ void net_lo_closed(int port) {
   if (port >= 0 && lo_name(static_cast<uint32_t>(port), &un, &len, dir) && lo_stale(un, len)) unlink(un.sun_path);
 }
 
-// The static NDK resolver cannot query this phone's DNS. Use Android's resolver
-// socket for AF_INET / SOCK_STREAM results, with the app's default network,
-// falling back to /etc/resolv.conf UDP DNS queries on standard Linux hosts.
+// A name's IPv4 addresses, asked of the servers in /etc/resolv.conf over UDP: a static program
+// has no resolver of its own.
 Sys resolve4(const uint64_t* a) {
   if (!a[5] || a[5] > 254) return Sys::fail(d::EINVAL_);
   if (!vm::range_in_guest(a[4], a[5]) || !vm::range_in_guest(a[3], sizeof(size_t)))
@@ -2324,41 +2306,7 @@ Sys resolve4(const uint64_t* a) {
   *len = 0;
   if (!cap) return Sys::ok();
   if (!vm::range_in_guest(a[2], cap)) return Sys::fail(d::EFAULT_);
-  int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
-  if (fd < 0) return Sys::fail(d::err(errno));
-  timeval tv{5, 0};
-  setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
-  setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
-  sockaddr_un server{AF_UNIX, "/dev/socket/dnsproxyd"};
-  char query[320];
-  int n = snprintf(query, sizeof query, "getaddrinfo %.*s ^ 0 2 1 6 0", int(a[5]), name) + 1;
-  char status[4];
-  bool used_android_dns = false;
-  if (connect(fd, reinterpret_cast<sockaddr*>(&server), sizeof server) == 0) {
-    used_android_dns = true;
-    if (send(fd, query, n, MSG_NOSIGNAL) == n && recv(fd, status, 4, MSG_WAITALL) == 4 &&
-        !memcmp(status, "222", 4)) {
-      // Presence, flags, family, type, protocol and address length are big-endian.
-      // The sockaddr itself is native. No canonical name was requested.
-      uint32_t present;
-      struct Result { uint32_t header[5]; sockaddr_in addr; uint32_t canon_len; } result;
-      static_assert(sizeof(Result) == 40);
-      while (*len + 4 <= cap && recv(fd, &present, sizeof present, MSG_WAITALL) == sizeof present && present &&
-             recv(fd, &result, sizeof result, MSG_WAITALL) == sizeof result &&
-             ntohl(result.header[4]) == sizeof(sockaddr_in) &&
-             result.addr.sin_family == AF_INET && !result.canon_len) {
-        memcpy(gp<uint8_t>(a[2]) + *len, &result.addr.sin_addr, 4);
-        *len += 4;
-      }
-    }
-  }
-  close(fd);
-  // Only an unreachable resolver socket falls back: a connected dnsproxyd that
-  // answers nothing (a negative answer, or strict Private DNS refusing plain
-  // queries) is Android's answer to respect, not a cue to retry over UDP.
-  if (!used_android_dns) {
-    resolve4_linux_dns(name, a[5], gp<uint8_t>(a[2]), cap, len);
-  }
+  resolve4_linux_dns(name, a[5], gp<uint8_t>(a[2]), cap, len);
   return Sys::ok();
 }
 

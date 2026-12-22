@@ -1,18 +1,16 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 # Runs what needs neither a device nor the firmware, on every pull request: fwprep's own
-# tests, and ikernel's host-side tests on an arm64 Linux runner (IDROID_TARGET=local,
-# scripts/device.sh: ikernel needs nothing of Android's but the kernel).
-#
-# The NDK has no arm64 Linux build, so ikernel and the tests are built on x86-64 and carried
-# to the arm64 runner as the run's artifact.
+# tests, and ikernel's host-side tests on an arm64 Linux runner (scripts/device.sh).
+# ikernel and the tests are built once, on such a runner, and carried to the other jobs as the
+# run's artifact.
 #
 # The last step of `local` is a probe, not a test: ikernel started on an empty root, which
 # says whether the runner's kernel and processor let it get as far as loading a guest
 # program (the shared arena, the address space's reservation, seccomp).
 #
 # `guest` runs the guest tests (scripts/test-guest.sh) on the firmware, which the runner
-# makes itself as a phone does: the IPSW from Apple's servers (the app's FirmwareDownload.java
+# makes itself as the VM does: the IPSW from Apple's servers (tools/fwprep/devices.json
 # has the same address), then `fwprep install`, three minutes together. Nothing of the
 # firmware is kept after the run, neither as an artifact nor in a cache.
 #
@@ -52,25 +50,23 @@ permissions:
   contents: read
 
 env:
-  NDK_VERSION: 29.0.14206865
   IPSW_URL: https://updates.cdn-apple.com/2026FallFCS/c88fcdd7-5c0b-4f57-81f3-42fc081327fc/iPhone14,7_27.2.1_24B156_Restore.ipsw
 
 jobs:
   build:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0   # the base's commit, built beside this one
-      - name: NDK
+      - name: Compiler
         run: |
-          NDK="$ANDROID_HOME/ndk/$NDK_VERSION"
-          [ -d "$NDK" ] || yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK_VERSION" >/dev/null
-          test -d "$NDK"
-          echo "ANDROID_NDK=$NDK" >> "$GITHUB_ENV"
-          command -v ninja >/dev/null || { sudo apt-get update -q && sudo apt-get install -y -q ninja-build; }
-      # The scripts also run under macOS's /bin/bash, 3.2 (the APK workflow, a developer's Mac),
+          sudo apt-get update -q
+          sudo apt-get install -y -q ninja-build g++-14
+          echo "CC=gcc-14" >> "$GITHUB_ENV"
+          echo "CXX=g++-14" >> "$GITHUB_ENV"
+      # The scripts also run under macOS's /bin/bash, 3.2 (a developer's Mac),
       # which does not read everything a newer bash does (a case inside a command substitution).
       - name: Scripts as bash 3.2 reads them
         run: |
@@ -102,22 +98,17 @@ jobs:
           # A base that does not build has nothing to compare with: the change that mends it
           # is not failed for what it mends, and the guest job goes without the comparison.
           if "$RUNNER_TEMP/base/scripts/build.sh"; then
-            cp "$RUNNER_TEMP/base/build/android/ikernel" build/android/ikernel-base
+            cp "$RUNNER_TEMP/base/build/linux/ikernel" build/linux/ikernel-base
           else
             echo "::warning::the base ($(git log -1 --format=%h "$BASE")) does not build: no comparison of base against head"
           fi
       - uses: actions/upload-artifact@v7
         with:
-          name: android-arm64
+          name: linux-arm64
           path: |
-            build/android/ikernel
-            build/android/ikernel-base
-            build/host/locktest
-            build/host/pathtest
-            build/host/waittest
-            build/host/stattest
-            build/host/torchtest
-            build/host/iokittest
+            build/linux/ikernel
+            build/linux/ikernel-base
+            build/host/
           if-no-files-found: error
 
   fwprep:
@@ -140,13 +131,11 @@ jobs:
     needs: build
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
-    env:
-      IDROID_TARGET: local
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
-          name: android-arm64
+          name: linux-arm64
           path: build
       - name: Runner
         run: |
@@ -154,18 +143,19 @@ jobs:
           getconf PAGESIZE
           grep -m1 -E '^Features' /proc/cpuinfo
           grep -m1 -E '^CPU part' /proc/cpuinfo
-          file build/android/ikernel build/host/locktest build/host/pathtest build/host/waittest build/host/torchtest build/host/iokittest || true
+          file build/linux/ikernel build/host/* || true
       - name: Host tests
         run: |
+          chmod 755 build/host/*
           scripts/test-host.sh 2>&1 | tee locktest.log
           grep -q '^done$' locktest.log
       - name: Probe ikernel on an empty root
         run: |
-          chmod 755 build/android/ikernel
+          chmod 755 build/linux/ikernel
           mkdir -p work/local/root
           set +e
-          build/android/ikernel; echo "no arguments: exit $?"
-          build/android/ikernel --root work/local/root --panel-port 0 --log load,missing /usr/local/bin/hello
+          build/linux/ikernel; echo "no arguments: exit $?"
+          build/linux/ikernel --root work/local/root --panel-port 0 --log load,missing /usr/local/bin/hello
           echo "empty root: exit $?"
           sudo dmesg 2>/dev/null | tail -5
           exit 0
@@ -234,7 +224,6 @@ jobs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
     env:
-      IDROID_TARGET: local
       IDROID_LOCAL_DIR: ${{ github.workspace }}/work/local
     steps:
       - uses: actions/checkout@v7
@@ -244,7 +233,7 @@ jobs:
           cache-dependency-path: tools/fwprep/go.sum
       - uses: actions/download-artifact@v8
         with:
-          name: android-arm64
+          name: linux-arm64
           path: build
       # The kept guest programs, or the ones guest-build has just made, which are kept here:
       # saved and read on Linux alike, and only after guest-build passed (its tests on XNU).
@@ -273,9 +262,9 @@ jobs:
           [ "$(df --output=avail -BG "$IDROID_LOCAL_DIR" | tail -1 | tr -dc 0-9)" -ge 40 ]
       - name: fwprep
         run: |
-          chmod 755 build/android/ikernel build/host/locktest build/host/pathtest build/host/waittest build/host/iokittest build/guest/*
-          [ ! -e build/android/ikernel-base ] || chmod 755 build/android/ikernel-base
-          scripts/build-fwprep.sh host
+          chmod 755 build/linux/ikernel build/host/* build/guest/*
+          [ ! -e build/linux/ikernel-base ] || chmod 755 build/linux/ikernel-base
+          scripts/build-fwprep.sh
       - name: IPSW
         run: |
           time curl -fsSL --retry 5 --retry-all-errors -C - -o "$IDROID_LOCAL_DIR/fw.ipsw" "$IPSW_URL"
@@ -285,7 +274,7 @@ jobs:
           # fwprep prints a line of progress per file: only its steps and its end are shown.
           set -o pipefail
           time build/host/fwprep install -local-ipsw -firmware "$IDROID_LOCAL_DIR/firmware" \
-            -root "$IDROID_LOCAL_DIR/root" -ikernel "$PWD/build/android/ikernel" \
+            -root "$IDROID_LOCAL_DIR/root" -ikernel "$PWD/build/linux/ikernel" \
             < "$IDROID_LOCAL_DIR/fw.ipsw" 2>&1 | grep -v '^progress ' | tail -60
           rm -f "$IDROID_LOCAL_DIR/fw.ipsw"
           du -sh "$IDROID_LOCAL_DIR/root"; df -h "$IDROID_LOCAL_DIR"
@@ -298,6 +287,6 @@ jobs:
       - name: Basic operations, base against head
         run: |
           # No base where the base did not build (the build job says so).
-          [ -e build/android/ikernel-base ] || { echo "no ikernel of the base: nothing to compare"; exit 0; }
+          [ -e build/linux/ikernel-base ] || { echo "no ikernel of the base: nothing to compare"; exit 0; }
           scripts/bench-compare.py --summary "$GITHUB_STEP_SUMMARY" "$IDROID_LOCAL_DIR/root" \
-            build/android/ikernel-base build/android/ikernel
+            build/linux/ikernel-base build/linux/ikernel

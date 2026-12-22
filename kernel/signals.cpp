@@ -1918,7 +1918,7 @@ extern "C" void idroid_signal_dispatch(int sig, siginfo_t* si, void* ctx) {
     logf("ikernel: host fault signal %d pc %#llx lr %#llx addr %#llx (%s)", sig, (unsigned long long)pc,
          (unsigned long long)uc->uc_mcontext.regs[30],
          (unsigned long long)reinterpret_cast<uint64_t>(si->si_addr), g_exe_path);
-    // Host frame chain (symbolize with llvm-addr2line -e build/android/ikernel).
+    // Host frame chain (symbolize with llvm-addr2line -e build/linux/ikernel).
     uint64_t fp = uc->uc_mcontext.regs[29];
     for (int i = 0; i < 12 && fp && !(fp & 7); ++i) {
       uint64_t f[2];

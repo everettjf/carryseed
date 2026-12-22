@@ -15,7 +15,7 @@ on both kernels, and what it recorded has to be the same.
 scripts/build-guest.sh                 # both builds (needs a Mac with Xcode)
 scripts/test-abi.sh record [test...]   # on a Mac: write expected/ from its XNU
 scripts/test-abi.sh xnu [test...]      # on a Mac: do the kept records still hold?
-scripts/test-abi.sh [test...]          # under ikernel (device, emulator or IDROID_TARGET=local)
+scripts/test-abi.sh [test...]          # under ikernel (arm64 Linux)
 ```
 
 CI runs the last two (`.github/workflows/test.yml`): the comparison with `ikernel` on every

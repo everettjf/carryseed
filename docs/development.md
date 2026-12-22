@@ -21,24 +21,23 @@ scripts/cache-sym.py 0x181c76ac0 0x1b25ed4cc  # nearest names and sections witho
 - **On the Mac:** the app's own build is the test bed. `CARRYSEED_KERNEL_ARGS` (ikernel's options,
   comma-separated) and the other variables in [tools/mac-panel/README.md](../tools/mac-panel/README.md)
   apply to a device's next start; `carryseed log`, `stacks` and `crash` read what happens.
-- **On arm64 Linux (`IDROID_TARGET=local`):** `ikernel` is a static binary that needs only the
+- **On arm64 Linux:** `ikernel` is a static binary that needs only the
   Linux kernel (5.13 or later with PAuth, 4.19 or later without), so the guest tests run directly,
   as the CI does (`.github/workflows/test.yml`). The firmware lives in `work/local/root` (or
   `$IDROID_LOCAL_DIR/root`):
 
   ```sh
-  scripts/build-fwprep.sh host
-  build/host/fwprep install -firmware DIR -root work/local/root -ikernel build/android/ikernel
-  IDROID_TARGET=local scripts/run.sh /usr/local/bin/foundation
-  IDROID_TARGET=local scripts/test-guest.sh
+  scripts/build.sh
+  scripts/build-fwprep.sh
+  build/host/fwprep install -firmware DIR -root work/local/root -ikernel build/linux/ikernel
+  scripts/run.sh /usr/local/bin/foundation
+  scripts/test-guest.sh
   ```
 
-  The NDK has no arm64 Linux host build and the guest tests need the iOS SDK, so
-  `build/android/ikernel`, `build/guest/` and `build/host/locktest` are usually built on another
-  machine and copied over; the scripts run them as they are. `run.sh` first ends the processes
+  The guest tests need the iOS SDK, so `build/guest/` is built on a Mac and copied over; the
+  scripts run `build/linux/ikernel` and what is in `build/host/` as they are, so those may come
+  from another machine too. `run.sh` first ends the processes
   still running `work/local/ikernel` from an earlier run; nothing else of the user's is touched.
-- `scripts/device.sh` still knows iDroid's two Android targets (`shell`, `app`), which nothing here
-  uses.
 
 ## `ikernel` CLI options
 
@@ -106,7 +105,7 @@ and in the host scripts. To add a new patch to the shared cache:
 1. Add the patch entry to `codePatches` in `tools/fwprep/cache.go`.
 2. Apply it incrementally to an already-prepared cache without re-unpacking the firmware:
    ```sh
-   scripts/build-fwprep.sh host
+   scripts/build-fwprep.sh
    build/host/fwprep cache -patch-only work/cache/24B156
    ```
    On a device, point `-patch-only` at

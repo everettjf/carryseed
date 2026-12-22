@@ -95,7 +95,7 @@ tools/mac-panel/build.sh            # build/mac-panel/Carryseed.app
 (cd tools/fwprep && go test ./...)
 scripts/build-guest.sh              # tests/guest and tests/abi -> build/guest (needs iOS SDK)
 scripts/test-abi.sh xnu|record      # on a Mac: check / rewrite the ABI records from its XNU
-IDROID_TARGET=local scripts/test-guest.sh   # on arm64 Linux, as the CI runs it
+scripts/test-guest.sh               # on arm64 Linux, as the CI runs it
 
 # Debug a running device
 carryseed log | stacks | crash list | crash show

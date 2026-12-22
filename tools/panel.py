@@ -3,7 +3,6 @@
 
 """Talks to ikernel's panel link (kernel/hostlink.h) from the development machine.
 
-  adb forward tcp:27042 tcp:27042
   tools/panel.py shot out.png              # the current frame
   tools/panel.py tap 0.5 0.5               # coordinates are 0..1 across the panel
   tools/panel.py swipe 0.5 0.98 0.5 0.4 [seconds]
@@ -19,7 +18,7 @@ IDROID_AUDIO_PORT another than 27043 for `listen`.
 
 Several commands can follow each other: `swipe ... shot after.png` (a shot after an
 action waits a moment for the screen to settle). `listen` stands alone: the speaker has
-its own socket (`adb forward tcp:27043 tcp:27043`), served once the audio server is up.
+its own socket, served once the audio server is up.
 """
 import os
 import socket

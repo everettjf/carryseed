@@ -4,8 +4,8 @@ Building Carryseed.app is in [vm.md](vm.md), and setting it up in the [user guid
 This page is about the firmware on the development Mac: where the scripts look for it, and
 `fwprep`'s commands.
 
-`scripts/build.sh` builds `ikernel` with the Android NDK (`ANDROID_NDK`, version 29), whose static
-libc it links: `build/android/ikernel` runs on any arm64 Linux of the versions it needs.
+`scripts/build.sh` builds `ikernel` on arm64 Linux, as the VM's image does, for the tests that run
+outside the VM: `build/linux/ikernel` is static and runs on any arm64 Linux of the versions it needs.
 
 ## Host-side firmware files (`work/`)
 
@@ -15,7 +15,7 @@ git-ignored `work/` directory:
 | Path | What | Used by |
 | --- | --- | --- |
 | `work/fw/24B156-iPhone14,7/…/dyld_shared_cache_arm64e*` | The shared cache as shipped in the IPSW | `scripts/sym.sh` |
-| `work/cache/24B156/` | The prepared shared cache: `build/host/fwprep cache -from CACHE_DIR work/cache/24B156` (build host `fwprep` via `scripts/build-fwprep.sh host`) | `fwprep cache -patch-only` |
+| `work/cache/24B156/` | The prepared shared cache: `build/host/fwprep cache -from CACHE_DIR work/cache/24B156` (build host `fwprep` via `scripts/build-fwprep.sh`) | `fwprep cache -patch-only` |
 | `work/fw/dt/d27ap.dtree` | The phone's device tree | `fwprep registry`, `fwprep install` |
 | `work/rootfs/` | The unpacked root filesystem | looking at a file of the firmware |
 
@@ -31,7 +31,7 @@ run these commands in `tools/fwprep`.
 ./with-apfs.sh test -run '^TestReader' github.com/blacktop/go-apfs
 ```
 
-`build/host/fwprep` (built by `scripts/build-fwprep.sh host`) can inspect and unpack AEA
+`build/host/fwprep` (built by `scripts/build-fwprep.sh`) can inspect and unpack AEA
 archives and APFS images directly on macOS ([`ipsw`](https://github.com/blacktop/ipsw) works
 too):
 

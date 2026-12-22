@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 """Compares two builds of ikernel by the guest's timings of its basic operations
-(tests/guest/bench.c), on this machine (arm64 Linux, as IDROID_TARGET=local).
+(tests/guest/bench.c), on this machine (arm64 Linux).
 
   scripts/bench-compare.py [--rounds N] [--limit PERCENT] [--summary FILE] ROOT BASE HEAD
 
