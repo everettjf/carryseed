@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -636,5 +637,38 @@ func TestVisionDisplayAndHID(t *testing.T) {
 	visit(buildRegistry(dt, false))
 	if !pointer || !keyboard || !buttons || !framebuffer {
 		t.Errorf("vision pointer=%t keyboard=%t buttons=%t framebuffer=%t", pointer, keyboard, buttons, framebuffer)
+	}
+}
+
+// IOMobileFramebuffer waits 30 seconds for as many framebuffers as arm-io has display pipes: a
+// model's external pipes, with no framebuffer, must not be there.
+func TestDisplayPipesHaveFramebuffers(t *testing.T) {
+	pipe := func(name, kind string) *dtNode {
+		return &dtNode{props: []dtProp{{name: "name", value: []byte(name + "\x00")}, {name: "device_type", value: []byte(kind + "\x00")}}}
+	}
+	for _, model := range []string{"iPhone14,7", "iPhone19,2", "iPhone19,4", "iPad14,1", "iPad16,8"} {
+		pipes := []*dtNode{pipe("disp0", "display-subsystem"), pipe("dispext0", "ext-display-subsystem"), pipe("dispext1", "ext-display-subsystem")}
+		if model == duoDevice {
+			pipes = append(pipes, pipe("dispsec", "display-subsystem"))
+		}
+		dt := &dtNode{props: []dtProp{{name: "name", value: []byte("device-tree")}, {name: "model", value: []byte(model)}},
+			children: []*dtNode{{props: []dtProp{{name: "name", value: []byte("arm-io")}}, children: pipes}}}
+		var displays, frames int
+		var visit func(*regNode)
+		visit = func(n *regNode) {
+			if v, i := n.props.get("device_type"); i >= 0 && strings.Contains(string(v.(vData)), "display-subsystem") {
+				displays++
+			}
+			if n.class == "IOMobileFramebufferShim" {
+				frames++
+			}
+			for _, c := range n.children {
+				visit(c)
+			}
+		}
+		visit(buildRegistry(dt, false))
+		if displays == 0 || displays != frames {
+			t.Errorf("%s: %d display pipes, %d framebuffers", model, displays, frames)
+		}
 	}
 }

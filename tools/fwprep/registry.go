@@ -678,15 +678,14 @@ func buildRegistry(dt *dtNode, camera bool) *regNode {
 	// job and the telephony stack answers as on a Wi-Fi-only device, instead of waiting
 	// for a baseband that never boots.
 	drop(tree, "baseband")
-	// No DisplayPort pipe on an iPhone Duo (dispext0): nothing is plugged in, and no
-	// framebuffer is there for it. IOMobileFramebuffer.framework counts arm-io's display
+	// No DisplayPort pipes (dispext0, and dispext1 on an iPad Air), which every model with
+	// USB-C has: nothing is plugged in, and no framebuffer is there for them. IOMobileFramebuffer.framework counts arm-io's display
 	// pipes and waits, in each process that asks for the main display, until as many
-	// framebuffers are published or a timeout passes.
+	// framebuffers are published or a timeout passes: 30 seconds, in backboardd at each start.
 	// Nor on an Apple TV, whose television is the display synthesized below as disp0, the one
 	// framebuffer.
-	if cstr(m) == duoDevice || tv {
-		drop(tree, "dispext0")
-	}
+	drop(tree, "dispext0")
+	drop(tree, "dispext1")
 	// An iPhone Duo's second panel (dispsec), which the kernel tells apart by name. The
 	// framework names a built-in display by its service's "primary": none or 0, "primary";
 	// N, "primary-N". A display not the main one needs an identity of its own: FrontBoard
@@ -1095,7 +1094,7 @@ const registryVersion = "7\n"
 
 // The same for the x1 generation's trees (the iPhone Duo's, which was the first: its roots
 // carry this stamp, and the phones of its year).
-const x1RegistryVersion = "duo-3\n"
+const x1RegistryVersion = "duo-4\n"
 
 // The same for what buildRegistry makes of a watch's tree alone, so that a change there makes
 // the watches' registries again and leaves the phones' (which keep no tree to make one from
@@ -1106,7 +1105,7 @@ const watchRegistryVersion = "3.1\n"
 const macRegistryVersion = "mac-3\n"
 
 // And of an iPad's tree.
-const padRegistryVersion = "2\n"
+const padRegistryVersion = "3\n"
 
 // And of an Apple Vision Pro's tree.
 const visionRegistryVersion = "vision-4\n"
