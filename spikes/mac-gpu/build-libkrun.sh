@@ -14,9 +14,11 @@ if [ ! -d "$src/.git" ]; then
 fi
 cd "$src"
 # The branch idroid is $base with the patches. It is made again when they or $base change (a
-# copy made before this check has no record of them, and is made again once).
+# copy made before this check has no record of them, and is made again once). What it held is
+# kept as idroid-before, as a commit made there may not be exported to libkrun/*.patch yet.
 want="$base $(cat "$here"/libkrun/*.patch | git hash-object --stdin)"
 if [ "$(git config idroid.patches || true)" != "$want" ]; then
+    if git rev-parse -q --verify refs/heads/idroid >/dev/null; then git branch -f idroid-before idroid; fi
     git checkout -q -B idroid "$base"
     git am -q "$here"/libkrun/*.patch
     git config idroid.patches "$want"
