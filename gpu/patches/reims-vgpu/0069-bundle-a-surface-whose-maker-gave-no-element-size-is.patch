@@ -1,0 +1,107 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Everett <everettjf@live.com>
+Date: Tue, 22 Dec 2026 10:15:25 -0800
+Subject: [PATCH] bundle: a surface whose maker gave no element size is laid
+ out by its rows
+
+IOSurface answers one byte an element for a plane its maker gave none for,
+and WebKit gives none for its layers of 10-bit colour and an alpha plane
+('b3a8', four bytes an element). The layout the host copies such a surface
+by had a quarter of each colour row: the pages kept zeros in the rest,
+which in XR10 are no black but -0.75, and a process whose cache was filled
+from them drew a dark rectangle where the layer is transparent. Rows with
+room for more than a byte an element are taken whole.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+Signed-off-by: Everett <everettjf@live.com>
+---
+ guest/bundle/src/RgfxIOSurface.mm |  9 ++++++-
+ guest/bundle/tests/shell_tests.mm | 42 +++++++++++++++++++++++++++++--
+ 2 files changed, 48 insertions(+), 3 deletions(-)
+
+diff --git a/guest/bundle/src/RgfxIOSurface.mm b/guest/bundle/src/RgfxIOSurface.mm
+index b860b8137f8995e64bd8dd60c0d067e9a5cc4fa3..8e3a055b70602d5ad405dda2ab7eb78b012128fe 100644
+--- a/guest/bundle/src/RgfxIOSurface.mm
++++ b/guest/bundle/src/RgfxIOSurface.mm
+@@ -211,7 +211,14 @@ bool pagesLayout(IOSurfaceRef s, const std::vector<ShadowPlane> &planes,
+ 		const ShadowPlane &p = planes[k];
+ 		const uint64_t width = flat ? IOSurfaceGetWidth(s) : IOSurfaceGetWidthOfPlane(s, k);
+ 		const uint64_t ew = std::max<uint64_t>(p.shape.elementWidth, 1);
+-		const uint64_t texels = (width + ew - 1) / ew * p.shape.bytesPerElement;
++		uint64_t texels = (width + ew - 1) / ew * p.shape.bytesPerElement;
++		// IOSurface answers one byte an element where the surface's maker gave none, as WebKit
++		// gives none for a layer of 10-bit colour and an alpha plane ('b3a8': four bytes an
++		// element). Rows of more than an element's room for each are taken whole: by one byte,
++		// the copies of what the GPU drew left three quarters of each row as they were.
++		if (p.shape.bytesPerElement == 1 && p.pitch / 2 >= texels) {
++			texels = p.pitch;
++		}
+ 		out->planes[k] = {p.offset, p.pitch, std::min(texels, p.pitch), p.shape.rows};
+ 	}
+ 	return true;
+diff --git a/guest/bundle/tests/shell_tests.mm b/guest/bundle/tests/shell_tests.mm
+index 26744d9ebd47e9adead0b69e1c8d9a2b04a20300..0bce41c67ea5745c08f1d8765551f636eda34891 100644
+--- a/guest/bundle/tests/shell_tests.mm
++++ b/guest/bundle/tests/shell_tests.mm
+@@ -22471,13 +22471,51 @@ static void release(void *c, uint64_t offset)
+ 	drainRing(fx.ring);
+ 	CHECK(src.released == std::vector<uint64_t>({src.offset}));
+ 
++	// Planes whose maker gave no bytes an element, for which IOSurface answers 1 (WebKit's
++	// 'b3a8' layers): rows with room for more than that are laid out whole, others by the byte.
++	src.released.clear();
++	std::memset(block, 0xcd, 0x1000);
++	NSDictionary *unsaid = @{
++		(id)kIOSurfaceWidth : @60,
++		(id)kIOSurfaceHeight : @48,
++		(id)kIOSurfacePixelFormat : @(0x62336138),
++		(id)kIOSurfaceAllocSize : @(256 * 48 + 64 * 48),
++		(id)kIOSurfacePlaneInfo : @[
++			@{
++				(id)kIOSurfacePlaneWidth : @60,
++				(id)kIOSurfacePlaneHeight : @48,
++				(id)kIOSurfacePlaneBytesPerRow : @256,
++				(id)kIOSurfacePlaneOffset : @0,
++				(id)kIOSurfacePlaneSize : @(256 * 48),
++			},
++			@{
++				(id)kIOSurfacePlaneWidth : @60,
++				(id)kIOSurfacePlaneHeight : @48,
++				(id)kIOSurfacePlaneBytesPerRow : @64,
++				(id)kIOSurfacePlaneOffset : @(256 * 48),
++				(id)kIOSurfacePlaneSize : @(64 * 48),
++			},
++		],
++	};
++	IOSurfaceRef bare = IOSurfaceCreate((__bridge CFDictionaryRef)unsaid);
++	CHECK(bare != nullptr && IOSurfaceGetBytesPerElementOfPlane(bare, 0) == 1);
++	@autoreleasepool {
++		RgfxIOSurfaceTexture *alpha = overPlane(bare, MTLPixelFormatR8Unorm, 60, 48, 1);
++		CHECK(alpha != nil && src.asked == 3 && src.laidOut && src.layout.plane_count == 2);
++		CHECK(src.layout.planes[0].bytes_per_row == 256 && src.layout.planes[0].row_bytes == 256);
++		CHECK(src.layout.planes[1].bytes_per_row == 64 && src.layout.planes[1].row_bytes == 60);
++		drainRing(fx.ring);
++	}
++	rgfxIOSurfaceKeepFlush();
++	drainRing(fx.ring);
++
+ 	// Rows the host's textures cannot lie over: a copy, as before, and no ask in place.
+ 	region.setSurfacePagesSource(&Source::pages, rowBytes * 2, &src);
+ 	IOSurfaceRef misaligned = IOSurfaceCreate((__bridge CFDictionaryRef)props);
+ 	CHECK(misaligned != nullptr && IOSurfaceGetBytesPerRow(misaligned) == rowBytes);
+ 	@autoreleasepool {
+ 		RgfxIOSurfaceTexture *t = overPlane(misaligned, MTLPixelFormatBGRA8Unorm, 16, 16, 0);
+-		CHECK(t != nil && src.asked == 2 && src.copies == 1);
++		CHECK(t != nil && src.asked == 3 && src.copies == 1);
+ 		auto create =
+ 		    expectMessage<RgfxBufferOverHostMemory>(fx.ring, RGFX_CMD_BUFFER_OVER_HOST_MEMORY);
+ 		CHECK(create.region_offset == src.copyOffset && create.length == 8192);
+@@ -22490,7 +22528,7 @@ static void release(void *c, uint64_t offset)
+ 	}
+ 	rgfxIOSurfaceKeepFlush(); // the views kept past their textures go too
+ 	drainRing(fx.ring);
+-	for (IOSurfaceRef s : {flat, surface, misaligned})
++	for (IOSurfaceRef s : {flat, surface, bare, misaligned})
+ 		CFRelease(s);
+ 	rgfxIOSurfaceKeepFlush(); // nothing kept outlives the test's region
+ }
