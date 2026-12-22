@@ -462,6 +462,9 @@ func pruneLaunchdCache(root string) error {
 	}
 	if tv {
 		wantVersion = "p1-2-v20-tv2\n"
+		if isHomeView(root) {
+			wantVersion = "p1-2-v20-home1\n"
+		}
 	}
 	if origErr == nil {
 		if b, err := os.ReadFile(stampPath); err == nil && string(b) == wantVersion && validBinaryPlist(cachePath) {
@@ -554,7 +557,8 @@ func productName(root string) string {
 // headset hardware daemons whose physical sensors/R1 coprocessor are absent.
 // On an Apple TV the system application is PineBoard.
 var tvKeepLabels = map[string]bool{
-	"com.apple.PineBoard": true,
+	"com.apple.PineBoard":  true,
+	"com.apple.BreadBoard": true, // a HomeView's
 }
 
 var visionKeepLabels = map[string]bool{
@@ -592,7 +596,14 @@ var visionDisabledLabels = []string{
 func isWatch(root string) bool { return productName(root) == "Watch OS" }
 
 // isTV says whether the root's firmware is tvOS (SystemVersion.plist's ProductName).
+// A HomeView's says the same.
 func isTV(root string) bool { return productName(root) == "Apple TVOS" }
+
+// isHomeView says whether it is a HomeView's: its system application is BreadBoard.
+func isHomeView(root string) bool {
+	_, err := os.Stat(filepath.Join(root, "System/Library/CoreServices/BreadBoard.app"))
+	return err == nil && isTV(root)
+}
 
 // isMac says whether the root's firmware is macOS (SystemVersion.plist's ProductName).
 func isMac(root string) bool { return productName(root) == "macOS" }

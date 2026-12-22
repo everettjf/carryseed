@@ -1458,8 +1458,8 @@ func defaultVisionArgumentBuffers(root string) error {
 // TV Button > Home Screen sets WatchListButtonEnabled false in PineBoardServices' domain: that
 // is the default here, as the button is the Mac's Home. Seeded once; a value the user set stays.
 func defaultTVHomeButton(root string) error {
-	if !isTV(root) {
-		return nil
+	if !isTV(root) || isHomeView(root) {
+		return nil // a HomeView has no remote
 	}
 	return seedMobilePref(root, "com.apple.PineBoardServices", "WatchListButtonEnabled", false)
 }

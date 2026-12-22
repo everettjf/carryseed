@@ -46,7 +46,9 @@ namespace identity {
 unsigned display_scale() { return 2; }
 bool mac() { return false; }
 bool vision() { return false; }
-bool tv() { return false; }
+bool g_home = false;
+bool home() { return g_home; }
+bool tv() { return home(); }
 const Identity& get() {
   static Identity i;
   return i;
@@ -298,6 +300,102 @@ static void test_keystore() {
   expect("AppleKeyStore selectors 17 and 35 reply alike", inbandFrom(p17) == inbandFrom(p35), 1);
 }
 
+static void putInband(std::string& o, const void* p, size_t n) {
+  put32(o, static_cast<uint32_t>(n));
+  if (n) o.append(reinterpret_cast<const char*>(p), n);
+  while (o.size() & 3) o.push_back(0);
+}
+
+static std::string cstrFrom(const std::string& payload) {
+  if (payload.size() < 8) return {};
+  uint32_t n = 0;
+  memcpy(&n, payload.data() + 4, 4);
+  if (8 + n > payload.size()) return {};
+  std::string s = payload.substr(8, n);
+  while (!s.empty() && s.back() == 0) s.pop_back();
+  return s;
+}
+
+static mig::ReplySpec call_method(uint64_t conn, uint32_t selector, const std::vector<uint64_t>& scalars,
+                                  const void* in_data, size_t in_size, uint32_t inband_out,
+                                  uint32_t scalar_out = 0, uint64_t ool_addr = 0, uint64_t ool_out = 0,
+                                  bool async = false, uint64_t ool_in = 0, uint64_t ool_in_size = 0) {
+  std::string body;
+  if (async) put32(body, 0);  // nref = 0
+  put32(body, selector);
+  put32(body, static_cast<uint32_t>(scalars.size()));
+  for (uint64_t s : scalars) put64(body, s);
+  putInband(body, in_data, in_size);
+  put64(body, ool_in);
+  put64(body, ool_in_size);
+  put32(body, inband_out);
+  put32(body, scalar_out);
+  put64(body, ool_addr);
+  put64(body, ool_out);
+
+  mig::Request rq{};
+  rq.id = async ? 2866u : 2865u;
+  rq.kobj_data = conn;
+  rq.body = reinterpret_cast<const uint8_t*>(body.data());
+  rq.size = static_cast<uint32_t>(24 + body.size());
+  rq.data = reinterpret_cast<const uint8_t*>(body.data());
+  rq.data_size = static_cast<uint32_t>(body.size());
+  mig::ReplySpec out;
+  if (!iokit::serve(mig::Kobj::kIoConnect, rq, out)) out.ret = 0x7fffffff;
+  return out;
+}
+
+// A HomeView's local user volume (from tiann/iDroid#4356).
+static void test_user_volume() {
+  std::string match, type;
+  putCStr(match, "<dict><key>IOProviderClass</key><string>AppleAPFSContainer</string></dict>");
+  put32(type, 0);
+  const auto iter = ask_port(2804, mig::Kobj::kIoObject, 0, match);
+  const auto node = ask_port(2802, mig::Kobj::kIoIterator, iter);
+  const auto conn = ask_port(2862, mig::Kobj::kIoObject, node, type);
+  expect("open APFS container", conn != ~0ull, 1);
+  if (conn == ~0ull) return;
+  char request[504] = "apfsuuid";
+  strcpy(request + 56, "00000000-0000-4000-8000-000000000001");
+  auto create = [&] { return call_method(conn, 0, {}, request, sizeof request, 4); };
+  uint32_t index = 7;
+  auto role = [&] { return call_method(conn, 9, {}, &index, sizeof index, 2); };
+  expect("no extra User volume on phone", role().ret != 0, 1);
+  expect("phone cannot create user volume", create().ret != 0, 1);
+  identity::g_home = true;
+  request[56] = '/';
+  expect("reject malformed user volume label", create().ret != 0, 1);
+  request[56] = '0';
+  auto reply = create();
+  expect("create user volume", reply.ret, 0);
+  expect("user volume index", inbandFrom(std::string(reply.payload.begin(), reply.payload.end())) ==
+                                    std::string(reinterpret_cast<char*>(&index), 4), 1);
+  reply = role();
+  expect("guest User role", inbandFrom(std::string(reply.payload.begin(), reply.payload.end())) ==
+                                 std::string("\x02\0", 2), 1);
+  expect("repeat user volume request", create().ret, 0);
+  auto lookup = [](const std::string& name) {
+    std::string filter;
+    putCStr(filter, ("<dict><key>IONameMatch</key><string>" + name + "</string></dict>").c_str());
+    return ask_port(2873, mig::Kobj::kIoMain, 0, filter);
+  };
+  const auto volume = lookup(request + 56);
+  expect("find volume by persona name", volume != ~0ull, 1);
+  if (volume != ~0ull) {
+    std::string result, plane, path;
+    expect("read volume name", ask(2810, volume, {}, &result), 0);
+    expect("name round trip", cstrFrom(result) == request + 56 && lookup(cstrFrom(result)) == volume, 1);
+    putCStr(plane, "IOService");
+    expect("read guest path", ask(2826, volume, plane, &result), 0);
+    expect("path uses persona", cstrFrom(result) == std::string("IOService:/AppleAPFSContainer/") + (request + 56), 1);
+    putCStr(path, cstrFrom(result).c_str());
+    expect("path round trip", ask_port(2809, mig::Kobj::kIoMain, 0, path) == volume, 1);
+  }
+  request[56] = '1';
+  expect("preserve existing user volume", create().ret != 0, 1);
+  identity::g_home = false;
+}
+
 int main() {
   const char* tmp = getenv("TMPDIR");
   if (!tmp || !*tmp) tmp = access("/data/local/tmp", W_OK) == 0 ? "/data/local/tmp" : "/tmp";
@@ -333,6 +431,24 @@ int main() {
       })},
       {"children", Val::arrOf({})},
   });
+  Val user = Val::dictOf({
+      {"name", Val("User")},
+      {"class", Val("AppleAPFSVolume")},
+      {"chain", Val::arrOf({Val("AppleAPFSVolume"), Val("IOService")})},
+      {"id", Val(24)},
+      {"planes", Val(1)},
+      {"props", Val::dictOf({})},
+      {"children", Val::arrOf({})},
+  });
+  Val apfs = Val::dictOf({
+      {"name", Val("AppleAPFSContainer")},
+      {"class", Val("AppleAPFSContainer")},
+      {"chain", Val::arrOf({Val("AppleAPFSContainer"), Val("IOService")})},
+      {"id", Val(23)},
+      {"planes", Val(1)},
+      {"props", Val::dictOf({})},
+      {"children", Val::arrOf({user})},
+  });
   Val rootVal = Val::dictOf({
       {"name", Val("Root")},
       {"class", Val("IORegistryEntry")},
@@ -349,7 +465,8 @@ int main() {
                                    {"planes", Val(1)},
                                    {"props", Val::dictOf({})},
                                    {"children", Val::arrOf({})},
-                               })})},
+                               }),
+                               apfs})},
   });
   std::string registry = std::string("\xd3\x00\x00\x00", 4);
   encode(rootVal, true, registry);
@@ -395,10 +512,12 @@ int main() {
   expect("get_property_bytes short buffer", ask(2812, 1, text), kIOReturnIPCError);
 
   test_keystore();
+  test_user_volume();
 
   std::string rm = std::string("rm -rf ") + root;
   system(rm.c_str());
 
   printf(failures ? "FAILED\n" : "done\n");
+
   return failures != 0;
 }

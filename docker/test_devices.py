@@ -34,7 +34,8 @@ class ModelTableTests(unittest.TestCase):
     def test_models(self):
         table = devices.load()
         self.assertEqual(list(table), ["iPhone14,7", "iPhone14,8", "iPhone19,2", "iPhone19,3", "iPhone19,4",
-                                       "iPad14,1", "iPad16,8", "Watch7,1", "RealityDevice14,1", "AppleTV14,1"])
+                                       "iPad14,1", "iPad16,8", "Watch7,1", "RealityDevice14,1", "AppleTV14,1",
+                                       "HomeAccessory17,1"])
         self.assertIn(devices.DEFAULT, table)
         for identifier, device in table.items():
             with self.subTest(identifier):

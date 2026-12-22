@@ -7,11 +7,14 @@
 #include <sys/random.h>
 #include <sys/stat.h>
 #include <sys/statfs.h>
+#include <sys/xattr.h>
 #include <ctime>
 #include <fcntl.h>
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
+#include <cctype>
 #include <cerrno>
 #include <chrono>
 #include <cmath>
@@ -855,6 +858,18 @@ void sync_display_timing() {
   }
 }
 
+// Whether the disk's container is formatted: fwprep runs the firmware's newfs_apfs on a blank one
+// (makeDisk, tools/fwprep/data.go), which must find no APFS media there yet.
+bool formatted_container() {
+  std::string disk = std::string(path::root()) + "/../disks/disk0s1";
+  int fd = open(disk.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+  if (fd < 0) return false;
+  char magic[4];
+  bool formatted = pread(fd, magic, sizeof magic, 32) == sizeof magic && !memcmp(magic, "NXSB", 4);
+  close(fd);
+  return formatted;
+}
+
 // The disk's size is the phone's storage, where the files are: statfs answers that storage's
 // free space, and Settings takes the used space as the disk's size less that. The registry
 // is made ahead of time, maybe on another machine, so its size (128 GB) is replaced here.
@@ -866,6 +881,7 @@ void size_disk() {
   const uint64_t size = static_cast<uint64_t>(hs.f_blocks) * hs.f_bsize;
   for (auto& n : g_nodes) {
     if (n.cls != "IOMedia") continue;
+    if (identity::home() && !formatted_container()) std::erase(n.chain, "AppleAPFSMedia");
     for (auto& kv : n.props.dict)
       if (kv.first == "Size") kv.second.num = size;
   }
@@ -967,8 +983,56 @@ void read_battery(Value& props) {
   if (r.cycles >= 0) set(data, "CycleCount", r.cycles);
 }
 
+// A HomeView's usermanagerd keeps the local user in a volume of its own, named by the user's UUID:
+// newfs_apfs, a process of its own, makes it at the first boot (AppleAPFSContainer's method 0) and
+// usermanagerd then looks it up by that name. Here the volume (registry.go: "User", the last) is a
+// directory like the others, and its name is kept on the root's directory: it lasts as long as the
+// installed system. (From tiann/iDroid#4356.)
+constexpr char kUserLabel[] = "user.idroid.user-volume";
+constexpr uint32_t kUserVolume = 7;  // its index, from 0
+constexpr size_t kUuidLength = 36;
+
+bool uuid_string(const char* s) {
+  for (size_t i = 0; i < kUuidLength; ++i) {
+    if (i == 8 || i == 13 || i == 18 || i == 23 ? s[i] != '-' : !isxdigit(static_cast<unsigned char>(s[i])))
+      return false;
+  }
+  return true;
+}
+
+std::string user_label() {
+  char label[kUuidLength];
+  if (lgetxattr(path::root(), kUserLabel, label, sizeof label) != kUuidLength || !uuid_string(label)) return {};
+  return std::string(label, sizeof label);
+}
+
+bool user_volume(const Node& n) { return identity::home() && n.cls == "AppleAPFSVolume" && n.name == "User"; }
+
+// The entry's name. The User volume's changes once, while other threads may be reading it: the
+// string that holds it then is made once and stays.
+const std::string& entry_name(const Node& n) {
+  if (!user_volume(n)) return n.name;
+  static std::atomic<const std::string*> given{nullptr};
+  if (const std::string* s = given.load()) return *s;
+  std::string label = user_label();
+  if (label.empty()) return n.name;
+  const std::string* made = new std::string(std::move(label));
+  const std::string* none = nullptr;
+  if (given.compare_exchange_strong(none, made)) return *made;
+  delete made;
+  return *none;
+}
+
 const Value& node_properties(int node, Value& snapshot) {
   const Value& props = g_nodes[node].props;
+  if (user_volume(g_nodes[node])) {
+    snapshot = props;
+    Value name;
+    name.t = Value::kString;
+    name.s = entry_name(g_nodes[node]);
+    set_prop(snapshot, "FullName", std::move(name));
+    return snapshot;
+  }
   if (g_nodes[node].cls == "IOBlockStorageDriver") {
     auto& io = proc::transfers();
     Value stats;
@@ -1009,10 +1073,11 @@ std::vector<int> children_in(int i, int bit) {
 }
 
 bool name_matches(const Node& n, const std::string& want) {
-  if (n.name == want) return true;
+  const std::string& name = entry_name(n);
+  if (name == want) return true;
   // name@unit
   size_t at = want.find('@');
-  if (at != std::string::npos && n.name == want.substr(0, at)) return true;
+  if (at != std::string::npos && name == want.substr(0, at)) return true;
   if (const Value* c = n.props.get("compatible")) {
     const std::string& s = c->s;
     for (size_t p = 0; p < s.size();) {
@@ -1074,7 +1139,7 @@ std::string path_of(int i, const std::string& plane) {
   int bit = plane_bit(plane);
   std::vector<std::string> comps;
   int stop = bit == 2 ? g_dt_root : 0;
-  for (int c = i; c >= 0 && c != stop; c = g_nodes[c].parent) comps.push_back(g_nodes[c].name);
+  for (int c = i; c >= 0 && c != stop; c = g_nodes[c].parent) comps.push_back(entry_name(g_nodes[c]));
   std::string r = plane + ":";
   if (comps.empty()) return r + "/";
   for (auto it = comps.rbegin(); it != comps.rend(); ++it) r += "/" + *it;
@@ -3308,7 +3373,7 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
     }
     case 2810: case 2843: {  // get_name(_in_plane)
       if (!need_node()) return true;
-      const std::string& nm = g_nodes[node].name;
+      const std::string& nm = entry_name(g_nodes[node]);
       out.cstr(nm.c_str(), nm.size() + 1);
       return true;
     }
@@ -3741,12 +3806,27 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
       } else if (cls == "IOHIDResource") {
         out.ret = async ? kIOReturnUnsupported : button_method(g_conns[rq.kobj_data], selector, scalars, inband);
         if (out.ret) return true;
+      } else if (cls == "AppleAPFSContainer" && selector == 0 && inband.size() == 504 && inband_out == 4 &&
+                 identity::home()) {
+        // Create a volume, as 24V669's newfs_apfs asks for the local user's: its name, a UUID as
+        // text, is at byte 56 of the request, and the answer is the volume's index.
+        const char* label = inband.data() + 56;
+        if (memcmp(inband.data(), "apfsuuid", 8) || label[kUuidLength] || !uuid_string(label)) {
+          out.ret = kIOReturnBadArgument;
+          return true;
+        }
+        if (lsetxattr(path::root(), kUserLabel, label, kUuidLength, XATTR_CREATE) != 0 &&
+            (errno != EEXIST || user_label() != label)) {
+          out.ret = kIOReturnNoSpace;  // there is room for one
+          return true;
+        }
+        memcpy(obytes.data(), &kUserVolume, 4);
       } else if (cls == "AppleAPFSContainer" && selector == 9 && inband.size() >= 4 && inband_out >= 2) {
         // volume role (APFS_VOL_ROLE_*, u16) by 0-based volume index, in the volumes' order
         uint32_t idx;
         memcpy(&idx, inband.data(), 4);
-        static const uint16_t kRoles[] = {0x1, 0x40, 0x10, 0x8, 0xC0, 0x100, 0x140};
-        if (idx >= 7) { out.ret = kIOReturnNotFound; return true; }
+        static const uint16_t kRoles[] = {0x1, 0x40, 0x10, 0x8, 0xC0, 0x100, 0x140, 0x2 /* User: a HomeView's */};
+        if (idx >= (identity::home() ? kUserVolume + 1 : kUserVolume)) { out.ret = kIOReturnNotFound; return true; }
         memcpy(obytes.data(), &kRoles[idx], 2);
       } else if (cn.type == kHidFastPathClientType) {
         // 0 opens, 1 closes, 2 copies the service's latest event into the mapping (u32 size,

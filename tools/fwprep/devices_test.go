@@ -24,10 +24,10 @@ func TestModelTable(t *testing.T) {
 		if !ok {
 			t.Errorf("%s: unknown generation %q", m.Identifier, m.Generation)
 		}
-		if !slices.Contains([]string{"phone", "pad", "watch", "vision", "tv"}, m.Family) {
+		if !slices.Contains([]string{"phone", "pad", "watch", "vision", "tv", "home"}, m.Family) {
 			t.Errorf("%s: family %q", m.Identifier, m.Family)
 		}
-		for family, prefix := range map[string]string{"phone": "iPhone", "pad": "iPad", "watch": "Watch", "vision": "RealityDevice", "tv": "AppleTV"} {
+		for family, prefix := range map[string]string{"phone": "iPhone", "pad": "iPad", "watch": "Watch", "vision": "RealityDevice", "tv": "AppleTV", "home": "HomeAccessory"} {
 			if (m.Family == family) != strings.HasPrefix(m.Identifier, prefix) {
 				t.Errorf("%s: family %q does not match the identifier", m.Identifier, m.Family)
 			}
@@ -35,7 +35,7 @@ func TestModelTable(t *testing.T) {
 		if m.Name == "" || m.Board == "" || m.OS.Name == "" || m.OS.Version == "" || m.OS.Build == "" {
 			t.Errorf("%s: a name is missing", m.Identifier)
 		}
-		landscape := m.Family == "vision" || m.Family == "tv"
+		landscape := m.Family == "vision" || m.Family == "tv" || m.Family == "home" // or square
 		if p := m.Panel; p.Width <= 0 || p.Height <= 0 || (!landscape && p.Height <= p.Width) || p.PPI < 100 || (p.Scale != 2 && p.Scale != 3) {
 			t.Errorf("%s: panel %+v", m.Identifier, p)
 		}
@@ -85,8 +85,8 @@ func TestModelTable(t *testing.T) {
 		if len(slices.Compact(names)) != len(names) || m.IPSW.System.Size == 0 || int64(sum) >= m.IPSW.Size {
 			t.Errorf("%s: members %v of %d bytes in an IPSW of %d", m.Identifier, names, sum, m.IPSW.Size)
 		}
-		if (m.Family == "watch" || m.Family == "vision") != (m.IPSW.Cryptex == nil) {
-			t.Errorf("%s: only watch and vision have no OS cryptex", m.Identifier)
+		if slices.Contains([]string{"watch", "vision", "home"}, m.Family) != (m.IPSW.Cryptex == nil) {
+			t.Errorf("%s: only watch, vision and home have no OS cryptex", m.Identifier)
 		}
 		x1 := m.Generation == x1Generation
 		if x1 != (m.IPSW.Exclave != nil) || len(gen.CPUFeatures) != 0 || (x1 && m.ChipID != 0x8160) {
@@ -172,7 +172,7 @@ func TestGenerationOfATree(t *testing.T) {
 		if x1 && (!bytes.Equal([]byte(chip.(vData)), u32(m.ChipID)) || !bytes.Equal([]byte(board.(vData)), u32(m.BoardID))) {
 			t.Errorf("%s: chip %v, board %v", m.Identifier, chip, board)
 		}
-		want := map[string]string{"phone": registryVersion, "pad": padRegistryVersion, "watch": watchRegistryVersion, "vision": visionRegistryVersion, "tv": tvRegistryVersion}[m.Family]
+		want := map[string]string{"phone": registryVersion, "pad": padRegistryVersion, "watch": watchRegistryVersion, "vision": visionRegistryVersion, "tv": tvRegistryVersion, "home": homeRegistryVersion}[m.Family]
 		if x1 {
 			want = "duo-4\n" // what the Duo's roots on disk carry
 		}

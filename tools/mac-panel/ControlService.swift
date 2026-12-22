@@ -383,6 +383,9 @@ private func differ(_ a: ControlLink.Frame, _ b: ControlLink.Frame) -> Bool {
 }
 
 final class ControlService: @unchecked Sendable {
+    /// The families whose system takes no apps and has no SpringBoard to answer for it.
+    private static let notIOS = ["watch", "vision", "tv", "home"]
+
     static let enabledKey = "AgentAccess"   // agents may see devices' screens
     static let actionsKey = "AgentControl"  // and act on them
     static let confirmKey = "AgentConfirm"  // risky (the default) or never: when the user is asked
@@ -837,7 +840,7 @@ final class ControlService: @unchecked Sendable {
                     throw ControlError(message: "\(device.name) stopped while starting. Its window in Carryseed says why.")
                 }
                 // (An Apple Watch, Apple Vision Pro or Apple TV has no helper to say so: there, that it shows a picture.)
-                if d.web != nil, (try? fetch(d, ["watch", "vision", "tv"].contains(d.family) ? "api/setup" : "api/ready"))?["ready"] as? Bool == true,
+                if d.web != nil, (try? fetch(d, Self.notIOS.contains(d.family) ? "api/setup" : "api/ready"))?["ready"] as? Bool == true,
                    (try? frame(d)) != nil {
                     return ["device": d.id, "name": d.name, "state": d.state, "running": true]
                 }
@@ -870,7 +873,7 @@ final class ControlService: @unchecked Sendable {
         let file = URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
         guard file.pathExtension.lowercased() == "ipa" else { throw ControlError(message: "`install` takes an .ipa file.") }
         guard FileManager.default.isReadableFile(atPath: file.path) else { throw ControlError(message: "Cannot read \(file.path).") }
-        guard !["watch", "vision", "tv"].contains(device.family) else { throw ControlError(message: "Apps cannot be installed on \(device.name).") }
+        guard !Self.notIOS.contains(device.family) else { throw ControlError(message: "Apps cannot be installed on \(device.name).") }
         guard let base = device.web else { throw ControlError(message: "\(device.name) is not running: `start` it first.") }
         try permit(device, "install \(file.lastPathComponent)", request, label: nil)
         show(device, ControlMark(text: "Install \(file.lastPathComponent)", from: nil, to: nil))
@@ -1174,7 +1177,7 @@ final class ControlService: @unchecked Sendable {
         lock.lock()
         let silent = frontSilent[device.id].map { ProcessInfo.processInfo.systemUptime - $0 < 30 } ?? false
         lock.unlock()
-        guard !silent, !["watch", "vision", "tv"].contains(device.family) else { return nil }
+        guard !silent, !Self.notIOS.contains(device.family) else { return nil }
         if let bundle = (try? fetch(device, "api/front"))?["bundle"] as? String { return bundle }
         lock.lock()
         frontSilent[device.id] = ProcessInfo.processInfo.systemUptime
@@ -1563,6 +1566,15 @@ final class ControlService: @unchecked Sendable {
             // of the device's keyboard languages.
             for i in 0..<count {
                 if i > 0 { Thread.sleep(forTimeInterval: 0.12) }
+                // A HomeView has no such button: its apps come up with a swipe from the bottom edge.
+                if name == "home" && device.family == "home" {
+                    try finger(0, CGPoint(x: 0.5, y: 0.99))
+                    for step in 1...15 {
+                        Thread.sleep(forTimeInterval: 0.25 / 15)
+                        try finger(step == 15 ? 2 : 1, CGPoint(x: 0.5, y: 0.99 - 0.59 * Double(step) / 15))
+                    }
+                    continue
+                }
                 try chord(name == "next_keyboard" ? 0xE0 : nil, page: page, usage, held: held)
             }
         case "type":
@@ -1573,8 +1585,8 @@ final class ControlService: @unchecked Sendable {
             // unasked), and Command-V pastes it. A Return at the end is pressed after it.
             let unknown = Set(string.filter { Self.characters[$0] == nil })
             let pasting = !unknown.isEmpty || request["paste"] as? Bool == true
-            guard !pasting || (device.family != "watch" && device.family != "tv") else {
-                throw ControlError(message: "On \(device.family == "tv" ? "Apple TV" : "Apple Watch") `type` sends only the keys of a US keyboard, which has no \(unknown.sorted().map { "\"\($0)\"" }.joined(separator: ", ")). Nothing was typed.")
+            guard !pasting || !["watch", "tv", "home"].contains(device.family) else {
+                throw ControlError(message: "On \(device.family == "tv" ? "Apple TV" : device.family == "home" ? "Apple HomeView" : "Apple Watch") `type` sends only the keys of a US keyboard, which has no \(unknown.sorted().map { "\"\($0)\"" }.joined(separator: ", ")). Nothing was typed.")
             }
             try permit(device, "type \(string.count) characters", request, label: nil)
             show(device, ControlMark(text: "Type" + quoted(string.replacingOccurrences(of: "\n", with: "\u{23CE}")), from: nil, to: nil))

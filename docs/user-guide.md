@@ -67,13 +67,14 @@ models you can add; each says what its first start downloads:
 | Apple Watch Series 9 | watchOS 27.2 | Any Apple silicon Mac. |
 | Apple Vision Pro | visionOS 27.2.1 | Any Apple silicon Mac (tried on an M6 so far). Mouse only; see below. |
 | Apple TV 4K | tvOS 27.3 | Any Apple silicon Mac (tried on an M6 so far). 3rd generation. Keyboard only; see below. |
+| Apple HomeView | HomeView Software 27.3 | Any Apple silicon Mac (tried on an M6 so far). The tabletop one, 1088×1088. Touch; see below. |
 
 **Which models your Mac can run.** Carryseed runs iOS's code directly on the
 Mac's processor, so the Mac's chip must have the instructions that iOS is built
 with. The iPhone 18 Pro and iPhone Duo are built for a newer chip than the
 other models:
 
-| Mac's chip | iPhone 14, iPads, Apple Watch, Apple Vision Pro, Apple TV | iPhone 18 Pro, iPhone Duo | What the chip lacks |
+| Mac's chip | iPhone 14, iPads, Apple Watch, Apple Vision Pro, Apple TV, HomeView | iPhone 18 Pro, iPhone Duo | What the chip lacks |
 | --- | --- | --- | --- |
 | M1, M2, M3, M4 | Yes | Yes, since 0.10.28 | CSSC, PAuth_LR, CPA (Carryseed replaces them) |
 | M5 | Yes | Yes, since 0.8.14 | PAuth_LR, CPA (Carryseed replaces them) |
@@ -196,6 +197,22 @@ Agents drive it with keys (`key name=left`, `right`, `up`, `down`, `return`,
 for Control Center), `open` for apps, and `type` for text fields. It has no Apple
 Account, no App Store, no packages or tweaks, and apps cannot be installed on
 it; see [KNOWN-ISSUES.md](../KNOWN-ISSUES.md#carryseed-on-the-mac).
+
+### Apple HomeView
+
+Choose **Apple HomeView** in New Device for the tabletop HomeView with its software
+27.3 (24V669), added in 0.10.38. Its first start downloads about 7 GB from Apple
+and needs about 30 GB of disk. Its window is the square screen, 1088×1088, and
+the mouse is the finger, as on an iPhone:
+
+- **Home** (toolbar), or a swipe up from the bottom edge, opens the apps, and
+  goes back to them from an app. The apps scroll up and down.
+- Calendar turns its months with a swipe up or down.
+
+It is a HomeView of nobody's: with no Apple Account, no iPhone beside it and no
+Home, the apps that need one stop at the page that says so. It has no packages or
+tweaks, and apps cannot be installed on it; see
+[KNOWN-ISSUES.md](../KNOWN-ISSUES.md#carryseed-on-the-mac).
 
 ### iPhone Duo
 

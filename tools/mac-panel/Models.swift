@@ -7,7 +7,7 @@ import AppKit
 // model is called, its panel, what its first start downloads and what it can do are the
 // table's; what differs between an iPhone, an iPad and a watch as such goes by `family`.
 struct DeviceModel: Decodable, Hashable {
-    enum Family: String, Decodable { case phone, pad, watch, vision, tv }
+    enum Family: String, Decodable { case phone, pad, watch, vision, tv, home }
     struct System: Decodable, Hashable { let name, version, build: String }
     struct Panel: Decodable, Hashable { let width, height, ppi, scale: Int }
     struct FirstStart: Decodable, Hashable { let downloadGB, diskGB: Int }
@@ -43,6 +43,7 @@ struct DeviceModel: Decodable, Hashable {
         case .watch: "applewatch"
         case .vision: "visionpro"
         case .tv: "appletv"
+        case .home: "homekit"
         case .phone: "iphone"
         }
     }

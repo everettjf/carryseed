@@ -37,8 +37,10 @@ bool phone();
 bool watch();
 bool mac();
 bool vision();
-// An Apple TV (hw.machine AppleTV*).
+// tvOS: an Apple TV (hw.machine AppleTV*) or a HomeView.
 bool tv();
+// A HomeView (hw.machine HomeAccessory*).
+bool home();
 // Whether the root's system is iOS, a phone's or an iPad's (iPadOS): what the two have in
 // common and a watch's has not (launchd's personas).
 bool ios();

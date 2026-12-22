@@ -1365,7 +1365,7 @@ private final class PanelView: NSView {
         screenLayer.contentsGravity = .resizeAspect
         screenLayer.cornerCurve = .continuous
         screenLayer.masksToBounds = true
-        if !watch && !vision && vm.device.model.family != .tv { registerForDraggedTypes([.fileURL]) }
+        if vm.device.model.supportsAppInstall { registerForDraggedTypes([.fileURL]) }
         addSubview(setup)
         hud.label.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
         dropTarget.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.74).cgColor
@@ -3568,6 +3568,7 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
         let initialSize: CGSize = switch device.model.family {
         case .watch: pixels
         case .vision, .tv: CGSize(width: 960, height: 960 * pixels.height / pixels.width)
+        case .home: CGSize(width: 544, height: 544)
         case .phone, .pad: CGSize(width: 320, height: 320 * pixels.height / pixels.width)
         }
         window = PanelWindow(contentRect: CGRect(origin: .zero, size: initialSize),
@@ -3618,7 +3619,7 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
             let startWidth: CGFloat = switch device.model.family {
             case .watch: pixels.width
             case .vision, .tv: 960
-            case .phone, .pad: pixels.width / device.model.scale
+            case .phone, .pad, .home: pixels.width / device.model.scale
             }
             resizeWindow(width: startWidth)
             window.center()
@@ -4752,6 +4753,8 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
         // An Apple TV: the remote's Home (TV) button, Play/Pause and a screenshot. Its menu
         // and clickpad are the keyboard's Escape, arrows and Return.
         case .tv: return [Self.home, Self.playPause] + Self.commands.filter { $0.tag == 0 && $0.symbol == "camera" }
+        // A HomeView has no lock button and takes no apps.
+        case .home: return Self.commands.filter { $0.tag != 0x30 && $0.action != #selector(chooseApp) }
         case .phone, .pad: return Self.commands
         }
     }
@@ -4760,10 +4763,10 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
     private static let settingsItem = NSToolbarItem.Identifier("settings")
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        let nonIOS = [.watch, .vision, .tv].contains(vm.device.model.family)
+        let nonIOS = [.watch, .vision, .tv, .home].contains(vm.device.model.family)
         return [.flexibleSpace] + (vm.device.model.hasHinge ? [Self.foldItem, Self.hingeItem] : [])
             + (nonIOS ? [] : [Self.tiltItem]) + toolbarCommands.map(\.id)
-            + [.space] + ([.watch, .tv].contains(vm.device.model.family) ? [] : [Self.pasteItem]) + [Self.settingsItem]
+            + [.space] + ([.watch, .tv, .home].contains(vm.device.model.family) ? [] : [Self.pasteItem]) + [Self.settingsItem]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -4880,8 +4883,8 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
     @objc private func pressButton(_ sender: Any) {
         let tag = (sender as? NSMenuItem)?.tag ?? (sender as? NSToolbarItem)?.tag ?? 0
         // A hidden menu item's shortcut still fires: a Vision Pro's has no Lock (toolbarCommands).
-        // An Apple TV has no Lock either.
-        if tag == 0x30 && [.vision, .tv].contains(vm.device.model.family) { return }
+        // An Apple TV and a HomeView have no Lock either.
+        if tag == 0x30 && [.vision, .tv, .home].contains(vm.device.model.family) { return }
         // An Apple TV's Home is its remote's TV button: its Menu button (0x40) is Back, which
         // the Mac's Escape key is.
         press(tag == 0x40 && vm.device.model.family == .tv ? 0x60 : tag)
@@ -5217,18 +5220,19 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, HomeWindowDele
         let watch = controller?.vm.device.model.family == .watch
         let vision = controller?.vm.device.model.family == .vision
         let tv = controller?.vm.device.model.family == .tv
+        let home = controller?.vm.device.model.family == .home
         for item in deviceActions {
             item.target = controller
             if item.tag == 0x30 {
                 let command = watch ? DeviceController.sideButton : DeviceController.lock
                 item.title = command.title
                 item.image = NSImage(systemSymbolName: command.symbol, accessibilityDescription: command.title)
-                item.isHidden = vision || tv
+                item.isHidden = vision || tv || home
             }
             if item.tag == 0xea || item.tag == 0xe9 { item.isHidden = watch || tv }
         }
-        appsItem.submenu = watch || tv ? emptyApps : controller?.appsMenu ?? emptyApps
-        appsItem.isEnabled = controller != nil && !watch && !tv
+        appsItem.submenu = watch || tv || home ? emptyApps : controller?.appsMenu ?? emptyApps
+        appsItem.isEnabled = controller != nil && !watch && !tv && !home
         if let controller { followSettings(controller) }
     }
 

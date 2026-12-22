@@ -34,7 +34,8 @@ if [ "$MODEL_FAMILY" = watch ]; then
   export IDROID_BATTERY_CHARGING="${IDROID_BATTERY_CHARGING:-false}"
 elif [ "$MODEL_FAMILY" = vision ]; then
   VISION=true
-elif [ "$MODEL_FAMILY" = tv ]; then
+elif [ "$MODEL_FAMILY" = tv ] || [ "$MODEL_FAMILY" = home ]; then
+  # A HomeView runs tvOS, with BreadBoard in PineBoard's place.
   TV=true
 fi
 NO_IOS_HELPERS=false

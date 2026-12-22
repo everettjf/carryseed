@@ -341,6 +341,19 @@ func tvAdded() map[string][]kv {
 	return map[string][]kv{"chosen": append(chosen, kv{"display-scale", vData(u32(2))})}
 }
 
+// Apple HomeView, the tabletop one (HomeAccessory17,1, J490AP, A18 T8140, board 2): a tvOS with a
+// touch screen of its own at @2x and no remote. (This model's registry, with the User volume
+// below, is from tiann/iDroid#4356.)
+var homeFills = map[string][]byte{
+	"serial-number":     []byte("H0MEV1EWJ490\x00"),
+	"mlb-serial-number": []byte("C07J49000000000AB\x00"),
+	"region-info":       []byte("LL/A\x00"),
+	"chip-id":           u32(0x8140),
+	"board-id":          u32(0x02),
+}
+
+func isHomeModel(model string) bool { return strings.HasPrefix(model, "HomeAccessory") }
+
 // tableNumbers is chosen's chip-id and board-id from the table (devices.json), for a tree
 // that leaves them to nobody: zeroes without the placeholder flag that marks what iBoot
 // fills in (the trees of the x1 generation, V68AP, V63AP and V64AP, and J707AP's), where
@@ -496,6 +509,10 @@ func buildRegistry(dt *dtNode, camera bool) *regNode {
 	if tv {
 		deviceFills, deviceAdded = tvFills, tvAdded()
 	}
+	home := isHomeModel(cstr(m))
+	if home {
+		deviceFills, deviceAdded = homeFills, tvAdded()
+	}
 	if numbers := tableNumbers(dt, cstr(m)); numbers != nil && !watch {
 		// The chip and board numbers are the table's where the tree has plain zeroes
 		// (devices.json: T8160 and T8132, and the board of each model). Preserve other
@@ -568,6 +585,14 @@ func buildRegistry(dt *dtNode, camera bool) *regNode {
 		volume("disk0s1s6", "xART", "xART", true, false, ""),
 		volume("disk0s1s7", "Hardware", "Hardware", true, false, ""),
 	}
+	if home {
+		// Its usermanagerd keeps the local user in a volume of its own, which it has newfs_apfs
+		// make at the first boot: that looks for the container's scheme and media, and finds the
+		// new volume by the index it is answered (7, kernel/iokit.cpp). Without the volume the user
+		// is thrown away again, and BreadBoard ends as it looks its user up.
+		container.chain = cat(container.chain[1:], "AppleAPFSContainer", "AppleAPFSContainerScheme", "IOPartitionScheme")
+		container.children = append(container.children, volume("disk0s1s8", "User", "User", true, false, ""))
+	}
 	physical := &regNode{name: "APPLE SSD", class: "IOMedia", chain: media, planes: 1, id: id.take(),
 		props: vDict{{"BSD Name", vStr("disk0")}, {"Whole", vBool(true)}, {"Size", vNum(128 << 30)},
 			{"BSD Major", vNum(1)}, {"BSD Minor", vNum(0)}, {"Preferred Block Size", vNum(4096)},
@@ -577,6 +602,9 @@ func buildRegistry(dt *dtNode, camera bool) *regNode {
 			{"BSD Major", vNum(1)}, {"BSD Minor", vNum(1)}, {"Preferred Block Size", vNum(4096)},
 			{"Whole", vBool(false)}, {"Size", vNum(128 << 30)}},
 		children: []*regNode{container}}}
+	if home {
+		physical.children[0].chain = cat(media, "AppleAPFSMedia")
+	}
 	services = append(services, physical)
 
 	// Input. Touch: the panel's sensor as a generic HID digitizer (an IOHIDEventService the
@@ -627,7 +655,7 @@ func buildRegistry(dt *dtNode, camera bool) *regNode {
 		services = append(services, hidService(id, "buttons", "Buttons", 0x0C, 0x01, nil))
 	}
 	// The motion sensors: the phone's (a watch's are not fed by anything yet).
-	if !watch && !tv {
+	if !watch && !tv && !home {
 		services = append(services, motionServices(id)...)
 		if cstr(m) == duoDevice {
 			services = append(services, hingeServices(id)...)
@@ -1113,6 +1141,9 @@ const visionRegistryVersion = "vision-4\n"
 // And of an Apple TV's tree.
 const tvRegistryVersion = "tv-1\n"
 
+// And of a HomeView's tree.
+const homeRegistryVersion = "home-1\n"
+
 // stampFor is the version a registry made from this tree is stamped with.
 func stampFor(dt *dtNode) string {
 	if m, _ := dt.prop("model"); x1Model(cstr(m)) != nil {
@@ -1127,6 +1158,8 @@ func stampFor(dt *dtNode) string {
 		return visionRegistryVersion
 	} else if strings.HasPrefix(cstr(m), "AppleTV") {
 		return tvRegistryVersion
+	} else if isHomeModel(cstr(m)) {
+		return homeRegistryVersion
 	}
 	return registryVersion
 }

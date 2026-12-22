@@ -142,6 +142,10 @@ Where several devices are running, add `device=NAME` (or the id) to every comman
   larger and lighter). `type` types into a focused text field, plain English text only. It
   has no packages, tweaks or app installs.
 
+- An Apple HomeView has a square touch screen: `tap` and `swipe` work as on an iPhone, and
+  `key name=home` opens its apps, which scroll up and down. It has no packages, tweaks or app
+  installs, and `type` types plain English text only.
+
 ## Developing a tweak
 
 With Carryseed 0.9 you can also build a tweak on the Mac and try it on a device. It needs a

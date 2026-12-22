@@ -1193,8 +1193,9 @@ def _jb_prefix(data=None):
 _TWEAK_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,63}\Z")
 SPRINGBOARD = "com.apple.springboard"
 # Each system's own Home Screen program and its bundle: what `stacks` and `log` look at when
-# not told otherwise. tvOS's is PineBoard, visionOS's SurfBoard, watchOS's Carousel.
+# not told otherwise. tvOS's is PineBoard (a HomeView's BreadBoard), visionOS's SurfBoard, watchOS's Carousel.
 HOME_APPS = (("SpringBoard", SPRINGBOARD), ("PineBoard", "com.apple.PineBoard"),
+             ("BreadBoard", "com.apple.BreadBoard"),
              ("SurfBoard", "com.apple.SurfBoard"), ("Carousel", "com.apple.Carousel"))
 
 

@@ -153,6 +153,21 @@ and the phone's code patches (chosen by the cache's UUID; the functions are the 
 - **Input.** A keyboard and the remote's buttons on the consumer page: Menu (0x40) is Back
   and the TV button (0x60) is Home.
 
+### Apple HomeView
+
+`fwprep install -device HomeAccessory17,1` makes a root out of the tabletop HomeView's IPSW (27.3,
+24V669, J490AP). The system is tvOS (its ProductName is Apple TVOS), so it takes the Apple TV's
+Metal bundle, helpers, personas and swap state (`identity::tv()`), with these differences (from
+tiann/iDroid#4356):
+
+- **BreadBoard** is the system application, kept eager as PineBoard is.
+- **The local user's volume.** usermanagerd has newfs_apfs make a volume named by the user's UUID at
+  the first boot and drops the user when it cannot; BreadBoard then ends as it looks the user up.
+  The registry has one more volume (role User, index 7) and the container the classes newfs_apfs
+  looks for; `AppleAPFSContainer`'s method 0 gives the volume its name, which is kept on the
+  root's directory (`user.idroid.user-volume`). It is a directory like the other volumes.
+- **Input.** Its own touch screen, as a phone's; no remote.
+
 ### Apple Vision Pro
 
 `fwprep install -device RealityDevice14,1` makes a root out of visionOS 27. Nothing tracks the

@@ -72,6 +72,8 @@ func writeIdentity(dir string, dt *dtNode) error {
 		lines = append(lines, "hostname=Apple-Vision-Pro")
 	} else if strings.HasPrefix(model, "AppleTV") {
 		lines = append(lines, "hostname=Apple-TV")
+	} else if isHomeModel(model) {
+		lines = append(lines, "hostname=HomeView")
 	}
 	if strings.HasPrefix(model, "iPad") {
 		lines = append(lines, "hostname=iPad")

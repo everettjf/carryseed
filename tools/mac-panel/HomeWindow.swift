@@ -742,7 +742,7 @@ private final class NewDeviceSheet: NSObject, NSTextFieldDelegate {
         list.orientation = .vertical
         list.alignment = .leading
         list.spacing = 6
-        for (family, heading) in [(DeviceModel.Family.phone, "iPhone"), (.pad, "iPad"), (.watch, "Apple Watch"), (.vision, "Apple Vision Pro"), (.tv, "Apple TV")] {
+        for (family, heading) in [(DeviceModel.Family.phone, "iPhone"), (.pad, "iPad"), (.watch, "Apple Watch"), (.vision, "Apple Vision Pro"), (.tv, "Apple TV"), (.home, "Apple HomeView")] {
             let models = DeviceModel.offered.filter { $0.family == family }
             guard !models.isEmpty else { continue }
             let header = NSTextField(labelWithString: heading)
