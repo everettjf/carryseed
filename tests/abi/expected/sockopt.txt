@@ -9,6 +9,29 @@ set NOSIGPIPE 0 again: r=0 errno=0
 NOSIGPIPE after 0 again: r=0 len=4 value=0
 TYPE of a datagram socket: r=0 len=4 value=2
 ERROR of a new socket: r=0 len=4 value=0
+set TRAFFIC_CLASS 0: r=0 errno=0
+set TRAFFIC_CLASS 1: r=0 errno=0
+set TRAFFIC_CLASS 100: r=0 errno=0
+set TRAFFIC_CLASS 200: r=0 errno=0
+set TRAFFIC_CLASS 300: r=0 errno=0
+set TRAFFIC_CLASS 400: r=0 errno=0
+set TRAFFIC_CLASS 500: r=0 errno=0
+set TRAFFIC_CLASS 600: r=0 errno=0
+set TRAFFIC_CLASS 700: r=0 errno=0
+set TRAFFIC_CLASS 800: r=0 errno=0
+set TRAFFIC_CLASS 900: r=0 errno=0
+set TRAFFIC_CLASS 50: r=-1 errno=22
+set TRAFFIC_CLASS 1000: r=-1 errno=22
+set TRAFFIC_CLASS -1: r=-1 errno=22
+0x1126 of a new socket: r=0 len=4 value=0
+set 0x1126: r=0 errno=0
+0x1137 of a new socket: r=0 len=4 value=0
+set 0x1137: r=0 errno=0
+0x10000 of a new socket: r=0 len=4 value=0
+set 0x10000: r=0 errno=0
+0x20000 of a new socket: r=0 len=4 value=0
+set 0x20000: r=0 errno=0
+set DONTFRAG: r=0 errno=0
 set RCVTIMEO: r=0 errno=0
 RCVTIMEO: r=0 len=16 sec=1 usec=500000
 set RCVTIMEO, 4 bytes: r=-1 errno=22

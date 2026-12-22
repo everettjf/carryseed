@@ -4,6 +4,7 @@
 // closed descriptor.
 #include <errno.h>
 #include <netinet/in.h>
+#include <stdio.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/time.h>
@@ -38,6 +39,27 @@ int main(void) {
   get_int("NOSIGPIPE after 0 again", fd, SO_NOSIGPIPE);
   get_int("TYPE of a datagram socket", fd, SO_TYPE);
   get_int("ERROR of a new socket", fd, SO_ERROR);
+
+  // SO_TRAFFIC_CLASS and other private options of Darwin's network policy, by their numbers (bsd/sys/
+  // socket_private.h has the names): what the frameworks set on every connection.
+  const int classes[] = {0, 1, 100, 200, 300, 400, 500, 600, 700, 800, 900, 50, 1000, -1};
+  for (unsigned i = 0; i < sizeof classes / sizeof *classes; ++i) {
+    char key[40];
+    snprintf(key, sizeof key, "set TRAFFIC_CLASS %d", classes[i]);
+    set_int(key, fd, 0x1086, classes[i]);
+  }
+  const int policies[] = {0x1126, 0x1137, 0x10000, 0x20000};
+  for (unsigned i = 0; i < sizeof policies / sizeof *policies; ++i) {
+    char key[40];
+    snprintf(key, sizeof key, "%#x of a new socket", policies[i]);
+    get_int(key, fd, policies[i]);
+    snprintf(key, sizeof key, "set %#x", policies[i]);
+    set_int(key, fd, policies[i], 1);
+  }
+  int on = 1;
+  errno = 0;
+  int df = setsockopt(fd, IPPROTO_IP, IP_DONTFRAG, &on, sizeof on);
+  REC("set DONTFRAG", "r=%d errno=%d", df, df ? errno : 0);
 
   // The timeout as a timeval whose padding is not zero (a time every tick length holds).
   struct timeval tv;

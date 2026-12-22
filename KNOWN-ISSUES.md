@@ -104,8 +104,9 @@ Also known:
   (Morning Light, the Seasons) show nothing: they tint the room around you, and there is no
   picture of one here. The places (White Sands, Mount Hood and the others) open since 0.10.36, as
   does the Digital Crown: see
-  [Environments on the Apple Vision Pro](docs/vision-environments.md). On a page that
-  animates, Safari there can show a small black rectangle beside a button for a moment.
+  [Environments on the Apple Vision Pro](docs/vision-environments.md). On some
+  pages Safari there draws a small layer without its transparency, as a dark rectangle behind a
+  button (on apple.com's front page in about one load of four); loading the page again clears it.
 - An Apple TV 4K (since 0.10.29) runs tvOS 27.3, a newer build than the other models' 27.2.1,
   from the update Apple's servers give an Apple TV (there is no restore image to download):
   its first start downloads about 5 GB and unpacks it with the help of the Mac (macOS 27's
@@ -120,6 +121,8 @@ Also known:
   settings (Match Frame Rate and the like do nothing), and it is tried on an M6 only so far.
   Until 0.10.35 Photos' and Podcasts' tiles on the Home Screen were black while they had the
   focus: tvOS draws those two live, with a part of iOS that Carryseed kept off the GPU.
+  Until 0.10.39 trailers and other streamed video did not start (the Apple TV app showed their
+  posters). It has no sound yet: tvOS plays through an AirPlay output of its own, as a HomeView does.
   Before 0.10.34 the tall posters of most rows in the Apple TV app were blank: a HEIC image of
   one picture, or with an alpha, did not decode (nor did it on the other models). The app keeps
   the pictures it made, so a poster it kept blank before the update may stay so until the app
@@ -129,7 +132,8 @@ Also known:
   Required" (it finds no profiles), Home and Intercom look for a home and go back to the clock,
   Weather shows no forecasts, Podcasts and Music say they cannot connect, and Siri answers nothing.
   Safari loads pages; Calendar, Timers, Alarms, World Clock, Settings and Soundscapes work, though
-  Soundscapes shows its scenes without their sound (timers do ring). It has no
+  Soundscapes shows its scenes without their sound (timers do ring): its system plays media through
+  an AirPlay output of its own, which needs a clock Carryseed does not have. It has no
   Apple Account, packages, tweaks or app installs, and is tried on an M6 only so far.
 - An iPhone Duo (since 0.6.6) folds and unfolds since 0.8.5 (Device > Unfold, or the button at
   the top of its window): the hinge, the inner screen and its touches are there, and the

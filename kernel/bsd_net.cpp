@@ -1374,9 +1374,25 @@ Sys socket_option(int fd, const uint64_t* a, bool get) {
       // SO_RANDOMPORT, SO_NET_SERVICE_TYPE and SO_NETSVC_MARKING_LEVEL: how the traffic is
       // classed, which this one interface does not mark (a new connection's is 0, best effort).
       case 0x1082: case 0x1116: case 0x1119:
+      // More of them, private: which interfaces and radios it may use or wake, what its
+      // statistics are filed under.
+      case 0x1126: case 0x1137: case 0x10000: case 0x20000:
         if (!get) return Sys::ok();
         policy = true;
         break;
+      // SO_TRAFFIC_CLASS: 100 to 900 by hundreds, 0 best effort, 1 background. Network.framework
+      // gives a connection up where a class it was asked for is refused.
+      case 0x1086: {
+        if (get) {
+          policy = true;
+          break;
+        }
+        if (a[4] < sizeof(int)) return Sys::fail(d::EINVAL_);
+        if (!vm::range_in_guest(a[3], sizeof(int))) return Sys::fail(d::EFAULT_);
+        const int tc = *gp<int>(a[3]);
+        if (tc != 1 && (tc < 0 || tc > 900 || tc % 100)) return Sys::fail(d::EINVAL_);
+        return Sys::ok();
+      }
       // SO_NREAD (for a datagram socket, the first datagram's size, as Linux's FIONREAD
       // gives it) and SO_NWRITE: read only.
       case 0x1020: case 0x1024: {
@@ -1396,6 +1412,11 @@ Sys socket_option(int fd, const uint64_t* a, bool get) {
     }
   } else if (level == IPPROTO_IP && opt == 3) {
     opt = IP_TOS;
+  } else if (level == IPPROTO_IP && opt == 28 && !get) {  // IP_DONTFRAG
+    if (a[4] < sizeof(int)) return Sys::fail(d::EINVAL_);
+    if (!vm::range_in_guest(a[3], sizeof(int))) return Sys::fail(d::EFAULT_);
+    const int pmtu = *gp<int>(a[3]) ? IP_PMTUDISC_DO : IP_PMTUDISC_WANT;
+    return host(setsockopt(fd, IPPROTO_IP, IP_MTU_DISCOVER, &pmtu, sizeof pmtu));
   } else if (level == IPPROTO_TCP) {
     // TCP's options are a TCP socket's alone.
     int type = 0;
