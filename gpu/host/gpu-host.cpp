@@ -3734,6 +3734,9 @@ int main(int argc, char** argv) {
       close(fd);
       continue;
     }
+    // What goes back (a decoded picture, bytes read) is as large as what comes: a Mac's Unix socket
+    // takes 8 KiB ahead of its reader otherwise (spikes/mac-gpu/unix-sndbuf.c).
+    if (const int ahead = 256 << 10; !port) setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &ahead, sizeof ahead);
     std::thread([fd] { host.serve(fd); }).detach();
   }
 }
