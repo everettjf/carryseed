@@ -32,6 +32,7 @@ build msgtest $(k ipc shm)
 build memobjtest $(k memobj shm)
 build iokittest $(k iokit path darwin shm log)
 build signtest
+build codesigntest
 build iosurfacetest $(k iosurface)
 build plainformtest
 build regiontest
@@ -45,7 +46,7 @@ build taskthreadstest $all
 build locktest $(k shm bsd_lock proc darwin)
 [ "$1" = build ] && exit 0
 for t in machotest crashreporttest pathtest fdtest waittest socktest stattest xattrtest pkgspawntest \
-  torchtest fileporttest msgtest memobjtest iokittest signtest iosurfacetest plainformtest regiontest \
+  torchtest fileporttest msgtest memobjtest iokittest signtest codesigntest iosurfacetest plainformtest regiontest \
   commpagetest workqtest suspendtest taskthreadstest; do
   "build/host/$t"
 done
