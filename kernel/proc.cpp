@@ -47,6 +47,14 @@ namespace idroid {
 extern char g_exe_path[1024];
 }
 
+// Read by entry.S, which answers getpid, getppid and the credential calls without a trap frame:
+// this process's Proc, and whether a thread of it has ever taken on another identity (settid;
+// those calls then go the slow way until the next fork or spawn).
+extern "C" {
+__attribute__((visibility("hidden"))) const void* g_fast_proc = nullptr;
+__attribute__((visibility("hidden"))) uint8_t g_fast_cred_assumed = 0;
+}
+
 namespace idroid::proc {
 const char* g_guest_env[16];
 int g_nguest_env = 0;
@@ -144,6 +152,18 @@ Table* g;
 int g_self = 0;  // slot (== task) of this process
 
 Proc& self() { return g->procs[g_self]; }
+
+// entry.S's PROC_* and CRED_* offsets.
+static_assert(offsetof(Proc, pid) == 4 && offsetof(Proc, ppid) == 8 && offsetof(Proc, cred) == 628);
+static_assert(offsetof(Cred, ruid) == 0 && offsetof(Cred, euid) == 4 && offsetof(Cred, rgid) == 12 &&
+              offsetof(Cred, egid) == 16);
+
+// This process is the one in a slot from now on (its first program, a spawn's or a fork's child).
+void become(int slot) {
+  g_self = slot;
+  g_fast_proc = &g->procs[slot];
+  g_fast_cred_assumed = 0;
+}
 
 // This process's host descriptor on its executable (ExecImage::fd), at a high number the
 // guest does not use (as fileports keep theirs). A fork's child inherits it with the image.
@@ -360,7 +380,7 @@ void init_first(int32_t pid) {
   p.persona = kNoPersona;
   p.asid = 100000;
   p.start_abstime = commpage::absolute_time();
-  g_self = 0;
+  become(0);
 }
 
 int32_t self_pid() { return self().pid; }
@@ -1338,7 +1358,7 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
 
   // Child (or exec in place).
   if (!setexec) {
-    g_self = pslot;
+    become(pslot);
     {
       shm::Hold h(g->lock);
       g->procs[pslot].host_pid = getpid();
@@ -1513,7 +1533,7 @@ trap::Sys fork() {
     ILOG(kTrap, "  fork -> pid %d (host %d, task %d)", pid, host, slot);
     return trap::Sys::ok(static_cast<uint64_t>(pid), 0);
   }
-  g_self = pslot;
+  become(pslot);
   {
     shm::Hold h(g->lock);
     g->procs[pslot].host_pid = getpid();
@@ -1584,6 +1604,7 @@ int assume_identity(uint32_t uid, uint32_t gid) {
   if (assumed()) return d::EPERM_;
   t_cred = {uid, uid, uid, gid, gid, gid};
   t_assumed_by = self().pid;
+  g_fast_cred_assumed = 1;
   return 0;
 }
 

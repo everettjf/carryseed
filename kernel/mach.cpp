@@ -113,6 +113,9 @@ uint64_t mach_msg2(Ctx& c, const uint64_t* a) {
 
 }  // namespace
 
+// entry.S answers task_self_trap and host_self_trap with these.
+static_assert(ipc::kTaskName == 0x103 && ipc::kHostName == 0x203);
+
 uint64_t mach(Ctx& c, int n, const uint64_t* a) {
   switch (n) {
     case M_task_self_trap: return ipc::kTaskName;

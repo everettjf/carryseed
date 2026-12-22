@@ -43,10 +43,13 @@ build workqtest $all
 build suspendtest $all
 build taskthreadstest $all
 build locktest $(k shm bsd_lock proc darwin)
+# The svc trampoline's answers (kernel/entry.S), driven directly, with no guest.
+[ -x build/host/fastanswertest ] || "${CC:-cc}" -O2 -static tests/host/fastanswertest.c \
+  tests/host/fastanswer_call.S kernel/entry.S -o build/host/fastanswertest
 [ "$1" = build ] && exit 0
 for t in machotest crashreporttest pathtest fdtest waittest socktest stattest xattrtest pkgspawntest \
   torchtest fileporttest msgtest memobjtest iokittest signtest iosurfacetest plainformtest regiontest \
-  commpagetest workqtest suspendtest taskthreadstest; do
+  commpagetest workqtest suspendtest taskthreadstest fastanswertest; do
   "build/host/$t"
 done
 exec build/host/locktest

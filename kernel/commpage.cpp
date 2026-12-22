@@ -21,6 +21,11 @@
 
 extern "C" __attribute__((visibility("hidden"))) uint64_t g_fast_time_boot_cnt = 0;
 extern "C" __attribute__((visibility("hidden"))) uint32_t g_fast_time_mode = 0;
+// entry.S's other answers without a trap frame (getpid, ...): off while each call is to be
+// logged or probes count calls, as the clock's.
+extern "C" {
+__attribute__((visibility("hidden"))) uint8_t g_fast_answers = 0;
+}
 
 namespace idroid::commpage {
 namespace {
@@ -124,6 +129,7 @@ void update_fast_time(bool allow) {
     else if (host_frequency == 19200000) mode = 2;
   }
   __atomic_store_n(&g_fast_time_mode, mode, __ATOMIC_RELEASE);
+  __atomic_store_n(&g_fast_answers, allow ? 1 : 0, __ATOMIC_RELEASE);
 }
 
 void quiescent_tick() {
