@@ -1,0 +1,4 @@
+# Tests whose kept records an older macOS's XNU does not answer: the test, and the first macOS
+# known to answer them. `scripts/test-abi.sh xnu` leaves such a test out on a Mac before that one
+# (GitHub's is on 27.0.1). The records stand for the firmware's kernel.
+originator 27.2

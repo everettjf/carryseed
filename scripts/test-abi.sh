@@ -31,6 +31,17 @@ if [ "$mode" != ikernel ]; then
   out=build/abi/xnu-records
   [ "$mode" = record ] && out=tests/abi/expected
   mkdir -p $out
+  # A test whose records this macOS is too old for (tests/abi/since.txt) says nothing here.
+  now=$(sw_vers -productVersion); kept=
+  for t in $TESTS; do
+    since=$(awk -v t="$t" '$1 == t { print $2 }' tests/abi/since.txt)
+    if [ -n "$since" ] && [ "$(printf '%s\n%s\n' "$since" "$now" | sort -V | head -1)" != "$since" ]; then
+      echo "left out  abi $t: its records are of macOS $since or later (this is $now)"
+    else
+      kept="$kept $t"
+    fi
+  done
+  TESTS=$kept
   for t in $TESTS; do
     [ -x "build/abi/xnu/$t" ] || { echo "no build/abi/xnu/$t (scripts/build-guest.sh)" >&2; exit 1; }
     if [ "$mode" = record ]; then

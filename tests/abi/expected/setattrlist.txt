@@ -71,7 +71,7 @@ owner and group after those: as before
 a flag of the superuser's: r=-1 errno=1
 times of another's file: r=-1 errno=13
 the mode of another's file: r=-1 errno=13
-the flags of another's file: r=-1 errno=1
+the flags of another's file: r=-1 errno=13
 a path from a file's descriptor: r=-1 errno=20
 a path from a closed descriptor: r=-1 errno=9
 a path from the root, with a file's descriptor: r=0 errno=0

@@ -250,14 +250,14 @@ int main(void) {
   REC("owner and group after those", "%s", after.st_uid == st.st_uid && after.st_gid == st.st_gid ? "as before" : "changed");
   word = SF_ARCHIVED;
   set_at("a flag of the superuser's", "file", ATTR_CMN_FLAGS, &word, 4, 0);
-  // /private/var is the superuser's, here and on a Mac.
+  // /private/etc is the superuser's, here and on a Mac (whose /private/var macOS 27.3 also protects).
   int saved = g_dir;
   g_dir = AT_FDCWD;
-  set_at("times of another's file", "/private/var", ATTR_CMN_MODTIME, &one, sizeof one, 0);
+  set_at("times of another's file", "/private/etc", ATTR_CMN_MODTIME, &one, sizeof one, 0);
   word = 0700;
-  set_at("the mode of another's file", "/private/var", ATTR_CMN_ACCESSMASK, &word, 4, 0);
+  set_at("the mode of another's file", "/private/etc", ATTR_CMN_ACCESSMASK, &word, 4, 0);
   word = UF_HIDDEN;
-  set_at("the flags of another's file", "/private/var", ATTR_CMN_FLAGS, &word, 4, 0);
+  set_at("the flags of another's file", "/private/etc", ATTR_CMN_FLAGS, &word, 4, 0);
   g_dir = saved;
 
   // A relative path from a descriptor that is no directory's.

@@ -729,8 +729,10 @@ Sys do_setattrlist(int held, uint64_t alist, uint64_t buf, uint64_t size, uint64
   const uint32_t old_flags = is_link ? 0 : d::get_guest_flags(host_path, fd, follow);
   if (has_flags) {
     if (new_flags == old_flags) has_flags = false;
-    // The upper half (SF_*) is the superuser's.
-    else if (!owner || (!root && ((new_flags ^ old_flags) & 0xffff0000u))) return Sys::fail(d::EPERM_);
+    // The upper half (SF_*) is the superuser's; the rest the owner's, whom XNU looks for second
+    // and names otherwise (tests/abi/setattrlist.c).
+    else if (!root && ((new_flags ^ old_flags) & 0xffff0000u)) return Sys::fail(d::EPERM_);
+    else if (!owner) return Sys::fail(d::EACCES_);
   }
   // The owner is the superuser's to change; the group the owner's, to one of its own.
   if (has_uid && new_uid == st.st_uid) has_uid = false;
