@@ -1,0 +1,9 @@
+add disabled: 0
+added disabled: events: 0
+enabled: data: a period or two
+running: data: a period or two
+disable: 0
+disabled: events: 0
+enabled again: data: a period or two
+enabled with data 0: events: 1
+end: reached

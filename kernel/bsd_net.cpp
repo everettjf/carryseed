@@ -2134,6 +2134,8 @@ bool net_route_fd(int fd) {
          !memcmp(&local, &peer, len);
 }
 
+bool necp_has_route_watch() { return g_has_necp.load(std::memory_order_acquire); }
+
 // A network-v4 file can outlive its publisher, e.g. a standalone guest
 // running against the app root. Check even when inotify is available.
 void necp_route_tick() {
