@@ -915,6 +915,9 @@ private final class SetupView: NSView {
 
     private func update(_ status: Status) {
         let step = ["download", "prepare", "boot"].firstIndex(of: status.stage) ?? 2
+        // Past its install: the VM has the file open still, and reads no more of it.
+        // (firstRun is missing until the VM has said anything of its setup.)
+        if status.stage == "boot", status.firstRun != nil, vm.device.hasFirmwareFile { vm.device.removeFirmwareFile() }
         guard step < 2 || status.firstRun == true else {
             render(.starting)
             return
@@ -992,7 +995,7 @@ private final class SetupView: NSView {
                 button.keyEquivalent = "\r"
                 stack.addArrangedSubview(button)
                 if !vm.device.installed {
-                    add(label("The first start downloads about \(vm.device.model.download.downloadGB) GB from Apple.", size: 12, color: .secondaryLabelColor))
+                    add(label(vm.device.firstStart, size: 12, color: .secondaryLabelColor))
                 }
             case .starting, .stopping:
                 stack.addArrangedSubview(spinner())
@@ -1050,7 +1053,7 @@ private final class SetupView: NSView {
             button.heightAnchor.constraint(equalToConstant: 44).isActive = true
             stack.setCustomSpacing(16, after: button)
             if !vm.device.installed {
-                add(label(vm.device.model.firstStart + " Later starts take seconds.", size: 12,
+                add(label(vm.device.firstStart + " Later starts take seconds.", size: 12,
                           color: .secondaryLabelColor))
             }
         case .starting, .stopping:
@@ -1072,7 +1075,7 @@ private final class SetupView: NSView {
             let steps = column([], spacing: 10)
             steps.alignment = .leading
             add(steps)
-            let labels = ["Start Linux", "Download \(os) firmware from Apple", "Prepare \(os)", "First boot"]
+            let labels = ["Start Linux", vm.device.hasFirmwareFile ? "Read the firmware file" : "Download \(os) firmware from Apple", "Prepare \(os)", "First boot"]
             for (offset, text) in labels.enumerated() {
                 let index = offset - 1
                 let failed = index == -1 && error != nil
@@ -1108,7 +1111,7 @@ private final class SetupView: NSView {
                 ]))
                 return
             }
-            add(label("The first start downloads about \(vm.device.model.download.downloadGB) GB and takes a while. Later starts take seconds.",
+            add(label((vm.device.hasFirmwareFile ? "The first start installs from the firmware file you chose and" : "The first start downloads about \(vm.device.model.download.downloadGB) GB and") + " takes a while. Later starts take seconds.",
                       size: 12, color: .secondaryLabelColor))
         }
     }

@@ -29,6 +29,10 @@ zeros. A surface another process looks up is now brought up to date then. Seen o
 Duo: a snapshot asked through the service, the widget gallery's preview and a Maps widget put
 on the Home Screen draw their maps.
 
+**Safari's page in Settings was blank** on an iPhone or iPad. Fixed in 0.10.40: the page is in a
+small part of the firmware (the App cryptex) Carryseed did not install. A device made before gets
+it, 9 MB from Apple, the next time it starts with a network.
+
 **Weather shows no forecasts.** It opens and draws its sky, but the app and its widget say
 "Weather Unavailable": every request to Apple's weather service is signed with FairPlay ("Mescal"),
 which needs the phone's own hardware, and Carryseed does not imitate it. (Before 0.2.2, opening it
@@ -132,7 +136,8 @@ Also known:
   Required" (it finds no profiles), Home and Intercom look for a home and go back to the clock,
   Weather shows no forecasts, Podcasts and Music say they cannot connect, and Siri answers nothing.
   Safari loads pages; Calendar, Timers, Alarms, World Clock, Settings and Soundscapes work, though
-  Soundscapes shows its scenes without their sound (timers do ring): its system plays media through
+  Soundscapes shows its scenes without their sound (timers do ring) and a video in Safari stays on
+  its first picture: its system plays media through
   an AirPlay output of its own, which needs a clock Carryseed does not have. It has no
   Apple Account, packages, tweaks or app installs, and is tried on an M6 only so far.
 - An iPhone Duo (since 0.6.6) folds and unfolds since 0.8.5 (Device > Unfold, or the button at

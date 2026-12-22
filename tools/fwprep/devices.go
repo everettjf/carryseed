@@ -23,7 +23,7 @@ const x1Generation = "arm64e_x1"
 type modelMember struct {
 	Name   string `json:"name"`
 	Size   uint64 `json:"size"`
-	Packed uint64 `json:"packed"` // the device tree's alone: its size in the IPSW
+	Packed uint64 `json:"packed"` // a compressed member's: its size in the IPSW
 }
 
 type deviceModel struct {
@@ -45,6 +45,7 @@ type deviceModel struct {
 		DeviceTree modelMember  `json:"deviceTree"`
 		System     modelMember  `json:"system"`
 		Cryptex    *modelMember `json:"cryptex"`
+		AppCryptex *modelMember `json:"appCryptex"`
 		Exclave    *modelMember `json:"exclave"`
 	} `json:"ipsw"`
 	// A model Apple publishes no IPSW of (the Apple TV): its full OTA update instead (ota.go).
@@ -117,6 +118,9 @@ func (m *deviceModel) firmware() firmwareSet {
 	}
 	if c := m.IPSW.Cryptex; c != nil {
 		f.cryptexImage, f.cryptexSize = c.Name, c.Size
+	}
+	if a := m.IPSW.AppCryptex; a != nil {
+		f.appCryptexImage, f.appCryptexSize = a.Name, a.Size
 	}
 	if e := m.IPSW.Exclave; e != nil {
 		f.exclave = ipswMember{e.Name, e.Size, true}

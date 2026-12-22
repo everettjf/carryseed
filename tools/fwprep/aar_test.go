@@ -9,7 +9,9 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // aaHeader makes an entry's header of the fields given, in order.
@@ -173,3 +175,86 @@ func TestOTAPayload(t *testing.T) {
 		t.Error("a link out of the root was made")
 	}
 }
+
+// A pbz stream of blocks that say they are compressed: each `size` zeroes from four bytes.
+func pbzCoded(blocks, size int) []byte {
+	b := append([]byte("pbzm"), make([]byte, 8)...)
+	for range blocks {
+		b = binary.BigEndian.AppendUint64(b, uint64(size))
+		b = binary.BigEndian.AppendUint64(b, 4)
+		b = append(b, "code"...)
+	}
+	return b
+}
+
+func TestPBZHoldsNoMoreThanItsPlaces(t *testing.T) {
+	const places, blocks = 3, 20
+	var started atomic.Int32
+	r, err := newPBZReader(bytes.NewReader(pbzCoded(blocks, 64)), func(byte, []byte, []byte) error {
+		started.Add(1)
+		return nil
+	}, places)
+	if err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 64)
+	for i := range blocks {
+		if _, err := io.ReadFull(r, buf); err != nil {
+			t.Fatal(err)
+		}
+		// The one just read out, and those ahead of it.
+		if n := int(started.Load()); n > i+places {
+			t.Fatalf("%d blocks decoded with %d read and %d places", n, i+1, places)
+		}
+	}
+	if _, err := r.Read(buf); err != io.EOF {
+		t.Fatalf("after the last block: %v", err)
+	}
+	r.Close()
+}
+
+// Nothing reads the source or decodes once Close is back, however much was left.
+func TestPBZClose(t *testing.T) {
+	var after atomic.Bool
+	whole := bytes.NewReader(pbzCoded(50, 64))
+	stream := readerFunc(func(p []byte) (int, error) {
+		if after.Load() {
+			t.Error("read after Close")
+		}
+		return whole.Read(p)
+	})
+	r, err := newPBZReader(stream, func(byte, []byte, []byte) error {
+		time.Sleep(time.Millisecond)
+		if after.Load() {
+			t.Error("decoding after Close")
+		}
+		return nil
+	}, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Read(make([]byte, 1)); err != nil {
+		t.Fatal(err)
+	}
+	r.Close()
+	after.Store(true)
+	time.Sleep(5 * time.Millisecond)
+}
+
+func TestPBZCutShort(t *testing.T) {
+	whole := pbzCoded(2, 64)
+	for _, cut := range []int{len(whole) - 1, len(whole) - 4, len(whole) - 10} {
+		r, err := newPBZReader(bytes.NewReader(whole[:cut]), func(byte, []byte, []byte) error { return nil }, 4)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.ReadAll(r); !errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Errorf("cut at %d of %d: %v", cut, len(whole), err)
+		}
+		r.Close()
+	}
+}
+
+type readerFunc func([]byte) (int, error)
+
+func (f readerFunc) Read(p []byte) (int, error) { return f(p) }

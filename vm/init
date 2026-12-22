@@ -92,6 +92,10 @@ packages=$(sed -n 's/.*carryseed\.packages=\([a-z,]*\).*/\1/p' /proc/cmdline)
 # carryseed.refresh= (krun-vm's CARRYSEED_REFRESH): the Mac's screen's rate, in Hz, in place of 60.
 refresh=$(sed -n 's/.*carryseed\.refresh=\([0-9]*\).*/\1/p' /proc/cmdline)
 [ -z "$refresh" ] || export IDROID_REFRESH="$refresh"
+# carryseed.firmware= (krun-vm's CARRYSEED_FIRMWARE): the size of the firmware file /dev/vdc is, to
+# install from in place of a download.
+firmware=$(sed -n 's/.*carryseed\.firmware=\([0-9]*\).*/\1/p' /proc/cmdline)
+[ -z "$firmware" ] || export IDROID_FIRMWARE_DISK=/dev/vdc IDROID_FIRMWARE_SIZE="$firmware"
 exec >/dev/hvc0 2>&1
 log "Mounting writable directories"
 for dir in /run /tmp /var/tmp /var/log /root; do

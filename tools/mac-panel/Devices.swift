@@ -20,6 +20,16 @@ final class Device {
     /// may be made at that path meanwhile (it would land on the startup disk).
     var connected: Bool { !external || FileManager.default.fileExists(atPath: storage.path) }
     var disk: URL { storage.appendingPathComponent("data.img") }
+    /// The firmware file chosen at New Device, a clone made up to whole sectors (the VM gets it as
+    /// a disk): there until the first start has installed from it.
+    var firmwareFile: URL { storage.appendingPathComponent("firmware.img") }
+    var hasFirmwareFile: Bool { FileManager.default.fileExists(atPath: firmwareFile.path) }
+    func removeFirmwareFile() { try? FileManager.default.removeItem(at: firmwareFile) }
+    /// What the first start does, for the texts before it.
+    var firstStart: String {
+        hasFirmwareFile ? "Installs from the firmware file you chose on its first start and needs about \(model.download.diskGB) GB of disk."
+            : model.firstStart
+    }
     /// While DeviceStore.move() is taking its disk to another place: it cannot start.
     fileprivate(set) var moving = false
     var name: String { values["name"] as? String ?? model.name }
@@ -182,8 +192,40 @@ final class DeviceStore {
     }
 
     /// `location`: the folder chosen for its disk, nil for Carryseed's own.
-    func create(model: DeviceModel = .first, name: String? = nil, location: URL? = nil) throws -> Device {
-        try add(name: name ?? freeName(for: model), model: model, source: nil, location: location)
+    func create(model: DeviceModel = .first, name: String? = nil, location: URL? = nil,
+                firmware: URL? = nil) throws -> Device {
+        if let firmware { try Self.check(firmware: firmware, for: model) }
+        return try add(name: name ?? freeName(for: model), model: model, source: nil, location: location, firmware: firmware)
+    }
+
+    /// Whether the file is the model's firmware, by its size: the install checks what is in it.
+    static func check(firmware: URL, for model: DeviceModel) throws {
+        let size = (try firmware.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init)
+        guard size == model.firmware.size else {
+            throw NSError(domain: "Carryseed", code: 11, userInfo: [
+                NSLocalizedDescriptionKey: "\(firmware.lastPathComponent) is not the firmware of this \(model.title).",
+                NSLocalizedRecoverySuggestionErrorKey: "Carryseed needs \(model.system.name) \(model.system.version) (\(model.system.build)) as Apple publishes it, whole: \(model.firmware.name)"])
+        }
+    }
+
+    // A clone takes no room of its own, and the file chosen may go meanwhile.
+    private static func clone(firmware: URL, to file: URL) throws {
+        if clonefile(firmware.path, file.path, 0) != 0 {
+            let code = errno
+            let volume = (try? file.deletingLastPathComponent().resourceValues(forKeys: [.volumeNameKey]).volumeName) ?? "this Mac"
+            throw NSError(domain: "Carryseed", code: 12, userInfo: [
+                NSLocalizedDescriptionKey: "Could not take \(firmware.lastPathComponent) for the device.",
+                NSLocalizedRecoverySuggestionErrorKey: code == EXDEV || code == ENOTSUP
+                    ? "The file must be on the disk the device goes to. Copy it to \(volume) and choose it there."
+                    : NSError(domain: NSPOSIXErrorDomain, code: Int(code)).localizedDescription])
+        }
+        // The clone keeps the file's own permissions and locked flag.
+        _ = chflags(file.path, 0)
+        guard chmod(file.path, 0o600) == 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+        var info = stat()
+        guard stat(file.path, &info) == 0, truncate(file.path, (info.st_size + 511) / 512 * 512) == 0 else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
     }
 
     /// A folder a device's disk can be in: on an APFS volume that can be written. The disk is
@@ -214,7 +256,7 @@ final class DeviceStore {
         return try add(name: source.name + " copy", model: source.model, source: source, location: nil)
     }
 
-    private func add(name: String, model: DeviceModel, source: Device?, location: URL?) throws -> Device {
+    private func add(name: String, model: DeviceModel, source: Device?, location: URL?, firmware: URL? = nil) throws -> Device {
         let folder = directory.appendingPathComponent(UUID().uuidString)
         let stage = directory.appendingPathComponent("." + folder.lastPathComponent)
         try files.createDirectory(at: stage, withIntermediateDirectories: false)
@@ -244,6 +286,7 @@ final class DeviceStore {
             throw NSError(domain: "Carryseed", code: 2, userInfo: [
                 NSLocalizedDescriptionKey: "Could not clone the disk for \(source.name). \(reason)"])
         }
+        if let firmware { try Self.clone(firmware: firmware, to: (storage ?? stage).appendingPathComponent("firmware.img")) }
         try files.moveItem(at: stage, to: folder)
         done = true
         let device = Device(folder: folder, model: model, values: values)
@@ -274,7 +317,7 @@ final class DeviceStore {
             let parent = location ?? device.folder
             var here = stat(), there = stat()
             if stat(old.path, &here) == 0, stat(parent.path, &there) == 0, here.st_dev != there.st_dev {
-                let used = ["data.img", "gpu"].reduce(Int64(0)) { $0 + Self.allocated(old.appendingPathComponent($1)) }
+                let used = ["data.img", "gpu", "firmware.img"].reduce(Int64(0)) { $0 + Self.allocated(old.appendingPathComponent($1)) }
                 // The larger of the two counts: the one for important uses is 0 on some volumes
                 // (a disk image's), the plain one leaves out what macOS can clear.
                 let room = try? parent.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey,
@@ -350,7 +393,7 @@ final class DeviceStore {
 /// a staging folder beside the new place (renamed where that is the same volume, else copied,
 /// the disk as the sparse file it is), and one rename makes the new place. Cancel stops a copy.
 final class DiskMove: @unchecked Sendable {
-    private static let items = ["data.img", "gpu"]
+    private static let items = ["data.img", "gpu", "firmware.img"]
     private let lock = NSLock()
     private var stop = false
     private var copying: (from: URL, to: URL)?

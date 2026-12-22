@@ -139,6 +139,10 @@ and the phone's code patches (chosen by the cache's UUID; the functions are the 
   5556 to `krun-vm`, which decodes it with libcompression (`lzraven_linux.go`; on macOS fwprep
   calls libcompression itself). The device tree is a file in the update. As on the watch,
   there is no OS cryptex: the shared cache is on the System volume.
+- **From a file.** New Device can take a firmware file on the Mac, for any model. The app clones it
+  (`DeviceStore.clone`), makes the clone up to whole sectors, and `krun-vm` gives it to the VM as a
+  read-only disk, `/dev/vdc`, its real size in `carryseed.firmware=`; `fwprep install -local-ipsw
+  -local-size N` reads it there. The clone goes once the system boots.
 - **Personas.** usermanagerd allocates the system, personal and system-proxy personas itself
   at boot, under the names its clients look them up by; ikernel puts none in the table first
   (on the phone it stands in for them), and a process without a persona is in the system one,

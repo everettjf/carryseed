@@ -5,8 +5,8 @@
   "from its Resources) all read. Nothing here is taken from a firmware image: the IPSW addresses,",
   "sizes and chip and board numbers are those of Apple's update catalogue as ipsw.me lists them",
   "(api.ipsw.me/v4/device/MODEL), the member names are the Info.Path entries of each IPSW's",
-  "BuildManifest.plist (OS, Cryptex1,SystemOS, Ap,ExclaveOS, DeviceTree), and the member sizes are",
-  "the IPSW's zip directory's (deviceTree.packed as stored, deviceTree.size inflated).",
+  "BuildManifest.plist (OS, Cryptex1,SystemOS, Cryptex1,AppOS, Ap,ExclaveOS, DeviceTree), and the member sizes are",
+  "the IPSW's zip directory's (packed as stored, size inflated, for a member that is compressed).",
   "ota: for a model Apple publishes no IPSW of (the Apple TV), the full OTA update that Apple's",
   "update service (gdmf.apple.com) offers it: its address, size and SHA-1 (the asset's _Measurement),",
   "the device tree's path and size in it; its chip and board numbers are its update's (ApChipID, ApBoardID).",
@@ -56,7 +56,8 @@
     "size": 11435790353,
     "deviceTree": {"name": "Firmware/all_flash/DeviceTree.d27ap.im4p", "packed": 51588, "size": 51568},
     "system": {"name": "141-10327-223.dmg.aea", "size": 8388608000},
-    "cryptex": {"name": "141-09773-235.dmg.aea", "size": 2415919104}
+    "cryptex": {"name": "141-09773-235.dmg.aea", "size": 2415919104},
+    "appCryptex": {"name": "141-08824-252.dmg", "packed": 8965061, "size": 16777216}
    },
    "panel": {"width": 1170, "height": 2532, "ppi": 460, "scale": 3},
    "firstStart": {"downloadGB": 11, "diskGB": 40},
@@ -80,7 +81,8 @@
     "size": 11434857900,
     "deviceTree": {"name": "Firmware/all_flash/DeviceTree.d28ap.im4p", "packed": 49453, "size": 49433},
     "system": {"name": "141-10147-223.dmg.aea", "size": 8388608000},
-    "cryptex": {"name": "141-10943-234.dmg.aea", "size": 2415919104}
+    "cryptex": {"name": "141-10943-234.dmg.aea", "size": 2415919104},
+    "appCryptex": {"name": "141-08824-252.dmg", "packed": 8965061, "size": 16777216}
    },
    "panel": {"width": 1284, "height": 2778, "ppi": 458, "scale": 3},
    "firstStart": {"downloadGB": 11, "diskGB": 40},
@@ -104,6 +106,7 @@
     "deviceTree": {"name": "Firmware/all_flash/DeviceTree.v63ap.im4p", "packed": 69381, "size": 69442},
     "system": {"name": "141-68953-112.dmg.aea", "size": 9529458688},
     "cryptex": {"name": "141-68931-116.dmg.aea", "size": 2415919104},
+    "appCryptex": {"name": "141-08824-252.dmg", "packed": 8965061, "size": 16777216},
     "exclave": {"name": "141-68945-116.dmg.aea", "size": 553648128}
    },
    "panel": {"width": 1206, "height": 2622, "ppi": 460, "scale": 3},
@@ -129,6 +132,7 @@
     "deviceTree": {"name": "Firmware/all_flash/DeviceTree.v64ap.im4p", "packed": 69166, "size": 69192},
     "system": {"name": "141-68953-112.dmg.aea", "size": 9529458688},
     "cryptex": {"name": "141-68931-116.dmg.aea", "size": 2415919104},
+    "appCryptex": {"name": "141-08824-252.dmg", "packed": 8965061, "size": 16777216},
     "exclave": {"name": "141-68945-116.dmg.aea", "size": 553648128}
    },
    "panel": {"width": 1320, "height": 2868, "ppi": 460, "scale": 3},
@@ -154,6 +158,7 @@
     "deviceTree": {"name": "Firmware/all_flash/DeviceTree.v68ap.im4p", "packed": 74466, "size": 74522},
     "system": {"name": "141-28898-100.dmg.aea", "size": 9529458688},
     "cryptex": {"name": "141-28400-104.dmg.aea", "size": 2415919104},
+    "appCryptex": {"name": "141-28395-112.dmg", "packed": 8957299, "size": 16777216},
     "exclave": {"name": "141-27521-110.dmg.aea", "size": 553648128}
    },
    "panel": {"width": 1398, "height": 2034, "ppi": 460, "scale": 3},
@@ -178,7 +183,8 @@
     "size": 11076975641,
     "deviceTree": {"name": "Firmware/all_flash/DeviceTree.j310ap.im4p", "packed": 40094, "size": 40079},
     "system": {"name": "141-10472-224.dmg.aea", "size": 8053063680},
-    "cryptex": {"name": "141-09336-234.dmg.aea", "size": 2415919104}
+    "cryptex": {"name": "141-09336-234.dmg.aea", "size": 2415919104},
+    "appCryptex": {"name": "141-08824-252.dmg", "packed": 8965061, "size": 16777216}
    },
    "panel": {"width": 1488, "height": 2266, "ppi": 326, "scale": 2},
    "firstStart": {"downloadGB": 10, "diskGB": 35},
@@ -202,7 +208,8 @@
     "size": 12000689504,
     "deviceTree": {"name": "Firmware/all_flash/DeviceTree.j707ap.im4p", "packed": 50254, "size": 50435},
     "system": {"name": "141-10157-224.dmg.aea", "size": 8724152320},
-    "cryptex": {"name": "141-08647-234.dmg.aea", "size": 2415919104}
+    "cryptex": {"name": "141-08647-234.dmg.aea", "size": 2415919104},
+    "appCryptex": {"name": "141-08824-252.dmg", "packed": 8965061, "size": 16777216}
    },
    "panel": {"width": 1640, "height": 2360, "ppi": 264, "scale": 2},
    "firstStart": {"downloadGB": 11, "diskGB": 40},

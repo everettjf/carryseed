@@ -6,6 +6,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"io"
+	"os"
 	"testing"
 )
 
@@ -71,6 +72,26 @@ func testLocalIPSW(t *testing.T, localMembers []ipswMember) {
 	for _, bad := range [][]byte{build(true, false), build(false, true)} {
 		if _, e = parseLocalIPSW(bytes.NewReader(bad), int64(len(bad)), localMembers); e == nil {
 			t.Fatal("invalid archive accepted")
+		}
+	}
+}
+
+// The Mac app gives the file as a disk of whole sectors, with the file's own size beside it.
+func TestLocalSize(t *testing.T) {
+	f, err := os.CreateTemp(t.TempDir(), "firmware")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := f.Truncate(1024); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		given, want int64
+		ok          bool
+	}{{0, 1024, true}, {0, 1000, false}, {1000, 1000, true}, {1024, 1024, true}, {1000, 1024, false}, {512, 512, false}, {1025, 1025, false}} {
+		if n, err := localSize(f, c.given, c.want); (err == nil) != c.ok || (c.ok && n != c.want) {
+			t.Errorf("size given %d, wanted %d: %d, %v", c.given, c.want, n, err)
 		}
 	}
 }

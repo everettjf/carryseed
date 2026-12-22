@@ -22,16 +22,33 @@ type localIPSW struct {
 	tree_   string // the device tree's member
 }
 
-func openLocalIPSW(f *os.File, fw firmwareSet) (*localIPSW, error) {
+// localSize is the size of the firmware file f is, which has to be `want`. The Mac app gives the
+// file as a disk, whose size is the file's made up to whole sectors: `given` is the file's own.
+func localSize(f *os.File, given, want int64) (int64, error) {
 	size, err := f.Seek(0, io.SeekEnd)
 	if err != nil {
-		return nil, fmt.Errorf("local IPSW must be seekable: %w", err)
+		return 0, fmt.Errorf("the firmware file must be seekable: %w", err)
 	}
-	if size != fw.ipswSize {
-		return nil, fmt.Errorf("wrong IPSW size: %d (expected %d)", size, fw.ipswSize)
+	if given != 0 {
+		if given > size || size-given >= 512 {
+			return 0, fmt.Errorf("the firmware file has %d bytes, not %d", size, given)
+		}
+		size = given
+	}
+	if size != want {
+		return 0, fmt.Errorf("the wrong firmware file: %d bytes (expected %d)", size, want)
+	}
+	return size, nil
+}
+
+func openLocalIPSW(f *os.File, given int64, fw firmwareSet) (*localIPSW, error) {
+	size, err := localSize(f, given, fw.ipswSize)
+	if err != nil {
+		return nil, err
 	}
 	return parseLocalIPSW(f, size, fw.members())
 }
+
 func parseLocalIPSW(source io.ReaderAt, size int64, members []ipswMember) (*localIPSW, error) {
 	z, err := zip.NewReader(source, size)
 	if err != nil {

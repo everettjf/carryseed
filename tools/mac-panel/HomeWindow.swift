@@ -388,7 +388,7 @@ final class HomeWindow: NSObject, NSWindowDelegate, NSTableViewDelegate, NSTable
         let unavailable = device.model.unavailable
         primary.isEnabled = state != "Stopping" && ((unavailable == nil && device.connected && !device.moving) || !stopped)
         stop.isHidden = stopped || state == "Stopping"
-        firstStart.stringValue = unavailable ?? device.model.firstStart
+        firstStart.stringValue = unavailable ?? device.firstStart
         firstStart.isHidden = unavailable == nil && (device.installed || !device.connected)
         duplicate.isEnabled = stopped && device.installed && !device.moving
         move.isEnabled = stopped && device.connected && !device.moving
@@ -506,7 +506,7 @@ final class HomeWindow: NSObject, NSWindowDelegate, NSTableViewDelegate, NSTable
         let sheet = NewDeviceSheet(store: store)
         window.beginSheet(sheet.window) { [weak self] response in
             guard response == .OK, let self else { return }
-            self.add { try self.store.create(model: sheet.model, name: sheet.chosenName, location: sheet.location) }
+            self.add { try self.store.create(model: sheet.model, name: sheet.chosenName, location: sheet.location, firmware: sheet.firmware) }
             _ = sheet
         }
     }
@@ -727,6 +727,9 @@ private final class NewDeviceSheet: NSObject, NSTextFieldDelegate {
     private let picker = LocationPicker()
     /// The folder chosen for the device's disk; nil is Carryseed's own (Application Support).
     var location: URL? { picker.location }
+    private let source = NSPopUpButton()
+    /// The firmware file chosen for this model; nil downloads it from Apple.
+    private(set) var firmware: URL? { didSet { fillSource() } }
 
     var chosenName: String {
         let name = nameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -766,6 +769,15 @@ private final class NewDeviceSheet: NSObject, NSTextFieldDelegate {
         let place = picker.button
         let placeLabel = NSTextField(labelWithString: "Location:")
         let places = NSStackView(views: [placeLabel, place])
+        source.target = self
+        source.action = #selector(sourceChosen)
+        source.setAccessibilityLabel("Firmware")
+        source.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        (source.cell as? NSPopUpButtonCell)?.lineBreakMode = .byTruncatingMiddle
+        let sourceLabel = NSTextField(labelWithString: "Firmware:")
+        sourceLabel.alignment = .right
+        let sources = NSStackView(views: [sourceLabel, source])
+        fillSource()
         nameLabel.alignment = .right
         placeLabel.alignment = .right
         let cancel = NSButton(title: "Cancel", target: self, action: #selector(cancel))
@@ -773,7 +785,7 @@ private final class NewDeviceSheet: NSObject, NSTextFieldDelegate {
         let create = NSButton(title: "Create", target: self, action: #selector(create))
         create.keyEquivalent = "\r"
         let buttons = NSStackView(views: [NSView(), cancel, create])
-        let column = NSStackView(views: [title, list, note, name, places, buttons])
+        let column = NSStackView(views: [title, list, note, name, places, sources, buttons])
         column.orientation = .vertical
         column.alignment = .leading
         column.spacing = 14
@@ -788,8 +800,11 @@ private final class NewDeviceSheet: NSObject, NSTextFieldDelegate {
             column.trailingAnchor.constraint(equalTo: content.trailingAnchor),
             column.widthAnchor.constraint(equalToConstant: 520),
         ])
-        placeLabel.widthAnchor.constraint(equalTo: nameLabel.widthAnchor).isActive = true
-        for view in [list, note, name, places, buttons] {
+        for label in [nameLabel, placeLabel] {
+            label.widthAnchor.constraint(equalTo: sourceLabel.widthAnchor).isActive = true
+        }
+        sourceLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        for view in [list, note, name, places, sources, buttons] {
             view.widthAnchor.constraint(equalTo: column.widthAnchor, constant: -40).isActive = true
         }
         window.initialFirstResponder = nameField
@@ -804,13 +819,45 @@ private final class NewDeviceSheet: NSObject, NSTextFieldDelegate {
 
     private func choose(_ model: DeviceModel) {
         guard model.unavailable == nil else { return }
+        if self.model != model { firmware = nil }  // the file is one model's
         self.model = model
         for (each, row) in rows { row.selected = each == model }
-        note.stringValue = model.firstStart
+        fillSource()
         if !nameEdited { nameField.stringValue = store.freeName(for: model) }
     }
 
     func controlTextDidChange(_ obj: Notification) { nameEdited = true }
+
+    // Where the first start gets the system from: Apple, or a file of it on this Mac.
+    private func fillSource() {
+        source.removeAllItems()
+        source.addItem(withTitle: "Download from Apple")
+        if let firmware { source.addItem(withTitle: firmware.lastPathComponent) }
+        source.menu?.addItem(.separator())
+        source.addItem(withTitle: "Choose File…")
+        source.selectItem(at: firmware == nil ? 0 : 1)
+        source.toolTip = firmware?.path
+        note.stringValue = firmware == nil ? model.firstStart
+            : "Installs from this file on its first start and needs about \(model.download.diskGB) GB of disk. The file stays as it is."
+    }
+
+    @objc private func sourceChosen() {
+        if source.indexOfSelectedItem == 0 {
+            firmware = nil
+        } else if source.indexOfSelectedItem == source.numberOfItems - 1 {
+            let panel = NSOpenPanel()
+            panel.prompt = "Choose"
+            panel.message = "Choose \(model.system.name) \(model.system.version) (\(model.system.build)) for \(model.title), as downloaded from Apple: \(model.firmware.name)"
+            if panel.runModal() == .OK, let url = panel.url {
+                do {
+                    try DeviceStore.check(firmware: url, for: model)
+                    firmware = url
+                    return
+                } catch { NSAlert(error: error).runModal() }
+            }
+            fillSource()
+        }
+    }
 
     @objc private func cancel() { window.sheetParent?.endSheet(window, returnCode: .cancel) }
     @objc private func create() { window.sheetParent?.endSheet(window, returnCode: .OK) }

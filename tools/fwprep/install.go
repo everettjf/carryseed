@@ -131,13 +131,15 @@ func install(args []string) error {
 	firmware := fl.String("firmware", "", "directory of the downloaded members")
 	root := fl.String("root", "", "the root to make")
 	ikernel := fl.String("ikernel", "", "ikernel, which runs the firmware's newfs_apfs for the disk")
-	local := fl.Bool("local-ipsw", false, "read a seekable IPSW on stdin or a passed descriptor")
+	local := fl.Bool("local-ipsw", false, "read a seekable IPSW (an Apple TV's: its OTA update) on stdin or a passed descriptor")
+	localBytes := fl.Int64("local-size", 0, "the size of the file on stdin, where that is a disk of whole sectors")
 	socket := fl.String("local-ipsw-socket", "", "private Unix socket for IPSW descriptor")
 	exclaveOnly := fl.Bool("exclave-only", false, "add the ExclaveOS cryptex to an existing root")
+	appOnly := fl.Bool("app-cryptex-only", false, "add the App cryptex to an existing root")
 	keep := fl.Bool("keep", false, "keep the images afterwards")
 	device := fl.String("device", phoneDevice, "the device the firmware is for")
 	fl.Parse(args)
-	if *firmware == "" || *root == "" || (!*exclaveOnly && *ikernel == "") {
+	if *firmware == "" || *root == "" || (!*exclaveOnly && !*appOnly && *ikernel == "") {
 		usage()
 	}
 	fw, ok := firmwares[*device]
@@ -146,9 +148,8 @@ func install(args []string) error {
 	}
 	img := func(name string) string { return filepath.Join(*firmware, name) }
 	open := func(name string) (*image, error) { return openImage(img(name)) }
-	if fw.ota != "" && (*local || *exclaveOnly) {
-		return fmt.Errorf("%s installs from its OTA update only", *device)
-	}
+	// Where the registry step reads the device tree, which an OTA update is unpacked with.
+	treePath := img(fw.deviceTree)
 	if *local {
 		if err := os.MkdirAll(*firmware, 0700); err != nil {
 			return err
@@ -162,37 +163,30 @@ func install(args []string) error {
 			}
 			defer source.Close()
 		}
-		archive, err := openLocalIPSW(source, fw)
-		if err != nil {
+		treePath += ".local"
+		defer os.Remove(treePath)
+		var err error
+		if fw.ota != "" {
+			var size int64
+			if size, err = localSize(source, *localBytes, fw.otaSize); err != nil {
+				return err
+			}
+			open = func(name string) (*image, error) { return openImageSource(img(name), source, size) }
+		} else if open, err = openLocal(source, *localBytes, fw, img, treePath); err != nil {
 			return err
 		}
-		if !*exclaveOnly {
-			tree, err := archive.tree()
-			if err != nil {
-				return err
-			}
-			// Keep the tiny device tree separate; large AEA members are never copied.
-			if err := os.WriteFile(img(fw.deviceTree)+".local", tree, 0600); err != nil {
-				return err
-			}
-			defer os.Remove(img(fw.deviceTree) + ".local")
+	}
+	if *appOnly {
+		if fw.appCryptexImage == "" || *device == macDevice {
+			return fmt.Errorf("no App cryptex to add for %s", *device)
 		}
-		open = func(name string) (*image, error) {
-			if !archive.isStored(name) {
-				tmp := img(name) + ".local"
-				if err := archive.extractFile(name, tmp); err != nil {
-					return nil, err
-				}
-				im, err := openImage(tmp)
-				os.Remove(tmp)
-				return im, err
-			}
-			r, size, err := archive.section(name)
-			if err != nil {
-				return nil, err
-			}
-			return openImageSource(img(name), r, size)
+		if err := installAppCryptex(*root, fw.appCryptexImage, open); err != nil {
+			return err
 		}
+		if !*keep && !*local {
+			os.Remove(img(fw.appCryptexImage))
+		}
+		return nil
 	}
 	if *exclaveOnly {
 		if fw.exclave.name == "" {
@@ -232,8 +226,12 @@ func install(args []string) error {
 	var im *image
 	var err error
 	if fw.ota != "" {
-		// The OTA's device tree is written beside it, where the registry step reads it.
-		err = extractOTA(img(fw.ota), fw.deviceTree, img(fw.deviceTree), *root, otaInstallOptions(*root), progressBytes)
+		im, err = open(fw.ota)
+		if err != nil {
+			return err
+		}
+		err = extractOTA(im, fw.deviceTree, treePath, *root, otaInstallOptions(*root), progressBytes)
+		im.Close()
 	} else {
 		im, err = open(fw.systemImage)
 		if err != nil {
@@ -279,7 +277,11 @@ func install(args []string) error {
 				}
 			}
 		}
-		if fw.appCryptexImage != "" {
+		if fw.appCryptexImage != "" && *device != macDevice {
+			if err := installAppCryptex(*root, fw.appCryptexImage, open); err != nil {
+				return err
+			}
+		} else if fw.appCryptexImage != "" {
 			im, err = open(fw.appCryptexImage)
 			if err != nil {
 				return err
@@ -318,10 +320,6 @@ func install(args []string) error {
 	}
 
 	step("registry")
-	treePath := img(fw.deviceTree)
-	if *local {
-		treePath += ".local"
-	}
 	if err := installRegistry(*root, treePath); err != nil {
 		return fmt.Errorf("registry: %w", err)
 	}
@@ -356,6 +354,52 @@ func install(args []string) error {
 	return nil
 }
 
+// openLocal reads the members of an IPSW in place, less the tiny device tree, which it writes to
+// treePath: the large AEA members are never copied.
+func openLocal(source *os.File, given int64, fw firmwareSet, img func(string) string, treePath string) (func(string) (*image, error), error) {
+	archive, err := openLocalIPSW(source, given, fw)
+	if err != nil {
+		return nil, err
+	}
+	tree, err := archive.tree()
+	if err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(treePath, tree, 0600); err != nil {
+		return nil, err
+	}
+	return func(name string) (*image, error) {
+		if !archive.isStored(name) {
+			tmp := img(name) + ".local"
+			if err := archive.extractFile(name, tmp); err != nil {
+				return nil, err
+			}
+			im, err := openImage(tmp)
+			os.Remove(tmp)
+			return im, err
+		}
+		r, size, err := archive.section(name)
+		if err != nil {
+			return nil, err
+		}
+		return openImageSource(img(name), r, size)
+	}, nil
+}
+
+// The App cryptex has Safari's settings and its daemons: the System volume's links to them
+// (System/Library/PreferenceBundles/MobileSafariSettings.bundle) lead there through
+// System/Cryptexes/App, and without it that page is blank.
+func installAppCryptex(root, name string, open func(string) (*image, error)) error {
+	return stageCryptex(root, "App", "System/Library/PreferenceBundles/MobileSafariSettings.bundle", func(stage string) error {
+		im, err := open(name)
+		if err != nil {
+			return err
+		}
+		defer im.Close()
+		return extract(im, "", stage, extractOptions{}, nil)
+	})
+}
+
 // SILManager builds its indicator manifest from the ExclaveOS cryptex. Publish
 // the volume only after extraction finishes so an interrupted upgrade can retry.
 func installExclave(root, name string, open func(string) (*image, error)) error {
@@ -370,8 +414,14 @@ func installExclave(root, name string, open func(string) (*image, error)) error 
 }
 
 func stageExclave(root string, unpack func(string) error) error {
-	dest := filepath.Join(root, "private/preboot/Cryptexes/ExclaveOS")
-	if info, err := os.Stat(filepath.Join(dest, "System/ExclaveKit")); err == nil && info.IsDir() {
+	return stageCryptex(root, "ExclaveOS", "System/ExclaveKit", unpack)
+}
+
+// stageCryptex unpacks a cryptex beside its place and moves it there whole, unless the
+// directory `has`, which it must have, is there already.
+func stageCryptex(root, name, has string, unpack func(string) error) error {
+	dest := filepath.Join(root, "private/preboot/Cryptexes", name)
+	if info, err := os.Stat(filepath.Join(dest, has)); err == nil && info.IsDir() {
 		return nil
 	} else if err != nil && !os.IsNotExist(err) {
 		return err
@@ -380,17 +430,17 @@ func stageExclave(root string, unpack func(string) error) error {
 	if err := os.MkdirAll(parent, 0755); err != nil {
 		return err
 	}
-	tmp, err := os.MkdirTemp(parent, ".exclave-*")
+	tmp, err := os.MkdirTemp(parent, ".cryptex-*")
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(tmp)
-	stage := filepath.Join(tmp, "ExclaveOS")
+	stage := filepath.Join(tmp, name)
 	if err := unpack(stage); err != nil {
-		return fmt.Errorf("ExclaveOS: %w", err)
+		return fmt.Errorf("%s cryptex: %w", name, err)
 	}
-	if info, err := os.Stat(filepath.Join(stage, "System/ExclaveKit")); err != nil || !info.IsDir() {
-		return fmt.Errorf("ExclaveOS image is missing System/ExclaveKit")
+	if info, err := os.Stat(filepath.Join(stage, has)); err != nil || !info.IsDir() {
+		return fmt.Errorf("the %s cryptex's image is missing %s", name, has)
 	}
 	// Unlike os.Rename, rename(2) accepts an empty mount point but still
 	// refuses to replace a populated directory.

@@ -68,14 +68,9 @@ func (s *otaSegments) Read(p []byte) (int, error) {
 	}
 }
 
-// extractOTA writes the System volume of the OTA at otaPath into dest, and its device tree
-// of this name, unless "", to treePath.
-func extractOTA(otaPath, treeName, treePath, dest string, opts otaOptions, progress func(files, bytes int64)) error {
-	im, err := openImage(otaPath)
-	if err != nil {
-		return err
-	}
-	defer im.Close()
+// extractOTA writes the System volume of the OTA into dest, and its device tree of this name,
+// unless "", to treePath.
+func extractOTA(im *image, treeName, treePath, dest string, opts otaOptions, progress func(files, bytes int64)) error {
 	decode, closeDecoder, err := otaDecoder()
 	if err != nil {
 		return err
@@ -119,7 +114,7 @@ func extractOTA(otaPath, treeName, treePath, dest string, opts otaOptions, progr
 			break
 		}
 		if err != nil {
-			return fmt.Errorf("%s: %w", otaPath, err)
+			return fmt.Errorf("%s: %w", im.path, err)
 		}
 		if e.typ != 'F' {
 			continue
@@ -157,10 +152,10 @@ func extractOTA(otaPath, treeName, treePath, dest string, opts otaOptions, progr
 		return err
 	}
 	if treeName != "" && !gotTree {
-		return fmt.Errorf("%s: no %s", otaPath, treeName)
+		return fmt.Errorf("%s: no %s", im.path, treeName)
 	}
 	if payloads == 0 || links == nil {
-		return fmt.Errorf("%s: no System volume payload", otaPath)
+		return fmt.Errorf("%s: no System volume payload", im.path)
 	}
 	if err := w.links(links); err != nil {
 		return err
@@ -202,6 +197,7 @@ func (w *otaWriter) payload(r io.Reader, decode blockDecoder) error {
 	if err != nil {
 		return err
 	}
+	defer p.Close()
 	a := newAAReader(p)
 	for {
 		e, err := a.Next()
@@ -384,7 +380,12 @@ func otaCmd(args []string) error {
 		tree, treePath = args[2], filepath.Join(filepath.Dir(filepath.Clean(args[1])), args[2])
 	}
 	start := time.Now()
-	err := extractOTA(args[0], tree, treePath, args[1], otaOptions{}, progressBytes)
+	im, err := openImage(args[0])
+	if err != nil {
+		return err
+	}
+	defer im.Close()
+	err = extractOTA(im, tree, treePath, args[1], otaOptions{}, progressBytes)
 	fmt.Fprintf(os.Stderr, "fwprep: ota took %s\n", time.Since(start).Round(time.Millisecond))
 	return err
 }

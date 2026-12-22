@@ -845,6 +845,11 @@ GitHub 现状（2026-12-20）：没有开着的 issue、PR 和讨论；最近 12
    - **0.10.38**（2026-12-22）：新机型 Apple HomeView（桌面款 HomeAccessory17,1，27.3 / 24V669，固件从 Apple 的 IPSW 下载）。系统是 tvOS，主程序 BreadBoard，1088×1088 触摸屏；用 Apple TV 的 Metal bundle 和辅助程序。usermanagerd 首次启动要建一个以用户 UUID 命名的 User 卷（注册表和卷来自 tiann/iDroid#4356）。Home 是从底边上滑；有 App 在前时 BreadBoard 不接受打开另一个，所以 agent 的 `open` 先上滑离开。有声音（音频插件改 tvOS 平台标记）。17 个 App 都打开用过。音频插件在 Apple TV 和 Vision Pro 上能加载但没听到声音，没有启用，待查。
    - **0.10.39**（2026-12-22）：Apple TV 和 HomeView 能播流媒体（TV app 的预告片）。27.3 的 Network.framework 在 `SO_TRAFFIC_CLASS` 被拒绝时放弃连接，ikernel 以前不认这个选项；按真 XNU 的回答补上它和另外四个策略选项、`IP_DONTFRAG`，加进 ABI 测试 `sockopt`。CI 的 `guest-build` 一直等不到 macOS 机器（换 `macos-26` 也一样），在本机的真固件上跑了全部 55 项 guest 测试和 45 项 ABI 测试，全过。
      没解决的，和排除了什么：tvOS / HomeView 的媒体声音走系统自己的 AirPlay 输出（`vmus` 端口，要 TimeSync 时钟），报 -15486；visionOS Safari 的暗色矩形是一层颜色对、透明度当成 1 来合成，约四分之一的加载出现，与 `CA_DISABLE_*` 开关、双平面表面的首次填充、每个贴图各建一个 IOSurface 都无关。
+   - **0.10.40**（2026-12-22）：磁盘：每次启动 `fstrim`，把删掉的文件占的块还给 Mac。实测 iPhone 14 40.4 → 26.0 GB，Duo 40.6 → 28.4，HomeView 23.7 → 16.2，Apple TV 约 20 → 14.4。
+     本地固件：New Device 可以选 Mac 上的固件文件（各机型的 IPSW，Apple TV 的 OTA）。App 用 APFS 克隆一份、补齐到整扇区，作为只读磁盘 `/dev/vdc` 给虚拟机，fwprep 直接从中读（`-local-size` 是文件原来的大小），装完就删。实测 tvOS 和 HomeView 从本地文件装好并启动。
+     解包：OTA 的块解码限制同时持有的块数，出错时先停下预读再关文件（参考 tiann/iDroid#4391）。同一 PR 的 Go 版 LZRaven 不需要：Carryseed 要求 macOS 27，系统自带解码器。
+     iPhone 和 iPad 补装 App cryptex（9 MB），“设置”里的 Safari 页不再空白；已有设备下次联网启动时自动补（同样来自那个 PR）。
+     HomeView 视频验证：流媒体能取到、能解码第一帧，但时间不走，原因与没有声音相同，0.10.41 解决。
    - 同版 Apple TV：`open`、粘贴和开发命令能用了（idroid-installd、idroid-dns 的 tvOS 版），Home 回主屏幕（TV 按钮设置默认 Home Screen），遥控器加 App Switcher、Control Center（`key count=2` / `duration=1`），13 个 App 都点过。
 2. **0.11 Skydive（B）**，内容不变（见下面"0.11 Skydive（B）"）。Environments 卡在需要很长时间的 GPU 工作上时，先做 0.11，不让它挡住。
 3. 穿插：上面已知问题里的小修照旧攒几项发一版；有新 issue 先处理。

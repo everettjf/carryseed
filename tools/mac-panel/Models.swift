@@ -11,6 +11,12 @@ struct DeviceModel: Decodable, Hashable {
     struct System: Decodable, Hashable { let name, version, build: String }
     struct Panel: Decodable, Hashable { let width, height, ppi, scale: Int }
     struct FirstStart: Decodable, Hashable { let downloadGB, diskGB: Int }
+    /// The file Apple publishes the system in: an IPSW, or an Apple TV's whole OTA update.
+    struct Firmware: Decodable, Hashable {
+        let url: URL
+        let size: Int64
+        var name: String { url.lastPathComponent }
+    }
     struct Capabilities: Decodable, Hashable { let rotation, camera, appInstall, packages, homeSwipe: Bool }
 
     /// What device.plist's `model` and the VM's carryseed.device= say: "iPhone14,7".
@@ -27,6 +33,8 @@ struct DeviceModel: Decodable, Hashable {
     let generation: String
     let panel: Panel
     let download: FirstStart
+    private let ipsw, ota: Firmware?
+    var firmware: Firmware { (ota ?? ipsw)! }  // the table has the one or the other
     let memoryMB: Int
     let capabilities: Capabilities
     /// No longer offered for a new device; a device of the model made before keeps starting.
@@ -34,7 +42,7 @@ struct DeviceModel: Decodable, Hashable {
 
     private enum CodingKeys: String, CodingKey {
         case identifier, title = "name", name = "deviceName", detail, family, cardSymbol = "symbol", system = "os",
-             generation, panel, download = "firstStart", memoryMB, capabilities, retired
+             generation, panel, ipsw, ota, download = "firstStart", memoryMB, capabilities, retired
     }
 
     var symbol: String {

@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sync"
 )
 
 type aaBlob struct {
@@ -237,15 +238,19 @@ type blockDecoder func(algo byte, src, dst []byte) error
 
 var errNoDecoder = errors.New("no decoder for this compression on this system")
 
-// pbzReader unpacks a pbz stream, decoding up to `ahead` blocks at once and reading them
-// in order.
+// No block of an update is larger; those of the Apple TV's are 8 MiB.
+const maxPBZBlock = 64 << 20
+
+// pbzReader unpacks a pbz stream, its blocks decoded at once and read in order. `atOnce` blocks
+// are also all it holds, those decoded and not read yet among them (as tiann/iDroid#4391 has it).
 type pbzReader struct {
-	r       io.Reader
-	algo    byte
-	decode  blockDecoder
-	results chan chan pbzBlock
-	cur     []byte
-	err     error
+	blocks chan chan pbzBlock
+	held   chan struct{} // a place for each block, from its reading until it has been read out
+	stop   chan struct{}
+	busy   sync.WaitGroup // the reading ahead, and each block being decoded
+	cur    []byte
+	has    bool // cur's place is still held
+	err    error
 }
 
 type pbzBlock struct {
@@ -253,7 +258,7 @@ type pbzBlock struct {
 	err  error
 }
 
-func newPBZReader(r io.Reader, decode blockDecoder, ahead int) (*pbzReader, error) {
+func newPBZReader(r io.Reader, decode blockDecoder, atOnce int) (*pbzReader, error) {
 	var head [12]byte
 	if _, err := io.ReadFull(r, head[:]); err != nil {
 		return nil, fmt.Errorf("pbz: %w", err)
@@ -261,75 +266,93 @@ func newPBZReader(r io.Reader, decode blockDecoder, ahead int) (*pbzReader, erro
 	if string(head[:3]) != "pbz" {
 		return nil, fmt.Errorf("pbz: bad magic %q", head[:4])
 	}
-	p := &pbzReader{r: r, algo: head[3], decode: decode, results: make(chan chan pbzBlock, ahead)}
-	limit := make(chan struct{}, ahead)
-	go func() {
-		defer close(p.results)
+	p := &pbzReader{
+		blocks: make(chan chan pbzBlock, atOnce),
+		held:   make(chan struct{}, atOnce),
+		stop:   make(chan struct{}),
+	}
+	p.busy.Go(func() {
+		defer close(p.blocks)
 		for {
-			var bh [16]byte
-			if _, err := io.ReadFull(r, bh[:]); err != nil {
-				if err != io.EOF {
-					p.send(pbzBlock{err: fmt.Errorf("pbz: block header: %w", err)})
-				}
+			select {
+			case p.held <- struct{}{}:
+			case <-p.stop:
 				return
 			}
-			usize, csize := binary.BigEndian.Uint64(bh[:8]), binary.BigEndian.Uint64(bh[8:])
-			if usize > 256<<20 || csize > 256<<20 {
-				p.send(pbzBlock{err: fmt.Errorf("pbz: block of %d bytes (%d stored)", usize, csize)})
-				return
-			}
-			src := make([]byte, csize)
-			if _, err := io.ReadFull(r, src); err != nil {
-				p.send(pbzBlock{err: fmt.Errorf("pbz: block: %w", err)})
+			src, size, err := nextPBZBlock(r)
+			if err == io.EOF {
 				return
 			}
 			out := make(chan pbzBlock, 1)
-			p.results <- out
-			if csize == usize {
+			p.blocks <- out // as many as there are places: this does not wait
+			if err != nil {
+				out <- pbzBlock{err: fmt.Errorf("pbz: %w", err)}
+				return
+			}
+			if len(src) == size {
 				out <- pbzBlock{data: src}
 				continue
 			}
-			limit <- struct{}{}
-			go func() {
-				dst := make([]byte, usize)
-				err := decode(p.algo, src, dst)
-				<-limit
+			p.busy.Go(func() {
+				dst := make([]byte, size)
+				err := decode(head[3], src, dst)
 				out <- pbzBlock{dst, err}
-			}()
+			})
 		}
-	}()
+	})
 	return p, nil
 }
 
-func (p *pbzReader) send(b pbzBlock) {
-	out := make(chan pbzBlock, 1)
-	out <- b
-	p.results <- out
+// nextPBZBlock is a block as it is stored and its size unpacked; io.EOF after the last one.
+func nextPBZBlock(r io.Reader) ([]byte, int, error) {
+	var head [16]byte
+	if _, err := io.ReadFull(r, head[:]); err == io.EOF {
+		return nil, 0, err
+	} else if err != nil {
+		return nil, 0, fmt.Errorf("block header: %w", err)
+	}
+	size, stored := binary.BigEndian.Uint64(head[:8]), binary.BigEndian.Uint64(head[8:])
+	if size > maxPBZBlock || stored > maxPBZBlock {
+		return nil, 0, fmt.Errorf("block of %d bytes (%d stored)", size, stored)
+	}
+	src := make([]byte, stored)
+	if _, err := io.ReadFull(r, src); err != nil {
+		if err == io.EOF {
+			err = io.ErrUnexpectedEOF // the header promised more
+		}
+		return nil, 0, fmt.Errorf("block: %w", err)
+	}
+	return src, int(size), nil
 }
 
 func (p *pbzReader) Read(b []byte) (int, error) {
 	for len(p.cur) == 0 {
+		if p.has {
+			p.has, p.cur = false, nil
+			<-p.held
+		}
 		if p.err != nil {
 			return 0, p.err
 		}
-		next, ok := <-p.results
+		next, ok := <-p.blocks
 		if !ok {
 			p.err = io.EOF
 			continue
 		}
-		blk := <-next
-		if blk.err != nil {
-			p.err = blk.err
-			// Let the reader goroutine finish rather than block on a full queue.
-			go func() {
-				for range p.results {
-				}
-			}()
-			continue
+		block := <-next
+		p.has, p.cur, p.err = true, block.data, block.err
+		if p.err != nil {
+			p.cur = nil
 		}
-		p.cur = blk.data
 	}
 	n := copy(b, p.cur)
 	p.cur = p.cur[n:]
 	return n, nil
+}
+
+// Close ends the reading ahead and waits for it: until then what it reads from, and the decoder,
+// are in use. Not to be called twice, nor beside Read.
+func (p *pbzReader) Close() {
+	close(p.stop)
+	p.busy.Wait()
 }

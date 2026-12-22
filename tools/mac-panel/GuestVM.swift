@@ -402,7 +402,8 @@ final class GuestVM: NSObject {
             gpu = boot
             report("Starting")
             Task {
-                let reason = await boot.run(bin: gpuBin, resources: resources, disk: disk, log: log,
+                let reason = await boot.run(bin: gpuBin, resources: resources, disk: disk,
+                                            firmware: device.hasFirmwareFile ? device.firmwareFile : nil, log: log,
                                             cpu: cpu, memory: memory, model: device.model, bridges: bridges,
                                             display: displaySocket, packages: packages) { report("Running") }
                 gpu = nil
@@ -506,7 +507,7 @@ private final class GPUBoot {
 
     // krun-vm (spikes/mac-gpu/krun-vm.c): the guest's RAM in shared memory, gpu-host over it, and
     // libkrun's VM with every port a socket in `sockets`. gpu-host's output goes to its log.
-    func run(bin: URL, resources: URL, disk: URL, log: URL, cpu: Int, memory: Int,
+    func run(bin: URL, resources: URL, disk: URL, firmware: URL?, log: URL, cpu: Int, memory: Int,
              model: DeviceModel, bridges: [PortBridge], display: HostDisplaySocket, packages: String?, ready: () -> Void) async -> String? {
         guard !stopRequested else { return nil }
         let home = disk.deletingLastPathComponent().appendingPathComponent("gpu")
@@ -527,6 +528,10 @@ private final class GPUBoot {
             // The screen straight from gpu-host's layer into the window (main.swift's HostDisplay).
             env["CARRYSEED_DISPLAY"] = "\(sockets)/display.sock"
             env["CARRYSEED_DEVICE"] = model.identifier
+            if let firmware {
+                env["CARRYSEED_FIRMWARE"] = firmware.path
+                env["CARRYSEED_FIRMWARE_SIZE"] = String(model.firmware.size)
+            }
             env["CARRYSEED_MODE"] = "\(Int(model.pixels.width))x\(Int(model.pixels.height))"
             if env["CARRYSEED_REFRESH"] == nil { env["CARRYSEED_REFRESH"] = String(GuestVM.refresh) }
             // (Set already: a test's choice, which leaves Settings' as they are.)

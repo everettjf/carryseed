@@ -46,9 +46,9 @@ def members(device: dict) -> dict[str, int]:
         return {os.path.basename(device["ota"]["url"]): device["ota"]["size"]}
     ipsw = device["ipsw"]
     out = {ipsw["deviceTree"]["name"]: ipsw["deviceTree"]["packed"]}
-    for part in ("exclave", "cryptex", "system"):
+    for part in ("exclave", "appCryptex", "cryptex", "system"):
         if part in ipsw:
-            out[ipsw[part]["name"]] = ipsw[part]["size"]
+            out[ipsw[part]["name"]] = ipsw[part].get("packed", ipsw[part]["size"])
     return out
 
 
@@ -61,11 +61,13 @@ def main(argv: list[str]) -> int:
         return 1
     if argv[1] == "shell":
         exclave = device.get("ipsw", {}).get("exclave", {}).get("name", "")
-        if not re.fullmatch(r"[a-z]+", device["family"]) or not re.fullmatch(r"[A-Za-z0-9.-]*", exclave):
+        app = device.get("ipsw", {}).get("appCryptex", {}).get("name", "")
+        if not re.fullmatch(r"[a-z]+", device["family"]) or not re.fullmatch(r"[A-Za-z0-9. -]*", f"{exclave} {app}"):
             return 1
         print(f"MODEL_FAMILY={shlex.quote(device['family'])}")
         print(f"MODEL_PACKAGES={'true' if device['capabilities']['packages'] else 'false'}")
         print(f"MODEL_EXCLAVE={shlex.quote(exclave)}")
+        print(f"MODEL_APP_CRYPTEX={shlex.quote(app)}")
     return 0
 
 

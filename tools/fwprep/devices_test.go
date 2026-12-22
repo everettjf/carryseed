@@ -76,6 +76,16 @@ func TestModelTable(t *testing.T) {
 				names = append(names, part.Name)
 			}
 		}
+		members := len(names) + 1
+		if a := m.IPSW.AppCryptex; a != nil {
+			members++
+			if !strings.HasSuffix(a.Name, ".dmg") || a.Packed == 0 || a.Packed >= a.Size {
+				t.Errorf("%s: App cryptex %+v", m.Identifier, *a)
+			}
+		}
+		if (m.IPSW.AppCryptex != nil) != (m.IPSW.Cryptex != nil) {
+			t.Errorf("%s: an App cryptex comes with an OS cryptex", m.Identifier)
+		}
 		for _, name := range names {
 			if !strings.HasSuffix(name, ".dmg.aea") || strings.Contains(name, "/") {
 				t.Errorf("%s: member %q", m.Identifier, name)
@@ -92,8 +102,8 @@ func TestModelTable(t *testing.T) {
 		if x1 != (m.IPSW.Exclave != nil) || len(gen.CPUFeatures) != 0 || (x1 && m.ChipID != 0x8160) {
 			t.Errorf("%s: expected ExclaveOS and T8160 for x1 and no extra CPU requirements", m.Identifier)
 		}
-		if got := len(firmwares[m.Identifier].members()); got != len(names)+1 {
-			t.Errorf("%s: install reads %d members, the table has %d", m.Identifier, got, len(names)+1)
+		if got := len(firmwares[m.Identifier].members()); got != members {
+			t.Errorf("%s: install reads %d members, the table has %d", m.Identifier, got, members)
 		}
 		// Packages: where a package manager was run. The plain arm64e iPhones (the iPhone 14
 		// Plus's cache is laid out as the iPhone 14's), and since 0.9.3 the iPhone Duo and the
@@ -111,14 +121,14 @@ func TestModelTable(t *testing.T) {
 	}
 }
 
-// What install read of each firmware before there was a table.
+// What install read of each firmware before there was a table, and the App cryptex since.
 func TestTableKeepsTheFirmwares(t *testing.T) {
 	for device, want := range map[string]firmwareSet{
-		phoneDevice: {11435790353, "141-10327-223.dmg.aea", 8388608000, "141-09773-235.dmg.aea", 2415919104, "", 0, "DeviceTree.d27ap.im4p", 51568, ipswMember{}, "", 0},
-		duoDevice:   {13445557143, "141-28898-100.dmg.aea", 9529458688, "141-28400-104.dmg.aea", 2415919104, "", 0, "DeviceTree.v68ap.im4p", 74522, ipswMember{"141-27521-110.dmg.aea", 553648128, true}, "", 0},
+		phoneDevice: {11435790353, "141-10327-223.dmg.aea", 8388608000, "141-09773-235.dmg.aea", 2415919104, "141-08824-252.dmg", 16777216, "DeviceTree.d27ap.im4p", 51568, ipswMember{}, "", 0},
+		duoDevice:   {13445557143, "141-28898-100.dmg.aea", 9529458688, "141-28400-104.dmg.aea", 2415919104, "141-28395-112.dmg", 16777216, "DeviceTree.v68ap.im4p", 74522, ipswMember{"141-27521-110.dmg.aea", 553648128, true}, "", 0},
 		"Watch7,1":  {5578255034, "141-08453-168.dmg.aea", 5033164800, "", 0, "", 0, "DeviceTree.n207sap.im4p", 39613, ipswMember{}, "", 0},
-		"iPad14,1":  {11076975641, "141-10472-224.dmg.aea", 8053063680, "141-09336-234.dmg.aea", 2415919104, "", 0, "DeviceTree.j310ap.im4p", 40079, ipswMember{}, "", 0},
-		"iPad16,8":  {12000689504, "141-10157-224.dmg.aea", 8724152320, "141-08647-234.dmg.aea", 2415919104, "", 0, "DeviceTree.j707ap.im4p", 50435, ipswMember{}, "", 0},
+		"iPad14,1":  {11076975641, "141-10472-224.dmg.aea", 8053063680, "141-09336-234.dmg.aea", 2415919104, "141-08824-252.dmg", 16777216, "DeviceTree.j310ap.im4p", 40079, ipswMember{}, "", 0},
+		"iPad16,8":  {12000689504, "141-10157-224.dmg.aea", 8724152320, "141-08647-234.dmg.aea", 2415919104, "141-08824-252.dmg", 16777216, "DeviceTree.j707ap.im4p", 50435, ipswMember{}, "", 0},
 		"AppleTV14,1": {deviceTree: "DeviceTree.j255ap.im4p", deviceTreeSize: 30693,
 			ota: "e5684ea174d0f327dbd3b8ecb297520eb0aa24f6d6d0a79facce1273800e80b3.aea", otaSize: 4966055936},
 	} {

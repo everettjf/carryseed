@@ -219,12 +219,35 @@ func TestExtractFailedWriteDoesNotLink(t *testing.T) {
 	}
 }
 
+func TestAppCryptexInstall(t *testing.T) {
+	const bundle = "System/Library/PreferenceBundles/MobileSafariSettings.bundle"
+	root := t.TempDir()
+	unpack := func(dir string) func(string) error {
+		return func(stage string) error { return os.MkdirAll(filepath.Join(stage, dir), 0o755) }
+	}
+	if err := stageCryptex(root, "App", bundle, unpack("System/Library")); err == nil {
+		t.Fatal("took an image without Safari's settings")
+	}
+	if left, _ := os.ReadDir(filepath.Join(root, "private/preboot/Cryptexes")); len(left) != 0 {
+		t.Fatalf("a refused image left %v", left)
+	}
+	if err := stageCryptex(root, "App", bundle, unpack(bundle)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "private/preboot/Cryptexes/App", bundle)); err != nil {
+		t.Fatal(err)
+	}
+	if err := stageCryptex(root, "App", bundle, func(string) error { return errors.New("unpacked again") }); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestExclaveInstall(t *testing.T) {
 	member := ipswMember{"141-27521-110.dmg.aea", 553648128, true}
 	if !slices.Contains(firmwares[duoDevice].members(), member) {
 		t.Fatal("missing Duo Ap,ExclaveOS member")
 	}
-	if got := firmwares[phoneDevice].members(); len(got) != 3 || slices.Contains(got, member) {
+	if got := firmwares[phoneDevice].members(); len(got) != 4 || slices.Contains(got, member) {
 		t.Fatalf("unexpected phone members: %v", got)
 	}
 

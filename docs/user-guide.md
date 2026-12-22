@@ -25,6 +25,20 @@ iOS and boots the iPhone. An interrupted download can resume. The first boot
 migrates the system apps and takes several minutes. The window switches to
 the phone screen automatically. Later starts reuse the prepared system.
 
+### Install from a firmware file
+
+If you have a device's firmware on the Mac already, choose it at **Firmware** in New Device
+(**Choose File…**) and the first start installs from it in place of the download. It must be the
+version Carryseed uses, as Apple publishes it: the `.ipsw` of the model, or for an Apple TV the
+whole `.aea` update; the window names the file it needs. The file stays where it is, and must be on
+the disk the device goes to. The Mac still needs a network then, for the keys Apple hands out for
+the file.
+
+### Disk space
+
+A device's disk grows as it is used. Since 0.10.40 it also shrinks: each start gives the Mac back
+the space of what was deleted on it, the firmware of its installation above all.
+
 ## Update Carryseed
 
 Carryseed tells you when a newer version is out (it looks once a day as it opens;

@@ -80,7 +80,11 @@ if [ "$FIRST_RUN" = true ]; then
   if [ "${IDROID_KEEP_FIRMWARE:-0}" = "1" ]; then
     KEEP_FLAG=(-keep)
   fi
-  if [ -n "$LOCAL_IPSW" ]; then
+  if [ -n "${IDROID_FIRMWARE_DISK:-}" ]; then
+    echo "[idroid] installing from the firmware file chosen for this device"
+    setup_stage prepare
+    fwprep install -local-ipsw -local-size "$IDROID_FIRMWARE_SIZE" -firmware "$FW_DIR" -root "$ROOT_DIR" -ikernel /usr/local/bin/ikernel -device "$DEVICE" < "$IDROID_FIRMWARE_DISK"
+  elif [ -n "$LOCAL_IPSW" ]; then
     echo "[idroid] installing from local IPSW: $LOCAL_IPSW"
     setup_stage prepare
     fwprep install -local-ipsw -firmware "$FW_DIR" -root "$ROOT_DIR" -ikernel /usr/local/bin/ikernel -device "$DEVICE" "${KEEP_FLAG[@]}" < "$LOCAL_IPSW"
@@ -104,6 +108,16 @@ elif [ -n "$MODEL_EXCLAVE" ] && [ ! -d "$ROOT_DIR/private/preboot/Cryptexes/Excl
     if [ "${IDROID_KEEP_FIRMWARE:-0}" = "1" ]; then repair+=(-keep); fi
     "${repair[@]}"
   fi
+fi
+
+# Installs before 0.10.40 had no App cryptex, and Safari's page in Settings was blank: added when there is
+# a network to get its 9 MB from, and otherwise at a later start.
+if [ "$FIRST_RUN" = false ] && [ -n "$MODEL_APP_CRYPTEX" ] &&
+  [ ! -d "$ROOT_DIR/private/preboot/Cryptexes/App/System/Library/PreferenceBundles/MobileSafariSettings.bundle" ]; then
+  { [ -f "$FW_DIR/$MODEL_APP_CRYPTEX" ] ||
+      timeout 60 python3 /opt/idroid/docker/fetch-firmware.py --device "$DEVICE" --out "$FW_DIR" --member "$MODEL_APP_CRYPTEX"; } &&
+    fwprep install -app-cryptex-only -firmware "$FW_DIR" -root "$ROOT_DIR" -device "$DEVICE" ||
+    echo "App cryptex not added; Safari's settings stay blank until a later start" >&2
 fi
 
 # Refresh existing iOS cryptexes too. Already applied code patches are skipped.
@@ -321,6 +335,10 @@ fi
 
 wait "$GUEST_SETTINGS" || echo "time zone and Location Services not applied" >&2
 setup_stage boot
+
+# The Mac's file behind the disk keeps the blocks of files deleted here (the firmware an install
+# unpacked, old logs and apps) until they are given back. About a second, beside the boot.
+fstrim "$DATA" 2>/dev/null &
 
 if [ "$#" -gt 0 ]; then
   exec ikernel "${KERNEL_ARGS[@]}" "$@"

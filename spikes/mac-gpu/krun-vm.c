@@ -346,12 +346,21 @@ int main(int argc, char** argv) {
   const char* hz_env = getenv("CARRYSEED_REFRESH");
   const int hz = hz_env ? atoi(hz_env) : 0;
   if (hz >= 10 && hz <= 240) snprintf(refresh, sizeof refresh, " carryseed.refresh=%d", hz);
+  // CARRYSEED_FIRMWARE: a firmware file to install from, which the guest gets as a read-only disk
+  // (/dev/vdc). A disk is whole sectors: the app has made the file up to them, and
+  // CARRYSEED_FIRMWARE_SIZE is its own size, carryseed.firmware=.
+  char firmware_arg[48] = "";
+  const char* firmware = getenv("CARRYSEED_FIRMWARE");
+  const char* firmware_size = getenv("CARRYSEED_FIRMWARE_SIZE");
+  const uint64_t firmware_bytes = firmware_size ? strtoull(firmware_size, NULL, 10) : 0;
+  if (firmware && *firmware && firmware_bytes)
+    snprintf(firmware_arg, sizeof firmware_arg, " carryseed.firmware=%llu", (unsigned long long)firmware_bytes);
   const char* shell_env = getenv("CARRYSEED_DEBUG_SHELL");
   const bool debug_shell = shell_env && !strcmp(shell_env, "1");
   int cl = snprintf(cmdline, sizeof cmdline,
                     "console=hvc0 root=/dev/vda ro rootfstype=ext4 init=/sbin/carryseed-init quiet "
-                    "hugepagesz=1G hugepages=2 hugetlb_boot_zeroed carryseed.gpu=vsock:2:5555%s%s%s%s%s%s%s%s",
-                    refresh,
+                    "hugepagesz=1G hugepages=2 hugetlb_boot_zeroed carryseed.gpu=vsock:2:5555%s%s%s%s%s%s%s%s%s",
+                    refresh, firmware_arg,
                     extra && *extra ? " carryseed.args=" : "", extra && *extra ? extra : "",
                     packages && *packages ? " carryseed.packages=" : "", packages && *packages ? packages : "",
                     device && *device ? " carryseed.device=" : "", device && *device ? device : "",
@@ -364,6 +373,7 @@ int main(int argc, char** argv) {
   CALL(krun_disable_implicit_init, ctx);
   CALL(krun_add_disk2, ctx, "root", rootfs, 0 /* KRUN_DISK_FORMAT_RAW */, true);
   CALL(krun_add_disk2, ctx, "data", data, 0, false);
+  if (*firmware_arg) CALL(krun_add_disk2, ctx, "firmware", firmware, 0, true);
   if (net) {
     uint8_t mac[6] = {0x5a, 0x94, 0xef, 0xe4, 0x0c, 0xee};
     const uint32_t features = 1u << 0 | 1u << 1 | 1u << 7 | 1u << 10 | 1u << 11 | 1u << 14;  // COMPAT_NET_FEATURES

@@ -52,7 +52,7 @@ class ModelTableTests(unittest.TestCase):
                 tree = device["ipsw"]["deviceTree"]["name"]
                 self.assertEqual(tree, f"Firmware/all_flash/DeviceTree.{device['board'].lower()}.im4p")
                 self.assertEqual(list(members)[0], tree)
-                self.assertEqual(len(members), 2 + ("cryptex" in device["ipsw"]) + ("exclave" in device["ipsw"]))
+                self.assertEqual(len(members), 2 + ("cryptex" in device["ipsw"]) + ("appCryptex" in device["ipsw"]) + ("exclave" in device["ipsw"]))
                 self.assertLess(sum(members.values()), device["ipsw"]["size"])
                 self.assertEqual("exclave" in device["ipsw"], device["generation"] == "arm64e_x1")
                 self.assertEqual(fetch.DEVICES[identifier],
@@ -63,11 +63,13 @@ class ModelTableTests(unittest.TestCase):
     def test_download_plans(self):
         self.assertEqual(fetch.DEVICES["iPhone14,7"]["members"], {
             "Firmware/all_flash/DeviceTree.d27ap.im4p": 51588,
+            "141-08824-252.dmg": 8965061,
             "141-09773-235.dmg.aea": 2415919104,
             "141-10327-223.dmg.aea": 8388608000,
         })
         self.assertEqual(fetch.DEVICES["iPhone19,4"]["members"], {
             "Firmware/all_flash/DeviceTree.v68ap.im4p": 74466,
+            "141-28395-112.dmg": 8957299,
             "141-27521-110.dmg.aea": 553648128,
             "141-28400-104.dmg.aea": 2415919104,
             "141-28898-100.dmg.aea": 9529458688,
@@ -103,9 +105,10 @@ class ModelTableTests(unittest.TestCase):
 
     def test_shell(self):
         self.assertEqual(self.shell("shell", "iPhone14,7"),
-                         (0, ["MODEL_FAMILY=phone", "MODEL_PACKAGES=true", "MODEL_EXCLAVE=''"]))
+                         (0, ["MODEL_FAMILY=phone", "MODEL_PACKAGES=true", "MODEL_EXCLAVE=''", "MODEL_APP_CRYPTEX=141-08824-252.dmg"]))
         self.assertEqual(self.shell("shell", "iPhone19,2"),
-                         (0, ["MODEL_FAMILY=phone", "MODEL_PACKAGES=false", "MODEL_EXCLAVE=141-68945-116.dmg.aea"]))
+                         (0, ["MODEL_FAMILY=phone", "MODEL_PACKAGES=false", "MODEL_EXCLAVE=141-68945-116.dmg.aea",
+                              "MODEL_APP_CRYPTEX=141-08824-252.dmg"]))
         self.assertEqual(self.shell("shell", "Watch7,1")[1][0], "MODEL_FAMILY=watch")
         self.assertEqual(self.shell("shell", "iPhone1,1"), (1, []))
         self.assertEqual(self.shell("known", "iPad14,1"), (0, []))
@@ -114,7 +117,7 @@ class ModelTableTests(unittest.TestCase):
         run = subprocess.run([sys.executable, "-I", str(HERE / "devices.py"), "shell", "iPhone19,4"],
                              capture_output=True, text=True, check=True)
         for line in run.stdout.splitlines():
-            self.assertRegex(line, r"^MODEL_[A-Z]+=[A-Za-z0-9.'-]*$")
+            self.assertRegex(line, r"^MODEL_[A-Z_]+=[A-Za-z0-9.'-]*$")
 
     def test_scripts_ask_the_table(self):
         # No model is named in the scripts but the first iPhone, the default.
