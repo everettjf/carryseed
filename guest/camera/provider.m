@@ -11,6 +11,7 @@
 #include <fcntl.h>
 #include <math.h>
 #include <poll.h>
+#include <ptrauth.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <sys/socket.h>
@@ -745,9 +746,32 @@ static const struct Base dev_base = {.version = 1,
                                      .invalidate = stop,
                                      .finalize = dispose};
 static const struct Table dev_table = {NULL, &dev_base, device_methods};
+// CMCapture's word on whether the camera's hardware reads and writes compressed pixel formats,
+// kept in one byte each for the lossless and the lossy ones and set at its first use from the
+// device's image processor. Nothing here has that hardware: a surface in such a format is refused
+// (ikernel), and the graph asks again for a linear one in some places only. On an iPhone Duo's
+// inner screen it does not, and the preview stayed black. Each function is
+//   adrp x8; ldr x8; cmn x8, #1; b.ne; adrp x8, page; ldrb w0, [x8, #offset]; ret
+// once its first use is over; one that is anything else is left alone.
+extern bool FigCapturePlatformSupportsUniversalCompression(void);
+extern bool FigCapturePlatformSupportsUniversalLossyCompression(void);
+static void no_compression(bool (*supports)(void)) {
+  if (!supports()) return;
+  const uint32_t *code = (const uint32_t *)ptrauth_strip((void *)supports, ptrauth_key_function_pointer);
+  const uint32_t adrp = code[4], load = code[5];
+  if ((adrp & 0x9f00001f) != 0x90000008 || (load & 0xffc003ff) != 0x39400100 || code[6] != 0xd65f03c0) {
+    fprintf(stderr, "camera-provider: compressed formats stay on\n");
+    return;
+  }
+  const int64_t pages = (int64_t)((uint64_t)((adrp >> 5 & 0x7ffff) << 2 | (adrp >> 29 & 3)) << 43) >> 43;
+  bool *flag = (bool *)(((uintptr_t)(code + 4) & ~(uintptr_t)0xfff) + pages * 4096 + (load >> 10 & 0xfff));
+  *flag = false;
+}
 int ISPCaptureDeviceCreate(CFAllocatorRef alloc, CFTypeRef deviceID,
                            CFTypeRef *out) {
   (void)deviceID;
+  no_compression(FigCapturePlatformSupportsUniversalCompression);
+  no_compression(FigCapturePlatformSupportsUniversalLossyCompression);
   NSDictionary *profile = [NSDictionary dictionaryWithContentsOfFile:
       @"/System/Library/PrivateFrameworks/CMCapture.framework/D27/AVCaptureSession.plist"];
   NSMutableArray *streams = [NSMutableArray array];

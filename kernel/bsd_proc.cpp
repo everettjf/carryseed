@@ -638,6 +638,19 @@ Sys proc_info(Ctx& c, const uint64_t* a) {
         idroid::thread_set_name(name, strnlen(name, len));
       }
       return Sys::ok();
+    case 10: {  // PIDORIGINATORINFO (XNU sys/proc_info_private.h)
+      // Of the process a voucher was made for. None is adopted here, so nothing originated
+      // elsewhere: its uuid and pid answer EINVAL, as XNU does without one. RenderBox asks
+      // BGSTATE at its first use and draws nothing for a process it takes to be in the
+      // background, which it does where the call fails (black live icons on tvOS).
+      uint64_t need = flavor == 1 ? 16 : flavor == 2 ? 4 : flavor == 3 ? 48 : 0;  // UUID, BGSTATE, PID_UUID
+      if (!need) return Sys::fail(d::EINVAL_);
+      if (static_cast<uint32_t>(cap) < need) return Sys::fail(d::ENOMEM_);
+      if ((pid && pid != self) || flavor != 2) return Sys::fail(d::EINVAL_);
+      uint32_t backgrounded = 0;
+      if (!idroid::trap::copy_out(buf, &backgrounded, sizeof backgrounded)) return Sys::fail(d::EFAULT_);
+      return Sys::ok(sizeof backgrounded);
+    }
     case 8:   // DIRTYCONTROL
     case 0xe: // UDATA_INFO
       return Sys::ok();

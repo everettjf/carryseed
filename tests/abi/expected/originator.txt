@@ -1,0 +1,13 @@
+uuid: r=-1 errno=22 first=7
+uuid short: r=-1 errno=12 first=7
+background: r=4 errno=0 first=0
+background self: r=4 errno=0 first=0
+background larger: r=4 errno=0 first=0
+background short: r=-1 errno=12 first=7
+background other: r=-1 errno=22 first=7
+pid and uuid: r=-1 errno=22 first=7
+pid and uuid short: r=-1 errno=12 first=7
+bad flavor: r=-1 errno=22 first=7
+bad flavor 4: r=-1 errno=22 first=7
+no buffer: r=-1 errno=14
+end: reached

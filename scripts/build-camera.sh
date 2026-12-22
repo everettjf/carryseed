@@ -10,6 +10,7 @@ xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=16.0 -O2 \
     -framework Accelerate -framework CoreFoundation -framework VideoToolbox -Wl,-U,_BWCMSampleBufferCreateCopyWithNewPixelBuffer \
     -Wl,-U,_CMBaseObjectGetDerivedStorage,-U,_CMDerivedObjectCreate \
     -Wl,-U,_FigCaptureDeviceGetClassID,-U,_FigCaptureStreamGetClassID \
+    -Wl,-U,_FigCapturePlatformSupportsUniversalCompression,-U,_FigCapturePlatformSupportsUniversalLossyCompression \
     -Wl,-install_name,/System/Library/MediaCapture/ISP.mediacapture \
     guest/camera/provider.m guest/camera/preview-layer.m -o "$out"
 codesign -fs - "$out"

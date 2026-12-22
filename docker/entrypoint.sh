@@ -184,8 +184,7 @@ JSON
 fi
 
 # The Mac's GPU (vm/init, docs/mac-gpu.md): gpu-host runs on the Mac and the region lives in this
-# VM's RAM. Every program gets the device, with Core Animation's options as on Android. There is no
-# boot without it.
+# VM's RAM. Every program gets the device; there is no boot without it.
 GPU_DIR=/opt/idroid/guest/gpu
 # Adapted from upstream tiann/iDroid 4d6d72d.
 if "$WATCH"; then GPU_DIR="$GPU_DIR/watch"; fi
@@ -198,10 +197,9 @@ if [ -z "${IDROID_GPU_HOST:-}" ] || [ ! -d "$GPU_DIR/reims-graphics.bundle" ]; t
 fi
 rm -rf "$BUNDLE"
 cp -R "$GPU_DIR/reims-graphics.bundle" "$BUNDLE"
-GPU_ARGS=(--gpu "$IDROID_GPU_HOST"
-          --guest-env CA_DISABLE_PRECOMPILED_PIPELINES=1 --guest-env CA_DISABLE_COMPRESSED_CG_IMAGES=1
-          --guest-env RB_DISABLE_GPU=1 --guest-env CA_DISABLE_COMPUTE_BLUR=1
-          --guest-env CA_DISABLE_BACKDROP_COMPUTE=1)
+# Core Animation blurs with render passes: its compute kernels made fast flings of the Home Screen
+# drop frames, and leave green blocks in the Calendar widget (0.10.35, cause not known).
+GPU_ARGS=(--gpu "$IDROID_GPU_HOST" --guest-env CA_DISABLE_COMPUTE_BLUR=1)
 # A watch's backboardd composites on the CPU and its apps draw on the GPU, as upstream
 # tiann/iDroid boots a watch (Gpu.java, Probe.APPS). With backboardd on the GPU, Carousel's
 # display-state change to off never completes and its backlight watchdog ends it
@@ -312,9 +310,7 @@ if "$MODEL_PACKAGES"; then
 fi
 
 KERNEL_ARGS=(--root "$ROOT_DIR" --panel-port "$PANEL_PORT" --refresh "$REFRESH")
-# Core Animation's asynchronous layer path races the CPU renderer and SpringBoard
-# restarts now and then; the Android app passes the same (app/.../Kernel.java).
-BOOT_ARGS=(--guest-env CA_DISABLE_ASYNCHRONOUS=1 "${GPU_ARGS[@]}")
+BOOT_ARGS=("${GPU_ARGS[@]}")
 if [ "$WEB_PORT" != "0" ]; then
   KERNEL_ARGS+=(--battery-socket "$DATA/battery.sock")
 fi

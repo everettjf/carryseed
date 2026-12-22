@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Everett <everettjf@live.com>
+Date: Mon, 21 Dec 2026 20:50:04 -0800
+Subject: [PATCH] metal: the device supports background app roles, as Apple's
+ do
+
+RenderBox asks the device at its first use, and takes a NO for a program in
+the background, whose layers it does not draw. The IOGPU base answers NO for
+want of a kernel connection. On tvOS the Home Screen's live icons (Photos,
+Podcasts) stayed black while focused.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+Signed-off-by: Everett <everettjf@live.com>
+---
+ guest/bundle/src/RgfxMetalDevice+Queries.mm | 13 +++++++++++++
+ 1 file changed, 13 insertions(+)
+
+diff --git a/guest/bundle/src/RgfxMetalDevice+Queries.mm b/guest/bundle/src/RgfxMetalDevice+Queries.mm
+index 7fbc00aa7cbac2b0fe80cf1af27dc31a5c471547..5559827046c081ba9f918d633d8707bc5d036807 100644
+--- a/guest/bundle/src/RgfxMetalDevice+Queries.mm
++++ b/guest/bundle/src/RgfxMetalDevice+Queries.mm
+@@ -15,6 +15,19 @@
+ 
+ @implementation RgfxMetalDevice (Queries)
+ 
++// --- app roles -----------------------------------------------------------------------
++
++// Whether the GPU itself keeps an app's work in the background apart from the foreground's
++// (IOGPUMetalDevice's SPI). An Apple GPU answers YES (measured: an M6, macOS 27.3). The IOGPU base
++// asks its kernel connection, which this device has none of, and answers NO; RenderBox takes a NO
++// for a program in the background, and then draws none of its layers until UIKit tells it of a
++// foreground, which it does not tell an app that came up in it (tvOS's Home Screen: the live icons
++// of Photos and Podcasts stayed black).
++- (BOOL)supportsBackgroundAppRole
++{
++	return YES;
++}
++
+ // --- heap placement ------------------------------------------------------------------
+ 
+ - (MTLSizeAndAlign)heapBufferSizeAndAlignWithLength:(NSUInteger)length
