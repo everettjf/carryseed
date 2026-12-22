@@ -13,8 +13,10 @@
 #include <unistd.h>
 
 #include <mutex>
+#include <new>
 
 #include "identity.h"
+#include "lock.h"
 #include "log.h"
 #include "memobj.h"
 #include "shm.h"
@@ -24,7 +26,8 @@ namespace {
 
 constexpr uint64_t kMaxPages = (kGuestHiMax - kGuestLo) / kPage;
 uint64_t g_bits[kMaxPages / 64];  // 1 = used
-std::atomic_flag g_lock = ATOMIC_FLAG_INIT;
+// Held across fork (before_fork), when other threads wait for it asleep rather than spinning.
+Lock g_lock;
 uint64_t g_alloc_cur = 0;  // next-fit page cursor for kAllocHint
 uint64_t g_heap_cur = 0;   // next-fit page cursor for kHeapRangeLo
 
@@ -70,8 +73,7 @@ bool any_used(uint64_t lo_addr, uint64_t hi_addr) {
 }
 
 struct Guard {
-  Guard() { while (g_lock.test_and_set(std::memory_order_acquire)) {} }
-  ~Guard() { g_lock.clear(std::memory_order_release); }
+  Hold h{g_lock};
 };
 
 // Returns the first used page index in [p, p + n), or UINT64_MAX if all n pages are free.
@@ -163,7 +165,7 @@ void reset() {
   set_range((kNestingStart - kGuestLo) / kPage, (kNestingEnd - kNestingStart) / kPage, true);
   g_alloc_cur = 0;
   g_heap_cur = 0;
-  g_lock.clear();
+  new (&g_lock) Lock();
 }
 
 void reset_keeping(const Range* kept, int nkept) {
@@ -188,7 +190,7 @@ void reset_keeping(const Range* kept, int nkept) {
   }
   g_alloc_cur = 0;
   g_heap_cur = 0;
-  g_lock.clear();
+  new (&g_lock) Lock();
   set_range((kNestingStart - kGuestLo) / kPage, (kNestingEnd - kNestingStart) / kPage, true);
   for (int i = 0; i < nkept; ++i)
     set_range((kept[i].lo - kGuestLo) / kPage, (kept[i].hi - kept[i].lo) / kPage, true);
@@ -451,6 +453,9 @@ bool share_at(uint64_t src, uint64_t len, uint64_t dst) {
   return mremap(reinterpret_cast<void*>(src), 0, len, MREMAP_MAYMOVE | MREMAP_FIXED,
                 reinterpret_cast<void*>(dst)) != MAP_FAILED;
 }
+
+void before_fork() { g_lock.lock(); }
+void after_fork() { g_lock.unlock(); }
 
 bool write_held(uint64_t addr) {
   if (addr >= g_held_lo.load() && addr < g_held_hi.load()) {
