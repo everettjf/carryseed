@@ -126,7 +126,7 @@ Also known:
   Until 0.10.35 Photos' and Podcasts' tiles on the Home Screen were black while they had the
   focus: tvOS draws those two live, with a part of iOS that Carryseed kept off the GPU.
   Until 0.10.39 trailers and other streamed video did not start (the Apple TV app showed their
-  posters). It has no sound yet: tvOS plays through an AirPlay output of its own, as a HomeView does.
+  posters), and until 0.10.41 it had no sound.
   Before 0.10.34 the tall posters of most rows in the Apple TV app were blank: a HEIC image of
   one picture, or with an alpha, did not decode (nor did it on the other models). The app keeps
   the pictures it made, so a poster it kept blank before the update may stay so until the app
@@ -135,10 +135,9 @@ Also known:
   apps open; it belongs to nobody, so FaceTime, Messages, Find My and Reminders stop at "Recognition
   Required" (it finds no profiles), Home and Intercom look for a home and go back to the clock,
   Weather shows no forecasts, Podcasts and Music say they cannot connect, and Siri answers nothing.
-  Safari loads pages; Calendar, Timers, Alarms, World Clock, Settings and Soundscapes work, though
-  Soundscapes shows its scenes without their sound (timers do ring) and a video in Safari stays on
-  its first picture: its system plays media through
-  an AirPlay output of its own, which needs a clock Carryseed does not have. It has no
+  Safari loads pages; Calendar, Timers, Alarms, World Clock, Settings and Soundscapes work. Until
+  0.10.41 only timers and alarms were heard: Soundscapes was silent, and a video in Safari stayed
+  on its first picture. It has no
   Apple Account, packages, tweaks or app installs, and is tried on an M6 only so far.
 - An iPhone Duo (since 0.6.6) folds and unfolds since 0.8.5 (Device > Unfold, or the button at
   the top of its window): the hinge, the inner screen and its touches are there, and the

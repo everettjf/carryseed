@@ -850,6 +850,7 @@ GitHub 现状（2026-12-20）：没有开着的 issue、PR 和讨论；最近 12
      解包：OTA 的块解码限制同时持有的块数，出错时先停下预读再关文件（参考 tiann/iDroid#4391）。同一 PR 的 Go 版 LZRaven 不需要：Carryseed 要求 macOS 27，系统自带解码器。
      iPhone 和 iPad 补装 App cryptex（9 MB），“设置”里的 Safari 页不再空白；已有设备下次联网启动时自动补（同样来自那个 PR）。
      HomeView 视频验证：流媒体能取到、能解码第一帧，但时间不走，原因与没有声音相同，0.10.41 解决。
+   - **0.10.41**（2026-12-22）：Apple TV 和 HomeView 有媒体声音了，HomeView 的 Safari 视频不再停在第一帧。根因是缺 TimeSync 的内核服务：播放从它的时钟取起始时间，没有就得到 NaN（-15486）。ikernel 补上 `IOTimeSyncClockManager`、换算时钟、gPTP manager 和系统域、`IOTimeSyncDaemonService`（只在 tvOS 上发布）；方法编号和回答是用 TimeSync.framework 问这台 Mac 自己的服务得到的。`clocksyncd` 要等到 gPTP manager 才受理请求，没有它 mediaplaybackd 会超时自杀。Apple TV 的声音设备改报 HDMI，它的路由不认扬声器。
    - 同版 Apple TV：`open`、粘贴和开发命令能用了（idroid-installd、idroid-dns 的 tvOS 版），Home 回主屏幕（TV 按钮设置默认 Home Screen），遥控器加 App Switcher、Control Center（`key count=2` / `duration=1`），13 个 App 都点过。
 2. **0.11 Skydive（B）**，内容不变（见下面"0.11 Skydive（B）"）。Environments 卡在需要很长时间的 GPU 工作上时，先做 0.11，不让它挡住。
 3. 穿插：上面已知问题里的小修照旧攒几项发一版；有新 issue 先处理。

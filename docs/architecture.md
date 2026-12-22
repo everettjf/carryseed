@@ -255,7 +255,14 @@ and malformed names. A standalone guest does not run the system daemons.
   `Speaker`, matching the firmware's built-in speaker routing) writes each mixed cycle to
   `/dev/idroid-audio` (a synthetic device exposed by `ikernel`), which streams 16-bit stereo
   48 kHz PCM to connected clients only while audio is playing. Everything above the driver
-  (sessions, routing, volume, mixing) is unmodified iOS.
+  (sessions, routing, volume, mixing) is unmodified iOS. On an Apple TV the device is an HDMI
+  output, the only kind its routes take.
+- **TimeSync.** An Apple TV and a HomeView play media through an AirPlay output on the device
+  itself, which starts at a time of TimeSync's clock. `ikernel` has the kernel's side of it
+  (`add_time_sync` in `kernel/iokit.cpp`): `IOTimeSyncClockManager`, its translation clock, the
+  gPTP manager with the system's own domain, and the service `clocksyncd` carries every
+  process's calls through. All of them count mach time in nanoseconds. The selectors and answers
+  were read off a Mac's own service.
 
 ## Repository layout
 

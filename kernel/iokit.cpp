@@ -724,6 +724,240 @@ void add_network_stack() {
   }
 }
 
+// TimeSync's kernel side: the clock manager and its translation clock, which counts mach time in
+// nanoseconds. An Apple TV and a HomeView play media through an AirPlay output of their own,
+// which starts at a time of that clock's (clocksyncd carries it to the players): without the
+// service the time is not a number and the player gives up. The names, properties, selectors and
+// answers are those a Mac's own IOTimeSyncClockManager gives (macOS 27.3, asked through
+// TimeSync.framework). Of gPTP there is the manager, which clocksyncd waits for before it serves
+// anyone, and the system's own domain, which with no network to be on is this device's clock: mach
+// time in nanoseconds again.
+constexpr const char* kTimeSyncManager = "IOTimeSyncClockManager";
+constexpr const char* kTimeSyncMach = "IOTimeSyncTranslationMach";
+constexpr const char* kTimeSyncGptp = "IOTimeSyncgPTPManager";
+constexpr const char* kTimeSyncDomain = "IOTimeSyncDomain";
+constexpr const char* kTimeSyncDaemon = "IOTimeSyncDaemonService";
+constexpr uint64_t kTimeSyncTimeClock = 0x02d27a0000010000;  // en0's address and a number, as there
+constexpr uint64_t kTimeSyncMachClock = kTimeSyncTimeClock + 1;
+constexpr uint64_t kTimeSyncSystemDomain = kTimeSyncTimeClock + 8;
+constexpr uint32_t kTimeSyncAudioDomain = 0x63690000;
+constexpr uint64_t kTimeSyncLocked = 2;
+constexpr uint64_t kTimeSyncSyncClient = 24;  // the client type of a clock's syncs
+
+void add_time_sync() {
+  int resources = -1;
+  uint64_t top = 0;
+  for (size_t i = 0; i < g_nodes.size(); ++i) {
+    if (g_nodes[i].cls == kTimeSyncManager) return;
+    if (resources < 0 && g_nodes[i].cls == "IOResources") resources = static_cast<int>(i);
+    if (g_nodes[i].id > top) top = g_nodes[i].id;
+  }
+  if (resources < 0) return;
+  auto str = [](const char* t) { Value v; v.t = Value::kString; v.s = t; return v; };
+  auto num = [](uint64_t x, uint32_t bits) { Value v; v.t = Value::kNumber; v.num = x; v.bits = bits; return v; };
+  auto flag = [](bool b) { Value v; v.t = Value::kBool; v.b = b; return v; };
+  auto add = [&](int parent, const char* cls, std::vector<std::string> chain, decltype(Value::dict) props) {
+    const int at = static_cast<int>(g_nodes.size());
+    Node n;
+    n.name = n.cls = cls;
+    chain.insert(chain.begin(), cls);
+    chain.insert(chain.end(), {"IOService", "IORegistryEntry", "OSObject"});
+    n.chain = std::move(chain);
+    n.id = ++top;
+    n.planes = 1;
+    n.props.t = Value::kDict;
+    n.props.dict = std::move(props);
+    n.parent = parent;
+    g_nodes[parent].children.push_back(at);
+    g_nodes.push_back(std::move(n));
+    return at;
+  };
+  const int root = add(resources, "IOTimeSyncRootService", {},
+                       {{"IOClass", str("IOTimeSyncRootService")}, {"IOProviderClass", str("IOResources")}});
+  const int manager = add(root, kTimeSyncManager, {},
+                          {{"IOClass", str(kTimeSyncManager)},
+                           {"IOProviderClass", str("IOTimeSyncRootService")},
+                           {"IOUserClientClass", str("IOTimeSyncClockManagerUserClient")},
+                           {"TimeSyncTimeClockID", num(kTimeSyncTimeClock, 64)},
+                           {"TranslationClockID", num(kTimeSyncMachClock, 64)},
+                           {"TimeSyncTimeCoreAudioClockDomain", num(kTimeSyncAudioDomain, 32)}});
+  add(manager, kTimeSyncMach, {"IOTimeSyncService"},
+      {{"ClockIdentifier", num(kTimeSyncMachClock, 64)},
+       {"ClockLockState", num(kTimeSyncLocked, 32)},
+       {"IOUserClientClass", str("IOTimeSyncUserClient")}});
+  const int gptp = add(manager, kTimeSyncGptp, {},
+                       {{"IOClass", str(kTimeSyncGptp)},
+                        {"IOProviderClass", str(kTimeSyncManager)},
+                        {"IOUserClientClass", str("IOTimeSyncgPTPManagerUserClient")},
+                        {"SystemDomainIdentifier", num(kTimeSyncSystemDomain, 64)}});
+  Value path;
+  path.t = Value::kArray;
+  path.arr = {num(kTimeSyncSystemDomain, 64)};
+  const int domain = add(gptp, kTimeSyncDomain, {"IOTimeSyncService"},
+                         {{"ClockIdentifier", num(kTimeSyncSystemDomain, 64)},
+                          {"ClockIdentity", num(kTimeSyncSystemDomain, 64)},
+                          {"GrandmasterID", num(kTimeSyncSystemDomain, 64)},
+                          {"ASPath", path},
+                          {"ClockLockState", num(kTimeSyncLocked, 32)},
+                          {"IOUserClientClass", str("IOTimeSyncDomainUserClient")}});
+  add(domain, "IOTimeSyncTimeSyncTimePort", {"IOTimeSyncLocalClockPort", "IOTimeSyncPort"},
+      {{"ClockIdentifier", num(kTimeSyncSystemDomain, 64)},
+       {"GrandmasterID", num(kTimeSyncSystemDomain, 64)},
+       {"PortNumber", num(0, 16)},
+       {"PortRole", num(2, 32)},
+       {"ClockPriority1", num(248, 8)},
+       {"ClockPriority2", num(233, 8)},
+       {"ClockClass", num(248, 8)},
+       {"ClockAccuracy", num(33, 8)}});
+  add(root, kTimeSyncDaemon, {"IOTimeSyncDaemonServiceBase"},
+      {{"IOClass", str(kTimeSyncDaemon)},
+       {"IOProviderClass", str("IOTimeSyncRootService")},
+       {"IOTimeSyncDaemonClientEntryIDMatching", flag(true)},
+       {"IOUserClientClass", str("IOTimeSyncDaemonUserClient")}});
+}
+
+// The clock manager's methods.
+int32_t time_sync_manager_method(uint32_t selector, const std::vector<uint64_t>& in, std::vector<uint64_t>& out) {
+  switch (selector) {
+    case 0:  // the TimeSync time's clock
+      if (out.size() < 1) return kIOReturnBadArgument;
+      out[0] = kTimeSyncTimeClock;
+      return 0;
+    case 1: {  // the next dynamic clock identifier
+      if (out.size() < 1) return kIOReturnBadArgument;
+      static std::atomic<uint64_t> next{0};
+      out[0] = (kTimeSyncTimeClock | uint64_t{1} << 56) + next++;
+      return 0;
+    }
+    case 2:  // which is given back
+      return in.size() == 1 ? 0 : kIOReturnBadArgument;
+    case 3: case 4: {  // a clock's CoreAudio clock domain, given and taken back
+      if (in.size() != 1) return kIOReturnBadArgument;
+      static std::mutex lock;
+      static std::map<uint64_t, uint32_t> domains;
+      static uint32_t last = kTimeSyncAudioDomain;
+      std::lock_guard<std::mutex> hold(lock);
+      if (selector == 4) return domains.erase(in[0]) ? 0 : kIOReturnNotFound;
+      if (out.size() < 1) return kIOReturnBadArgument;
+      auto [it, added] = domains.try_emplace(in[0], 0);
+      if (added) it->second = ++last;
+      out[0] = it->second;
+      return 0;
+    }
+    case 5: case 6:  // the gPTP services wanted, and no more: there is no network to serve them on
+      return 0;
+    case 15:  // TimeSync time is mach time
+      if (out.size() < 1) return kIOReturnBadArgument;
+      out[0] = 1;
+      return 0;
+  }
+  return kIOReturnUnsupported;
+}
+
+// The translation clock's: its domain is mach time in nanoseconds, and so is TimeSync time.
+int32_t time_sync_clock_method(uint32_t selector, const std::vector<uint64_t>& in, std::vector<uint64_t>& out) {
+  using commpage::kTimebaseDenom, commpage::kTimebaseNumer;
+  auto to_ns = [](uint64_t t) { return static_cast<uint64_t>(static_cast<__uint128_t>(t) * kTimebaseNumer / kTimebaseDenom); };
+  auto to_mach = [](uint64_t t) { return static_cast<uint64_t>(static_cast<__uint128_t>(t) * kTimebaseDenom / kTimebaseNumer); };
+  auto same = [](uint64_t t) { return t; };
+  auto each = [&](auto f) -> int32_t {
+    if (in.empty() || out.size() < in.size()) return kIOReturnBadArgument;
+    for (size_t i = 0; i < in.size(); ++i) out[i] = f(in[i]);
+    return 0;
+  };
+  auto answer = [&](std::initializer_list<uint64_t> v) -> int32_t {
+    if (out.size() < v.size()) return kIOReturnBadArgument;
+    std::copy(v.begin(), v.end(), out.begin());
+    return 0;
+  };
+  // The system domain's answers name its grandmaster, itself, and the port, and its rates are
+  // anchored at its last sync: here now.
+  constexpr uint64_t kGm = kTimeSyncSystemDomain, kOne = uint64_t{1} << 41;
+  const uint64_t mach = commpage::absolute_time(), now = to_ns(mach);
+  switch (selector) {
+    case 38: return in.size() == 1 ? answer({to_ns(in[0]), kGm, 0}) : kIOReturnBadArgument;
+    case 39: return in.size() == 1 ? answer({to_mach(in[0]), kGm, 0}) : kIOReturnBadArgument;
+    case 49: case 50: return in.size() == 1 ? answer({in[0], kGm, 0}) : kIOReturnBadArgument;
+    case 40: return answer({kTimebaseNumer, kTimebaseDenom, mach, now, kGm, 0});
+    case 51: return answer({kOne, kOne, now, now, kGm, 0});
+    case 52:  // the last sync: both times, the rates, by whom, valid, its flags, the port
+      return answer({now, 0, now, kOne, kOne, kGm, 1, 8, 0});
+    case 53: case 54: {  // CoreAudio's count of its reanchors, added to and read
+      static std::atomic<uint16_t> reanchors{0};
+      if (selector == 54) return answer({reanchors.load()});
+      if (in.size() != 1) return kIOReturnBadArgument;
+      reanchors += static_cast<uint16_t>(in[0]);
+      return 0;
+    }
+    case 0: case 1:  // a time and flags: mach time to the domain's, and back
+      if (in.size() != 2) return kIOReturnBadArgument;
+      return answer({selector == 0 ? to_ns(in[0]) : to_mach(in[0]), 0});
+    case 2: return answer({kTimeSyncLocked});
+    case 3: return answer({kTimebaseNumer, kTimebaseDenom});
+    case 4: case 9: return each(to_ns);  // times in a row, an interval
+    case 5: case 10: return each(to_mach);
+    case 6: case 7: return 0;  // this client's notifications, on and off: a mach clock has none
+    case 8: return answer({kTimebaseNumer, kTimebaseDenom, 0, 0});  // the rate and its anchors
+    case 11: case 12: case 13: case 14: case 16: case 17: return each(same);  // the domain and TimeSync time
+    case 15: return answer({1, 1, 0, 0});
+  }
+  return kIOReturnUnsupported;
+}
+
+// The gPTP manager's: no other domain than the system's can be added.
+int32_t time_sync_gptp_method(uint32_t, const std::vector<uint64_t>&, std::vector<uint64_t>&) {
+  return kIOReturnUnsupported;
+}
+
+using TimeSyncMethod = int32_t (*)(uint32_t, const std::vector<uint64_t>&, std::vector<uint64_t>&);
+
+TimeSyncMethod time_sync_method_of(const std::string& cls) {
+  if (cls == kTimeSyncManager) return time_sync_manager_method;
+  if (cls == kTimeSyncMach || cls == kTimeSyncDomain) return time_sync_clock_method;
+  if (cls == kTimeSyncGptp) return time_sync_gptp_method;
+  return nullptr;
+}
+
+// The daemon service's: clocksyncd's one connection, over which it carries the calls of every
+// process that has a clock open. Method 0 keeps them (24V669's clocksyncd: what to do first, then
+// its arguments), method 1 is a call of an open client's: its number, the selector, the call's own.
+int32_t time_sync_daemon_method(uint32_t selector, const std::vector<uint64_t>& in, std::vector<uint64_t>& out) {
+  static std::mutex lock;
+  struct Client { int node; bool sync; uint64_t pid; };
+  static std::map<uint64_t, Client> clients;
+  static uint64_t last = 0;
+  std::lock_guard<std::mutex> hold(lock);
+  if (selector == 0 && !in.empty()) {
+    switch (in[0]) {
+      case 1:  // a process goes (its pid), and its clients with it
+        if (in.size() > 1) std::erase_if(clients, [&](const auto& c) { return c.second.pid == in[1]; });
+        return 0;
+      case 0:  // one comes
+      case 2: case 3:  // where notifications go: a clock that never loses its lock has none
+        return 0;
+      case 4:  // open(pid, registry entry, client type) -> the client's number
+        if (in.size() != 4 || out.size() < 1) return kIOReturnBadArgument;
+        for (size_t i = 0; i < g_nodes.size(); ++i) {
+          if (g_nodes[i].id != in[2] || !time_sync_method_of(g_nodes[i].cls)) continue;
+          clients[++last] = {static_cast<int>(i), in[3] == kTimeSyncSyncClient, in[1]};
+          out[0] = last;
+          return 0;
+        }
+        return kIOReturnNotFound;
+      case 5:  // close(pid, the client's number)
+        return in.size() == 3 && clients.erase(in[2]) ? 0 : kIOReturnBadArgument;
+    }
+    return kIOReturnUnsupported;
+  }
+  if (selector != 1 || in.size() < 2) return kIOReturnUnsupported;
+  const auto client = clients.find(in[0]);
+  if (client == clients.end()) return kIOReturnBadArgument;
+  // A sync client is told of each sync of its clock, from method 0 to method 1: no sync comes.
+  if (client->second.sync) return in[1] <= 1 ? 0 : kIOReturnUnsupported;
+  const std::vector<uint64_t> args(in.begin() + 2, in.end());
+  return time_sync_method_of(g_nodes[client->second.node].cls)(static_cast<uint32_t>(in[1]), args, out);
+}
+
 // The SMC's keys endpoint, which every device has and the firmware's daemons open without
 // checking: libSMC matches "AppleSMC" and treats a failed open as an error of each call, and
 // PerfPowerServices walks the keys by index (SMCGetKeyFromIndex) until the SMC answers that the
@@ -924,6 +1158,7 @@ void load() {
   for (size_t i = 0; i < g_nodes.size() && g_battery < 0; ++i)
     if (conforms(g_nodes[i], "IOPMPowerSource")) g_battery = static_cast<int>(i);
   add_network_stack();
+  if (identity::tv()) add_time_sync();
   add_smc();
   add_haptics();
   ILOG(kLoad, "IOKit registry: %zu nodes", g_nodes.size());
@@ -3802,6 +4037,16 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
                         : vt::method(static_cast<uint32_t>(rq.kobj_data), selector, scalars, inband, o);
         if (out.ret) return true;
         scalar_out = static_cast<uint32_t>(o.size());
+        for (size_t k = 0; k < o.size(); ++k) oscal[k] = o[k];
+      } else if (cls == kTimeSyncDaemon || time_sync_method_of(cls)) {
+        std::vector<uint64_t> o(scalar_out);
+        out.ret = (cls == kTimeSyncDaemon ? time_sync_daemon_method : time_sync_method_of(cls))(selector, scalars, o);
+        if (out.ret) {
+          std::string args;
+          for (uint64_t v : scalars) args += " " + std::to_string(v);
+          ILOG(kMissing, "TimeSync %s method %u (%s ) -> %#x", cls.c_str(), selector, args.c_str(), out.ret);
+          return true;
+        }
         for (size_t k = 0; k < o.size(); ++k) oscal[k] = o[k];
       } else if (cls == "IOHIDResource") {
         out.ret = async ? kIOReturnUnsupported : button_method(g_conns[rq.kobj_data], selector, scalars, inband);

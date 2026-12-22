@@ -118,6 +118,10 @@ static const AudioStreamBasicDescription kFormat = {
     .mBitsPerChannel = 16,
 };
 
+// An Apple TV has no speaker, and its routes take none: its sound goes to the television. There
+// the device is an HDMI output, which the routes know by its transport, not by its name.
+#define kHDMIUID CFSTR("HDMIOutput")
+static bool gHDMI;
 static AudioStreamBasicDescription gSpeakerFormat;
 static pthread_once_t gSpeakerFormatOnce = PTHREAD_ONCE_INIT;
 
@@ -125,7 +129,9 @@ static void init_speaker_format(void) {
   gSpeakerFormat = kFormat;
   char machine[64] = {0};
   size_t len = sizeof machine - 1;
-  if (sysctlbyname("hw.machine", machine, &len, NULL, 0) == 0 && strncmp(machine, "iPad", 4) == 0) {
+  if (sysctlbyname("hw.machine", machine, &len, NULL, 0) != 0) return;
+  gHDMI = strncmp(machine, "AppleTV", 7) == 0;
+  if (strncmp(machine, "iPad", 4) == 0) {
     gSpeakerChannels = 4;
     gSpeakerFormat.mChannelsPerFrame = 4;
     gSpeakerFormat.mBytesPerFrame = 4 * 2;
@@ -137,6 +143,13 @@ static const AudioStreamBasicDescription* speaker_format(void) {
   pthread_once(&gSpeakerFormatOnce, init_speaker_format);
   return &gSpeakerFormat;
 }
+
+static bool is_hdmi(void) {
+  pthread_once(&gSpeakerFormatOnce, init_speaker_format);
+  return gHDMI;
+}
+
+static CFStringRef speaker_uid(void) { return is_hdmi() ? kHDMIUID : kDeviceUID; }
 
 // The actuator's: the same but for its one channel.
 static const AudioStreamBasicDescription kActuatorFormat = {
@@ -392,7 +405,7 @@ static OSStatus property(AudioObjectID object, const AudioObjectPropertyAddress*
 #else
   static const AudioObjectID kDevices[kDeviceCount] = {kObjDevice, kObjActuator};
   const int index = object == kObjActuator || object == kObjActuatorStream ? kActuator : kSpeaker;
-  const CFStringRef uid = index == kActuator ? kActuatorUID : kDeviceUID;
+  const CFStringRef uid = index == kActuator ? kActuatorUID : speaker_uid();
   const AudioStreamBasicDescription* format = index == kActuator ? &kActuatorFormat : speaker_format();
   const UInt32 channels = format->mChannelsPerFrame;
   const AudioObjectID device[1] = {index == kActuator ? kObjActuator : kObjDevice};
@@ -413,8 +426,10 @@ static OSStatus property(AudioObjectID object, const AudioObjectPropertyAddress*
         case kAudioPlugInPropertyTranslateUIDToDevice: {
           CFStringRef wanted = qualifierSize == sizeof(CFStringRef) && qualifier ? *(CFStringRef*)qualifier : NULL;
           AudioObjectID found = kAudioObjectUnknown;
+#if IDROID_AUDIO_MAC
           if (wanted && CFEqual(wanted, kDeviceUID)) found = kObjDevice;
-#if !IDROID_AUDIO_MAC
+#else
+          if (wanted && CFEqual(wanted, speaker_uid())) found = kObjDevice;
           if (wanted && CFEqual(wanted, kActuatorUID)) found = kObjActuator;
 #endif
           PUT(AudioObjectID, found);
@@ -438,7 +453,12 @@ static OSStatus property(AudioObjectID object, const AudioObjectPropertyAddress*
         case kAudioObjectPropertyManufacturer: PUT(CFStringRef, CFSTR("iDroid"));
         case kAudioDevicePropertyDeviceUID: PUT(CFStringRef, uid);
         case kAudioDevicePropertyModelUID: PUT(CFStringRef, CFSTR("iDroidAudio"));
+#if IDROID_AUDIO_MAC
         case kAudioDevicePropertyTransportType: PUT(UInt32, kAudioDeviceTransportTypeBuiltIn);
+#else
+        case kAudioDevicePropertyTransportType:
+          PUT(UInt32, index == kSpeaker && is_hdmi() ? kAudioDeviceTransportTypeHDMI : kAudioDeviceTransportTypeBuiltIn);
+#endif
         case kAudioDevicePropertyRelatedDevices: return put_array(device, 1, sizeof(AudioObjectID), inSize, outSize, out);
         case kAudioDevicePropertyClockDomain: PUT(UInt32, 0);
         case kAudioDevicePropertyDeviceIsAlive: PUT(UInt32, 1);
@@ -533,7 +553,9 @@ static OSStatus property(AudioObjectID object, const AudioObjectPropertyAddress*
 #if IDROID_AUDIO_MAC
           PUT(UInt32, kAudioStreamTerminalTypeSpeaker);
 #else
-          PUT(UInt32, index == kActuator ? kAudioStreamTerminalTypeUnknown : kAudioStreamTerminalTypeSpeaker);
+          PUT(UInt32, index == kActuator ? kAudioStreamTerminalTypeUnknown
+                      : is_hdmi()        ? kAudioStreamTerminalTypeHDMI
+                                         : kAudioStreamTerminalTypeSpeaker);
 #endif
         case kAudioStreamPropertyStartingChannel: PUT(UInt32, 1);
         case kAudioStreamPropertyLatency: PUT(UInt32, 0);

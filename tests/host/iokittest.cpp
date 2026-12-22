@@ -396,6 +396,56 @@ static void test_user_volume() {
   identity::g_home = false;
 }
 
+// TimeSync's clocks, as clocksyncd reaches them (kernel/iokit.cpp): answers of a Mac's own.
+static void test_time_sync() {
+  auto lookup = [](const char* cls) {
+    std::string match;
+    putCStr(match, (std::string("<dict><key>IOProviderClass</key><string>") + cls + "</string></dict>").c_str());
+    return ask_port(2802, mig::Kobj::kIoIterator, ask_port(2804, mig::Kobj::kIoObject, 0, match));
+  };
+  std::string type;
+  put32(type, 42);
+  const auto conn = ask_port(2862, mig::Kobj::kIoObject, lookup("IOTimeSyncDaemonService"), type);
+  expect("open TimeSync's daemon service", conn != ~0ull, 1);
+  if (conn == ~0ull) return;
+  // The answer's scalars follow its (empty) struct: a count, then each.
+  auto call = [&](uint32_t selector, std::vector<uint64_t> in, uint32_t room, std::vector<uint64_t>* got) {
+    auto reply = call_method(conn, selector, in, nullptr, 0, 0, room);
+    const std::string p(reply.payload.begin(), reply.payload.end());
+    got->clear();
+    for (uint32_t k = 0; !reply.ret && k < room && 8 + 8 * (k + 1) <= p.size(); ++k) {
+      uint64_t v;
+      memcpy(&v, p.data() + 8 + 8 * k, 8);
+      got->push_back(v);
+    }
+    return reply.ret;
+  };
+  std::vector<uint64_t> got;
+  auto open = [&](const char* cls, uint64_t client_type) -> uint64_t {
+    std::string id;
+    expect("registry entry id", ask(2871, lookup(cls), {}, &id), 0);
+    uint64_t entry = 0;
+    if (id.size() >= 8) memcpy(&entry, id.data(), 8);
+    expect("open a TimeSync client", call(0, {4, 100, entry, client_type}, 1, &got), 0);
+    return got.empty() ? 0 : got[0];
+  };
+  const uint64_t manager = open("IOTimeSyncClockManager", 42), clock = open("IOTimeSyncTranslationMach", 42),
+                 domain = open("IOTimeSyncDomain", 42), sync = open("IOTimeSyncDomain", 24);
+  expect("TimeSync time is mach time", !call(1, {manager, 15}, 1, &got) && got == std::vector<uint64_t>{1}, 1);
+  expect("mach time to nanoseconds",
+         !call(1, {clock, 0, 8012347852448, 0}, 2, &got) && got == std::vector<uint64_t>{333847827185333, 0}, 1);
+  expect("nanoseconds to mach time",
+         !call(1, {clock, 1, 333847827185333, 0}, 2, &got) && got == std::vector<uint64_t>{8012347852447, 0}, 1);
+  expect("times in a row", !call(1, {clock, 4, 24000000, 48000000}, 2, &got) &&
+                               got == std::vector<uint64_t>{1000000000, 2000000000}, 1);
+  expect("the clock is locked", !call(1, {domain, 2}, 1, &got) && got == std::vector<uint64_t>{2}, 1);
+  expect("the last sync", !call(1, {domain, 52}, 9, &got) && got.size() == 9 && got[0] == got[2] && got[6] == 1, 1);
+  expect("no room for the answer", call(1, {domain, 52}, 1, &got) != 0, 1);
+  expect("syncs wanted", call(1, {sync, 0}, 0, &got), 0);
+  expect("close a TimeSync client", call(0, {5, 100, clock}, 0, &got), 0);
+  expect("a closed client answers nothing", call(1, {clock, 2}, 1, &got) != 0, 1);
+}
+
 int main() {
   const char* tmp = getenv("TMPDIR");
   if (!tmp || !*tmp) tmp = access("/data/local/tmp", W_OK) == 0 ? "/data/local/tmp" : "/tmp";
@@ -449,6 +499,15 @@ int main() {
       {"props", Val::dictOf({})},
       {"children", Val::arrOf({user})},
   });
+  Val resources = Val::dictOf({
+      {"name", Val("IOResources")},
+      {"class", Val("IOResources")},
+      {"chain", Val::arrOf({Val("IOResources"), Val("IOService")})},
+      {"id", Val(25)},
+      {"planes", Val(1)},
+      {"props", Val::dictOf({})},
+      {"children", Val::arrOf({})},
+  });
   Val rootVal = Val::dictOf({
       {"name", Val("Root")},
       {"class", Val("IORegistryEntry")},
@@ -456,7 +515,7 @@ int main() {
       {"id", Val(1)},
       {"planes", Val(3)},
       {"props", Val::dictOf({})},
-      {"children", Val::arrOf({service,
+      {"children", Val::arrOf({service, resources,
                                Val::dictOf({
                                    {"name", Val("keystore")},
                                    {"class", Val("AppleKeyStore")},
@@ -479,6 +538,7 @@ int main() {
   }
 
   shm::init();
+  identity::g_home = true;  // TimeSync's services are an Apple TV's and a HomeView's
   iokit::init();
   path::set_root(root);
 
@@ -490,6 +550,7 @@ int main() {
   putCStr(flag, "Flag");
   put32(flag, 16);
   expect("get_property_bytes bool", ask(2812, 1, flag, &payload), 0);
+  identity::g_home = false;  // the first question read the registry
   if (payload.size() < 4 || u32At(payload, 0) != 4 || payload.substr(4, 4) != std::string("Yes\0", 4)) {
     printf("FAIL get_property_bytes bool: the payload is not Yes\\0\n");
     ++failures;
@@ -513,6 +574,8 @@ int main() {
 
   test_keystore();
   test_user_volume();
+
+  test_time_sync();
 
   std::string rm = std::string("rm -rf ") + root;
   system(rm.c_str());

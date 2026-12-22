@@ -134,7 +134,7 @@ fwprep registry -root "$ROOT_DIR" || echo "fwprep registry failed; booting with 
 fwprep drawing -root "$ROOT_DIR" -accelerated=true
 
 # These helpers and the HAL driver target iPhoneOS; on a Vision Pro, an Apple TV and a HomeView
-# the DNS stand-in and the installer (and on a HomeView the driver) are their visionOS and tvOS builds (/opt/idroid/guest/xros, tvos).
+# the DNS stand-in and the installer (and on tvOS the driver) are their visionOS and tvOS builds (/opt/idroid/guest/xros, tvos).
 # fwprep skips their jobs on watchOS.
 HELPERS=/opt/idroid/guest
 if "$VISION"; then HELPERS=/opt/idroid/guest/xros; fi
@@ -172,7 +172,7 @@ for helper in idroid-pkgclient libroot.dylib; do
   fi
 done
 
-if { ! "$NO_IOS_HELPERS" || [ "$MODEL_FAMILY" = home ]; } && [ -f "$HELPERS/iDroidAudio.driver/iDroidAudio" ] && [ -f "$HELPERS/iDroidAudio.driver/Info.plist" ]; then
+if { ! "$NO_IOS_HELPERS" || "$TV"; } && [ -f "$HELPERS/iDroidAudio.driver/iDroidAudio" ] && [ -f "$HELPERS/iDroidAudio.driver/Info.plist" ]; then
   HAL_DIR="$ROOT_DIR/Library/Audio/Plug-Ins/HAL/iDroidAudio.driver"
   mkdir -p "$HAL_DIR"
   cp -f "$HELPERS/iDroidAudio.driver/iDroidAudio" "$HAL_DIR/iDroidAudio"
