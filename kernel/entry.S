@@ -17,6 +17,7 @@
 
 #define TH_MAGIC    0
 #define TH_X18      8
+#define TH_HOST_TID 40
 #define TH_TPIDR    48
 #define TH_TMP15        64
 #define TH_TMP16        72
@@ -30,6 +31,29 @@
 #define MC_SP       256
 #define MC_PC       264
 #define MC_PSTATE   272
+
+// What the BSD answers below read: proc.cpp's Proc of this process (g_fast_proc) and its Cred
+// (both static_asserted there).
+#define PROC_PID    4
+#define PROC_PPID   8
+#define PROC_CRED   628
+#define CRED_RUID   0
+#define CRED_EUID   4
+#define CRED_RGID   12
+#define CRED_EGID   16
+// BSD calls below this number are looked up in .Lfast_bsd_kind.
+#define FAST_BSD_CALLS 373
+// The kinds of answer (.Lfast_jump).
+#define FAST_ZERO 1
+#define FAST_GETPID 2
+#define FAST_GETPPID 3
+#define FAST_GETUID 4
+#define FAST_GETEUID 5
+#define FAST_GETGID 6
+#define FAST_GETEGID 7
+#define FAST_THREAD_SELFID 8
+#define FAST_TASK_SELF 9
+#define FAST_HOST_SELF 10
 
 // void idroid_enter_guest_regs(const uint64_t regs[11])  x0..x7, sp, pc, x18
     .globl idroid_enter_guest_regs
@@ -81,15 +105,126 @@ idroid_enter_guest_regs:
     .globl idroid_fast_svc_entry
     .type idroid_fast_svc_entry, %function
 idroid_fast_svc_entry:
-    // Zero-context-save fast path for mach_absolute_time (-3) and mach_continuous_time (-4).
-    // Preserves NZCV, TPIDR_EL0, SP, Q0..Q31, and all GPRs except x0 (result) and x17
-    // (trampoline scratch).
-    ldr  w16, [x17, #TH_TMP16]
+    // Zero-context-save answers to calls that only read state, with what the slow path answers:
+    //   Mach: mach_absolute_time (-3), mach_continuous_time (-4), task_self_trap (-28),
+    //         host_self_trap (-29)
+    //   BSD:  the calls .Lfast_bsd_kind names (ids, credentials, kdebug_trace)
+    // Preserves TPIDR_EL0, SP, Q0..Q31, NZCV (but for a BSD call's carry, cleared as for any
+    // success), and all GPRs except the results (x0, and x1 for BSD) and x17 (trampoline scratch).
+    ldr  x16, [x17, #TH_TMP16]
+    // The time traps' number may be in w16 alone (trap.cpp).
     add  w15, w16, #3
     cbz  w15, .Lfast_time
     add  w15, w16, #4
     cbz  w15, .Lfast_time
+    add  x15, x16, #28
+    cbnz x15, 1f
+    mov  w16, #FAST_TASK_SELF
+    b    .Lfast_answer
+1:  add  x15, x16, #29
+    cbnz x15, 2f
+    mov  w16, #FAST_HOST_SELF
+    b    .Lfast_answer
+    // A BSD call: its kind from the table, 0 for one not answered here. The bounds are checked
+    // by sign, as a compare would change the guest's flags.
+2:  tbnz x16, #63, .Lfast_svc_slow
+    sub  x15, x16, #FAST_BSD_CALLS
+    tbz  x15, #63, .Lfast_svc_slow
+    adrp x15, .Lfast_bsd_kind
+    add  x15, x15, :lo12:.Lfast_bsd_kind
+    ldrb w16, [x15, x16]
+    cbz  w16, .Lfast_svc_slow
+.Lfast_answer:
+    // w16: the kind. Not while each call is to be logged or probes count calls (commpage.cpp),
+    // nor with a suspend, a child to reap or a signal pending (blocked or not): what the clock
+    // path below checks, with the one register free here.
+    adrp x15, g_fast_answers
+    ldrb w15, [x15, :lo12:g_fast_answers]
+    cbz  w15, .Lfast_svc_slow
+    ldr  w15, [x17, #TH_SUSPEND]
+    cbnz w15, .Lfast_svc_slow
+    adrp x15, g_need_reap_children
+    ldrb w15, [x15, :lo12:g_need_reap_children]
+    cbnz w15, .Lfast_svc_slow
+    adrp x15, g_sigchld_autoreap
+    ldrb w15, [x15, :lo12:g_sigchld_autoreap]
+    cbnz w15, .Lfast_svc_slow
+    ldr  w15, [x17, #TH_PENDING_SIGS]
+    cbnz w15, .Lfast_svc_slow
+    adrp x15, g_pending_guest_sigs
+    ldr  w15, [x15, :lo12:g_pending_guest_sigs]
+    cbnz w15, .Lfast_svc_slow
+    adr  x15, .Lfast_jump
+    add  x15, x15, x16, lsl #2
+    br   x15
+.Lfast_jump:                            // one branch per kind
     b    .Lfast_svc_slow
+    b    .Lfast_zero
+    b    .Lfast_getpid
+    b    .Lfast_getppid
+    b    .Lfast_getuid
+    b    .Lfast_geteuid
+    b    .Lfast_getgid
+    b    .Lfast_getegid
+    b    .Lfast_thread_selfid
+    b    .Lfast_task_self
+    b    .Lfast_host_self
+
+.Lfast_task_self:
+    mov  x0, #0x103                     // ipc::kTaskName (static_assert in mach.cpp)
+    b    .Lfast_mach_ret
+.Lfast_host_self:
+    mov  x0, #0x203                     // ipc::kHostName
+.Lfast_mach_ret:
+    ldr  x15, [x17, #TH_TMP15]
+    ldr  x16, [x17, #TH_TMP16]
+    ldr  x17, [x17, #TH_FAST_MC + MC_PC]
+    br   x17
+
+.Lfast_zero:                            // kdebug_trace*
+    mov  x15, #0
+    b    .Lfast_bsd_ret
+.Lfast_thread_selfid:                   // the host thread id, gettid()
+    ldr  w15, [x17, #TH_HOST_TID]
+    cbz  w15, .Lfast_svc_slow
+    b    .Lfast_bsd_ret
+.Lfast_getpid:
+    mov  w16, #PROC_PID
+    b    .Lfast_proc_word
+.Lfast_getppid:
+    mov  w16, #PROC_PPID
+    b    .Lfast_proc_word
+.Lfast_getuid:
+    mov  w16, #(PROC_CRED + CRED_RUID)
+    b    .Lfast_cred
+.Lfast_geteuid:
+    mov  w16, #(PROC_CRED + CRED_EUID)
+    b    .Lfast_cred
+.Lfast_getgid:
+    mov  w16, #(PROC_CRED + CRED_RGID)
+    b    .Lfast_cred
+.Lfast_getegid:
+    mov  w16, #(PROC_CRED + CRED_EGID)
+.Lfast_cred:
+    // A thread that took on another identity (settid) answers with that one: the slow path.
+    adrp x15, g_fast_cred_assumed
+    ldrb w15, [x15, :lo12:g_fast_cred_assumed]
+    cbnz w15, .Lfast_svc_slow
+.Lfast_proc_word:                       // x16: the offset in this process's Proc
+    adrp x15, g_fast_proc
+    ldr  x15, [x15, :lo12:g_fast_proc]
+    cbz  x15, .Lfast_svc_slow
+    ldr  w15, [x15, x16]
+.Lfast_bsd_ret:                         // x15: the answer
+    mov  x0, x15
+    mov  x1, #0
+    mrs  x16, nzcv
+    bic  x16, x16, #(1 << 29)           // carry clear: success
+    msr  nzcv, x16
+    ldr  x15, [x17, #TH_TMP15]
+    ldr  x16, [x17, #TH_TMP16]
+    ldr  x17, [x17, #TH_FAST_MC + MC_PC]
+    br   x17
 
 .Lfast_time:
     // Bail to the slow path (preserving guest x0 and NZCV) if thread suspend, child
@@ -304,5 +439,26 @@ idroid_guest_word_recover:
     mov w0, #-1
     ret
     .size idroid_guest_cas32, .-idroid_guest_cas32
+
+// The kind of answer each BSD call below FAST_BSD_CALLS gets in idroid_fast_svc_entry.
+    .section .rodata
+.Lfast_bsd_kind:
+    .zero 20                            // 0..19
+    .byte FAST_GETPID                   // 20 getpid
+    .zero 3
+    .byte FAST_GETUID, FAST_GETEUID     // 24 getuid, 25 geteuid
+    .zero 13
+    .byte FAST_GETPPID                  // 39 getppid
+    .zero 3
+    .byte FAST_GETEGID                  // 43 getegid
+    .zero 3
+    .byte FAST_GETGID                   // 47 getgid
+    .zero 130
+    .byte FAST_ZERO, FAST_ZERO, FAST_ZERO  // 178 kdebug_trace_string, 179 kdebug_trace64, 180 kdebug_trace
+    .zero 191                           // (327 issetugid: its image may be set-user-ID, the slow path)
+    .byte FAST_THREAD_SELFID            // 372 thread_selfid
+    .if . - .Lfast_bsd_kind != FAST_BSD_CALLS
+    .error "FAST_BSD_CALLS does not match .Lfast_bsd_kind"
+    .endif
 
     .section .note.GNU-stack,"",%progbits
