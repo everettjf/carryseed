@@ -94,3 +94,16 @@ It now asks the Linux kernel for that one mapping with `PROCMAP_QUERY`, an ioctl
 `stat` is still three to four times XNU's: ikernel walks the path a component at a time (`lstat` on each, to turn the guest's symbolic links into host paths), and most of the rest is the trap itself.
 Making it faster means remembering what each component is between calls, and forgetting it when any process renames or links over it; that is left for later.
 
+## 0.10.51: calls answered without a trap, and large messages in one go
+
+From Ryan Nair's pull requests #26, #27 and #28, measured on an M6 with an iPhone 14 device, 0.10.50 before and 0.10.51 after:
+
+| | 0.10.50 | 0.10.51 |
+|---|---|---|
+| `getppid_100k` (ms) | 1.52 | 0.32 |
+| a 1 MiB message and its answer over a Unix socket (µs) | 401 | 52 |
+| `krun-vm`, idle (% of a core) | 24.7 | 21.7 |
+
+- `getpid`, `getppid`, the uid and gid calls, `thread_selfid`, `kdebug_trace*`, `task_self_trap` and `host_self_trap` are answered in the svc trampoline (`kernel/entry.S`), with no register frame saved.
+- A Mac's Unix socket lets its writer only 8 KiB ahead of the reader. Both ends of the VM's sockets now ask for 256 KiB (`spikes/mac-gpu/unix-sndbuf.c` measures it).
+- kevent's timer thread sleeps while no timer is due. The idle figures are one run each, too few to call the difference a saving.
