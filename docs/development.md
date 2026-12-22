@@ -1,10 +1,7 @@
 # Development & Debugging
 
-Workflows for testing `ikernel`, iterating on a device without rebuilding the APK, using
-`ikernel` diagnostic options, driving the panel/audio links, and avoiding common pitfalls.
-
-For GPU development boot, GPU tests, frame-rate measurement, and `gpu-host` debugging, see
-[gpu/README.md](../gpu/README.md).
+Running `ikernel`'s tests, its diagnostic options, the links to the host, and common pitfalls. For
+the GPU see [gpu/README.md](../gpu/README.md).
 
 ## Common commands
 
@@ -13,89 +10,39 @@ scripts/build-guest.sh      # tests/guest -> build/guest (needs the iOS SDK)
 scripts/run.sh --log missing /usr/local/bin/foundation   # run one guest program under ikernel
 scripts/test-guest.sh       # run all self-checking guest and host tests
 scripts/test-abi.sh         # compare ikernel's answers with XNU's (tests/abi/README.md)
-scripts/test-audio.sh       # boot iOS, play a tone inside iOS, verify it on the audio link
-scripts/boot.sh [options]   # boot iOS as adb's shell user, outside the app (boot.sh stop to end)
 scripts/sym.sh 0x18053efd8  # resolve a guest address in the firmware's shared cache
 scripts/cache-sym.py 0x181c76ac0 0x1b25ed4cc  # nearest names and sections without .symbols (unslid, 24B156)
 ```
 
-With the Docker web panel enabled, run `scripts/build-hello.sh` and then
-`scripts/install-ipa.sh --docker build/hello/CarryseedHello.ipa` to try an unencrypted app.
-Use `--docker URL` to override `http://127.0.0.1:${IDROID_WEB_PORT:-8080}`. The CLI, browser
-and Mac panel send up to 4 GiB of raw IPA bytes as `application/octet-stream` to
-`POST /api/install` (optional `?name=` for logging). The response includes `entry`, `app`
-and `bundle`. Poll `GET /api/install/ENTRY` for up to 60 seconds. The initial state is
-`pending`, then receipts include `state`, `detail` and `done`. Only `installed` means success.
+`scripts/build-hello.sh` makes an unencrypted app to try `carryseed install` with.
 
-## Device targets (`IDROID_TARGET`)
+## Running tests
 
-Two locations on a device can hold the firmware, selected via `IDROID_TARGET`
-(`scripts/device.sh`); a third, `local`, takes no device at all:
+- **On the Mac:** the app's own build is the test bed. `CARRYSEED_KERNEL_ARGS` (ikernel's options,
+  comma-separated) and the other variables in [tools/mac-panel/README.md](../tools/mac-panel/README.md)
+  apply to a device's next start; `carryseed log`, `stacks` and `crash` read what happens.
+- **On arm64 Linux (`IDROID_TARGET=local`):** `ikernel` is a static binary that needs only the
+  Linux kernel (5.13 or later with PAuth, 4.19 or later without), so the guest tests run directly,
+  as the CI does (`.github/workflows/test.yml`). The firmware lives in `work/local/root` (or
+  `$IDROID_LOCAL_DIR/root`):
 
-- **`shell` (default):** `/data/local/tmp/idroid`, run as `adb`'s shell user. Logs go to
-  `/data/local/tmp/idroid/boot.log` and any `ikernel` option can be passed directly to
-  `scripts/boot.sh`.
-- **`app`:** the Android app's own data directory (`/data/user/0/dev.idroid.panel/files`),
-  accessed as the app's user via `run-as dev.idroid.panel`.
-
-- **`local`:** this arm64 Linux machine (5.13 or later with PAuth, 4.19 or later
-  without PAuth), with no device and no `adb`. `ikernel` is a static binary that
-  needs only the Linux kernel, so the Android build (`build/android/ikernel`) runs there as
-  it is. The firmware lives in `work/local/root` (or `$IDROID_LOCAL_DIR/root`). See
-  [Running without a device](#running-without-a-device-idroid_targetlocal).
-
-Both physical arm64 phones and the arm64 Android emulator work (the emulator renders on the
-CPU).
-
-Because an unpacked firmware is ~28 GB, one copy is enough. On a device that already has the
-app's firmware installed, run tests directly against it — beside the running app system and
-without killing it:
-
-```sh
-IDROID_TARGET=app scripts/run.sh /usr/local/bin/foundation
-IDROID_TARGET=app scripts/test-guest.sh
-```
-
-Under `IDROID_TARGET=app`, your newly built `ikernel` is pushed to the app's `files/dev/`
-and executed from there with its own `--scratch` directory (`run-as` is permitted to execute
-files in the app's data directory even though the app process itself cannot), so testing a
-kernel change requires no APK rebuild.
-
-### Running without a device (`IDROID_TARGET=local`)
-
-On an arm64 Linux machine (a server, a CI runner) the guest tests run directly:
-
-```sh
-scripts/build-fwprep.sh host
-build/host/fwprep install -firmware DIR -root work/local/root -ikernel build/android/ikernel
-IDROID_TARGET=local scripts/run.sh /usr/local/bin/foundation
-IDROID_TARGET=local scripts/test-guest.sh
-```
-
-- `run.sh`, `test-guest.sh`, `test-host.sh` and `prepare-data.sh` support it. Booting the full
-  system, the app and the GPU scripts still take a device.
-- The NDK has no arm64 Linux host build and the guest tests need the iOS SDK, so
-  `build/android/ikernel`, `build/guest/` and `build/host/locktest` are usually built on
-  another machine and copied over; the scripts run them as they are. `fwprep` is built on
-  the machine itself (Go and a C compiler).
-- `run.sh` first ends the processes still running `work/local/ikernel` from an earlier run;
-  nothing else of the user's is touched.
-
-### Configuring and inspecting the app's boot
-
-- **View iOS log in the app:**
   ```sh
-  adb shell run-as dev.idroid.panel cat files/ikernel.log
+  scripts/build-fwprep.sh host
+  build/host/fwprep install -firmware DIR -root work/local/root -ikernel build/android/ikernel
+  IDROID_TARGET=local scripts/run.sh /usr/local/bin/foundation
+  IDROID_TARGET=local scripts/test-guest.sh
   ```
-- **Pass `ikernel` flags to the app's next boot:** write one argument per line in
-  `files/ikernel.args`.
-- **Run a different guest binary instead of `launchd` in the app:** put the guest executable
-  path in `files/ikernel.run`.
+
+  The NDK has no arm64 Linux host build and the guest tests need the iOS SDK, so
+  `build/android/ikernel`, `build/guest/` and `build/host/locktest` are usually built on another
+  machine and copied over; the scripts run them as they are. `run.sh` first ends the processes
+  still running `work/local/ikernel` from an earlier run; nothing else of the user's is touched.
+- `scripts/device.sh` still knows iDroid's two Android targets (`shell`, `app`), which nothing here
+  uses.
 
 ## `ikernel` CLI options
 
-Options accepted by `ikernel` (via `scripts/boot.sh [options]`, `scripts/run.sh`, or
-`files/ikernel.args` one per line):
+Options accepted by `ikernel` (via `CARRYSEED_KERNEL_ARGS` or `scripts/run.sh`):
 
 | Option | Effect |
 | --- | --- |
@@ -108,29 +55,17 @@ Options accepted by `ikernel` (via `scripts/boot.sh [options]`, `scripts/run.sh`
 | `--panel-port N` | TCP port for the panel link (`0` disables it) |
 | `--scratch DIR` | Separate directory for this run's shared arena, allowing a guest run beside a booted system on the same root |
 | `--gpu SOCKET`, `--gpu-not PROG`, `--gpu-only PROG`, `--gpu-record FILE` | Hardware rendering ([gpu/README.md](../gpu/README.md)): GPU host socket; programs excluded from GPU; the only programs given it; replay device answers from a record with no host |
-| `--refresh HZ` | Panel refresh rate (default `60`): sets Core Animation's display beat for the boot, read from the argument once at startup. The Android app also requests that rate for its window and panel layer, and it moves those requests with battery saver while the guest runs (60 Hz with saver on, back to the guest's own rate with saver off). The guest's own beat stays at the boot value until reboot, which is the capped peak whether saver was on at boot or not. While saver is on the guest may pace above the 60 Hz panel until saver turns off |
+| `--refresh HZ` | Panel refresh rate (default `60`): sets Core Animation's display beat for the boot, read from the argument once at startup. |
 
 ## Panel link & audio link (`tools/panel.py`)
 
-**Panel link (port `27042`):** served by `backboardd` once it starts (roughly 20 seconds
-into a boot; connecting earlier hangs waiting for the listener). Serves multiple clients at
-once, including the Android app and `tools/panel.py`. In the app, when another program has
-ports `27042`/`27043` at boot (or `ikernel.args` sets `--panel-port`), the app records the
-active port in `files/panel.port` for the phone or `files/watch/panel.port` for the watch
-(absent for the usual port `27042`).
+**Panel link (port `27042`):** served by `backboardd` once it starts; connecting earlier waits for
+the listener. The app holds it for a device it runs, so `tools/panel.py` is for a system started
+with `docker compose`:
 
 ```sh
-adb forward tcp:27042 tcp:27042
-tools/panel.py swipe 0.5 0.995 0.5 0.3 shot home.png
-
-# When relocated in the app (keep local port 27042, forward to the recorded device port):
-PORT=$(adb shell run-as dev.idroid.panel cat files/panel.port)  # or files/watch/panel.port
-adb forward tcp:27042 tcp:$PORT
 tools/panel.py swipe 0.5 0.995 0.5 0.3 shot home.png
 ```
-
-Use `scripts/panel.sh` when targeting a second device via `ANDROID_SERIAL` on a separate
-local port (`PANEL_PORT`, default `27142`).
 
 In Docker, write one bundle identifier per line to the container's `/data/open-app.fifo`
 to ask `idroid-installd` to open a built-in or installed app. Once the Home Screen is ready,
@@ -141,15 +76,9 @@ The line `-timezone` makes it post the time zone notifications, after the web pa
 from the firmware's zone data and saved it in `/data/timezone` for the entrypoint.
 
 **Audio link (port `27043`):** streams 16-bit stereo 48 kHz PCM from `/dev/idroid-audio`
-whenever iOS plays sound (when the app relocates the panel link to `PORT`, the audio link
-uses `PORT + 1`):
+whenever iOS plays sound:
 
 ```sh
-adb forward tcp:27043 tcp:27043
-tools/panel.py listen out.wav 10
-
-# When relocated in the app (keep local port 27043, forward to PORT + 1):
-adb forward tcp:27043 tcp:$((PORT + 1))
 tools/panel.py listen out.wav 10
 ```
 
@@ -157,8 +86,7 @@ tools/panel.py listen out.wav 10
 
 ### Data volume (`scripts/prepare-data.sh`)
 
-Run automatically by `run.sh`, `boot.sh`, and `demo.sh`, `scripts/prepare-data.sh` invokes
-`fwprep data` on the device to create or update the Data volume's restore leftovers
+Run automatically by `run.sh`, `scripts/prepare-data.sh` invokes `fwprep data` to create or update the Data volume's restore leftovers
 (directories, persona manifest, finished Setup Assistant, disabled missing-hardware daemons,
 and the sparse APFS image at `/dev/disk0s1` formatted by the firmware's `newfs_apfs`).
 
@@ -172,8 +100,8 @@ from the guest's global preferences.
 
 ### Shared cache patches (`tools/fwprep/cache.go`)
 
-`tools/fwprep` is the single source of truth for firmware preparation on both the app and
-host scripts. To add a new patch to the shared cache:
+`tools/fwprep` is the single source of truth for firmware preparation, in the VM
+and in the host scripts. To add a new patch to the shared cache:
 
 1. Add the patch entry to `codePatches` in `tools/fwprep/cache.go`.
 2. Apply it incrementally to an already-prepared cache without re-unpacking the firmware:
@@ -212,20 +140,10 @@ After the Home Screen settles, capture it with `tools/panel.py key home shot x.p
 the guest again, move the newly created store to a different unused name, and
 move the backup back to `PRBPosterExtensionDataStore` before booting.
 
-## Profiling helpers
-
-- `scripts/guest-ps.sh` — runs on device; lists live guest processes with host PID, name,
-  CPU ticks, and thread count.
-- `scripts/sample-guest.sh NAME [TICKS] [WAIT_SECONDS]` — runs on device (requires root /
-  `su 0`); waits until guest process `NAME` exceeds `TICKS`, then captures a 3-second
-  `simpleperf` CPU call-graph profile.
-
 ## Things that cost time (debugging pitfalls)
 
-- **Toybox `grep` on Android:** `a\|b` silently matches nothing without error. Use
-  `grep -E 'a|b'` (and `-a` on binary/mixed logs), or pull the log and search on macOS.
-- **Guest backtraces via `kill -30`** (on the Mac, `carryseed stacks` sends it and reads the frames back): `adb shell kill -30 PID` (using the *host* PID of a
-  guest process) dumps every guest thread's PC and stack frames to the log; resolve them
+- **Guest backtraces via `kill -30`** (`carryseed stacks` sends it and reads the frames back): the signal, to the VM's PID of a guest
+  process, dumps every guest thread's PC and stack frames to the log; resolve them
   with `scripts/sym.sh`. Note that it freezes the process for several seconds.
 - **Guest `stderr` and `os_log`:** reach the log only when `--log trap` is enabled for the
   programs listed in `--only` (add `--guest-env OS_ACTIVITY_DT_MODE=1` for `os_log`).
@@ -233,22 +151,13 @@ move the backup back to `PRBPosterExtensionDataStore` before booting.
   strings. On the Mac (`CARRYSEED_KERNEL_ARGS=--log,trap,--only,X`) that includes Core
   Animation's (docker/entrypoint.sh): without `CA_DISABLE_DETACHED=1` an iPhone Duo's display
   server gives a Metal layer a plane of its own, which stays black here.
-- **`run.sh` vs booted system:** under `IDROID_TARGET=shell`, `scripts/run.sh` kills any
-  booted `shell` system because both share the same arena directory. Running beside a booted
-  system requires `--scratch` (handled automatically by `IDROID_TARGET=app scripts/run.sh`
-  and `scripts/test-gpu.sh`).
-- **Slow `/proc` walks as the app user:** scanning all of `/proc` takes ~8 seconds on a
-  phone because every other user's directory is refused individually. Always filter first
-  with `ps -o pid= -u $(id -u)`.
 - **Slow boots:** a slow boot is usually waiting on a daemon that hangs or crash-loops, not
   doing useful work. Check which processes keep restarting and look for watchdogs firing at
   10, 60, 240, and 300 seconds.
 - **First boot of a new Data volume:** runs iOS migration for 49 system apps and takes
-  several minutes. On the Android emulator it takes ~3× longer if the app window stays in
-  front, because every frame of the progress bar crosses the panel link.
+  several minutes.
 - **`launchd` job cache:** this firmware's `launchd` loads jobs **only** from
   `/System/Library/xpc/launchd.plist`. A plist dropped into `LaunchDaemons` is ignored. To
-  add a permanent iDroid daemon, use `fwprep job`; to inject a temporary job for one test
-  boot, see `scripts/test-audio.sh`.
+  add a permanent iDroid daemon, use `fwprep job`.
 - **Unsigned guest binaries:** `dyld` refuses unsigned code in the root; an ad hoc signature
   (`codesign -s -`) is enough.

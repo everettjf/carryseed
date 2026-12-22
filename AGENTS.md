@@ -1,14 +1,16 @@
 # AGENTS.md
 
-Guidance for coding agents working in the Carryseed repository, a fork of iDroid that runs on
-Apple Silicon Macs (see `PLAN.md` and `docs/user-guide.md`). Read this file first; load the
+Guidance for coding agents working in the Carryseed repository: iOS, iPadOS, watchOS, tvOS and
+visionOS user space on Apple silicon Macs (see `PLAN.md` and `docs/user-guide.md`). It began as a
+fork of iDroid, which runs on Android; it is not merged with it any more, single changes are
+picked by hand, and code only Android needs is removed when met. Read this file first; load the
 deeper references under `docs/` and `gpu/` only when your task touches those areas.
 
 ## Project overview
 
-iDroid runs the user space of an unmodified iOS firmware (`iOS 27.2.1` / `24B156` for
-`iPhone14,7`) natively on arm64 Android inside an ordinary app, without root or CPU
-emulation:
+Carryseed runs the user space of an unmodified firmware (`iOS 27.2.1` / `24B156` for the
+`iPhone14,7`, and the models in `tools/mac-panel/Models.swift`) natively on arm64, in a small
+Linux VM (libkrun) the Mac app starts:
 
 - **`ikernel`** (`kernel/`, C++20) stands in for XNU, trapping guest `svc #0x80` via
   `seccomp` and answering BSD syscalls, Mach traps, Mach IPC/MIG, `kqueue`/`kevent`,
@@ -17,9 +19,11 @@ emulation:
   (ports, messages, process table, surfaces) lives in one shared memory arena.
 - **Firmware preparation:** `tools/fwprep` (Go) unpacks the IPSW's AEA/APFS images,
   prepares the dyld shared cache, builds the IOKit registry from the device tree, and
-  initializes the Data volume.
-- **Hardware rendering:** Metal runs on Android Vulkan through `reims-vgpu` + `metal2vulkan`
-  (`gpu/`), falling back to CPU rendering when unavailable.
+  initializes the Data volume. It runs in the VM.
+- **Hardware rendering:** iOS's Metal is carried to the Mac's own Metal by `reims-vgpu` and
+  `gpu-host` (`gpu/`). There is no CPU fallback.
+- **The Mac app** (`tools/mac-panel`, Swift) shows the devices' windows and holds the control
+  service behind the `carryseed` command and its MCP server.
 
 ## Non-negotiable rules
 
@@ -45,10 +49,9 @@ emulation:
 - **Match XNU and firmware behavior.** Judge changes by what the firmware actually does.
   Behavior that differs from XNU needs a clear reason. Vendor- or device-specific switches
   on product paths need evidence that a general fix is not possible.
-- **Keep `tools/fwprep` as the single source of truth.** Both the Android app
-  (`libfwprep.so`) and computer-side scripts run `tools/fwprep`. Put new shared-cache code
-  patches in `codePatches` in `tools/fwprep/cache.go` (apply incrementally with
-  `fwprep cache -patch-only DIR`).
+- **Keep `tools/fwprep` as the single source of truth** for firmware preparation. Put new
+  shared-cache code patches in the model's list in `tools/fwprep/cache.go`, and raise its
+  version there so that roots prepared before take them at their next boot.
 - **GPU patches live in `gpu/patches/`,** a series per upstream source
   (`gpu/patches/NAME/NNNN-*.patch`, one change a patch). Work in `work/src/reims-vgpu` and
   `work/src/metal2vulkan` on the branch `idroid`, where each patch is a commit: a new change is
@@ -56,86 +59,65 @@ emulation:
   (`git rebase -i --autosquash refs/idroid/base`). Then run `scripts/gpu-sources.sh save` to
   export the patches ([gpu/README.md](gpu/README.md), "The patches"). Never commit anything
   under `work/` or `build/`.
-- **Android app execution model.** `app/` (`dev.idroid.panel`) is plain Java with no Gradle
-  (`scripts/build-apk.sh`). The app itself can only execute binaries packaged as native
-  libraries (`lib/arm64/lib*.so`); however, `adb shell run-as dev.idroid.panel` can execute
-  binaries placed in `files/dev/` for fast iteration without rebuilding the APK.
 
 ## Repository map
 
 | Path | Role |
 | --- | --- |
 | `kernel/` | `ikernel` (C++20 static arm64 binary): traps, BSD, Mach/IPC/MIG, VM, IOKit, IOSurface, host links; `kernel/gen/` holds generated tables |
-| `app/` | Android app (`dev.idroid.panel`, plain Java + JNI, no Gradle): setup guide, boot, screen/display relay, touch, audio, IPA installer |
-| `gpu/` | Hardware rendering: `gpu-host`, patches to `reims-vgpu`/`metal2vulkan`, iOS Metal bundle compat stubs, device records, GPU tests & perf scripts |
+| `gpu/` | Hardware rendering: `gpu-host`, patches to `reims-vgpu`/`metal2vulkan`, Metal bundle compat stubs |
+| `vm/`, `docker/` | The Linux VM's kernel and root image, and what boots iOS in it (`docker/entrypoint.sh`) |
 | `guest/` | iDroid code running inside iOS (arm64e, iOS SDK): speaker audio and haptics plugin (`guest/audio/`), IPv4 DNS bridge (`guest/dns/`), IPA installer daemon (`guest/installer/`) |
-| `tools/fwprep/` | Firmware preparation tool (Go + cgo LZFSE), built for both Android and host |
+| `tools/fwprep/` | Firmware preparation tool (Go + cgo LZFSE), built for the VM and the host |
 | `tools/mac-panel/` | The Mac app (Swift, `build.sh`): windows, VM, devices, and the device control service for agents (`ControlService.swift`) with its `carryseed` command and MCP server (`cli/`) |
-| `tools/` | `panel.py` (panel/audio client), `display-relay.c`, `gen_logo.py`, `gen_*_names.py` |
+| `tools/` | `panel.py` (panel/audio client), `gen_*_names.py` |
 | `fw/` | Firmware analysis (`isa_census.py`) |
-| `scripts/` | Build, deploy, boot, test, and symbolication scripts (`device.sh` defines `IDROID_TARGET`) |
+| `scripts/` | Build, test and symbolication scripts |
 | `tests/` | `tests/guest/` (arm64e iOS self-checking tests), `tests/abi/` (programs run on both XNU and ikernel, whose records must agree), `tests/host/` (ikernel unit tests on device) and `tests/perf/` (`rtbench`, kernel-call timings for `scripts/perf.py`) and `tests/agent/` (how often a coding agent with the skill gets tasks done on a device; run by hand) |
-| `docs/` | Developer documentation (`architecture.md`, `building.md`, `development.md`, `gpu/`) |
+| `docs/` | Developer documentation (`architecture.md`, `development.md`, `vm.md`, `mac-gpu.md`) |
 | `skills/` | Skills for users' coding agents: `carryseed/SKILL.md` teaches one to operate a device with the `carryseed` command; the Mac app carries it (`carryseed skill install`) and the site serves it at `/skills/carryseed/SKILL.md` |
 | `examples/` | Things for users to start from: `examples/tweaks/` holds small tweaks built with the iOS SDK alone and installed with `carryseed tweak install` (`docs/tweak-development.md`) |
 | `site/` | Project website ([carryseed.com](https://carryseed.com/)), Docusaurus: home page, blog, and the docs built from `docs/` (`site/README.md`) |
-| `spikes/` | Host capability probes (`p0probe.c`) |
+| `spikes/mac-gpu/` | Builds of `gpu-host` and libkrun for the Mac |
 | `work/`, `build/` | Git-ignored working files (firmware, rootfs, `work/src/` reference repos) and build outputs |
 
 ## Quick commands
 
-Target selection: `ANDROID_SERIAL` selects the device (default `emulator-5554`).
-`IDROID_TARGET` selects where iOS lives (`shell` = `/data/local/tmp/idroid`, default;
-`app` = app data dir via `run-as dev.idroid.panel` — runs tests in `files/dev/` beside a
-running app without killing it or rebuilding the APK; `local` = no device, this arm64 Linux
-machine with the firmware in `work/local/root`, for `run.sh`/`test-guest.sh`/`test-host.sh`).
-
 ```sh
-# Build
-scripts/build.sh                    # ikernel -> build/android/ikernel
-scripts/build-fwprep.sh             # fwprep -> build/{android,host}/fwprep
-scripts/build-audio.sh              # speaker driver -> build/guest-audio
-scripts/build-dns.sh                # DNS bridge for Network.framework -> build/guest-dns
-scripts/build-installer.sh          # IPA installer daemon -> build/guest-installer
-scripts/build-apk.sh                # Android APK -> build/apk/idroid.apk
-scripts/build-guest.sh              # tests/guest -> build/guest (needs iOS SDK)
+# Build (order matters: each step packs what the ones before made; docs/vm.md has the first setup)
+scripts/build-gpu.sh bundle         # iOS's Metal driver -> build/gpu
+scripts/build-camera.sh             # camera plug-in; build-audio.sh, build-dns.sh, build-installer.sh
+vm/build-rootfs.sh                  # ikernel, fwprep and the guest helpers -> build/vm/rootfs.img
+spikes/mac-gpu/build-gpu-host.sh    # gpu-host and libreims_vgpu
+tools/mac-panel/build.sh            # build/mac-panel/Carryseed.app
 
-# Test & debug
-scripts/test-guest.sh [test...]     # self-checking guest + host tests
-scripts/test-abi.sh [test...]       # ABI tests: ikernel's answers against XNU's kept records
-scripts/test-abi.sh xnu|record      # on a Mac: check / rewrite those records from its XNU
-IDROID_TARGET=app scripts/test-guest.sh
-IDROID_TARGET=local scripts/test-guest.sh   # on arm64 Linux, no device or adb
-scripts/run.sh --log missing /usr/local/bin/foundation
-scripts/boot.sh [ikernel args]      # boot full iOS as shell user (scripts/boot.sh stop)
-scripts/demo.sh                     # install APK & open app (scripts/demo.sh stop)
+# Test
+(cd tools/fwprep && go test ./...)
+scripts/build-guest.sh              # tests/guest and tests/abi -> build/guest (needs iOS SDK)
+scripts/test-abi.sh xnu|record      # on a Mac: check / rewrite the ABI records from its XNU
+IDROID_TARGET=local scripts/test-guest.sh   # on arm64 Linux, as the CI runs it
+
+# Debug a running device
+carryseed log | stacks | crash list | crash show
+CARRYSEED_KERNEL_ARGS=--log,missing # in the app's environment: ikernel's options, by commas
 scripts/sym.sh 0x18053efd8          # symbolize guest address against work/fw shared cache
 ```
 
 ## Gotchas (things that cost time)
 
-- **Toybox `grep` on Android:** `a\|b` silently matches nothing. Use `grep -E 'a|b'` (and
-  `-a` on logs), or pull the file and search on macOS.
-- **Dumping guest stacks:** `adb shell kill -30 PID` (host PID of a guest process) writes
-  every guest thread's PC and backtrace to the log; resolve addresses with `scripts/sym.sh`.
-  Note: freezes the process for several seconds.
+- **Where a program stops:** `carryseed stacks` writes every guest thread's PC and backtrace;
+  resolve addresses with `scripts/sym.sh`. It freezes the process for several seconds. ikernel's
+  `--probe ADDR` logs the registers where a guest address runs, which finds the call that
+  answers nil faster than reading code does.
 - **Guest `stderr` and `os_log`:** only reach the log with `--log trap` for programs named
   by `--only`. Add `--guest-env OS_ACTIVITY_DT_MODE=1` to route `os_log` to `stderr`.
-- **Shared arena collisions:** `scripts/run.sh` under `shell` stops any booted `shell`
-  system because they share the arena. Running a standalone guest beside a booted system
-  requires `--scratch DIR` (done automatically by `IDROID_TARGET=app scripts/run.sh` and
-  `scripts/test-gpu.sh`).
-- **Slow `/proc` scans as app user:** walking all of `/proc` takes ~8 seconds on a phone
-  (every other user's entry fails individually). Filter with `ps -o pid= -u $(id -u)` first.
 - **Diagnosing slow boots:** a slow boot usually means a hung or crash-looping daemon, not
   heavy work. Check which daemon is restarting and watch for watchdogs at 10, 60, 240, and
   300 seconds.
-- **First boot of a fresh Data volume:** migrates 49 system apps and takes minutes; on the
-  emulator it runs ~3× slower if the app window is in front (every progress-bar frame crosses
-  the panel link).
+- **First boot of a fresh Data volume:** migrates 49 system apps and takes minutes.
 - **`launchd` job cache:** this firmware's `launchd` loads jobs **only** from
   `/System/Library/xpc/launchd.plist`. Dropping a plist in `LaunchDaemons` is ignored. Use
-  `fwprep job` (or inspect `scripts/test-audio.sh` for temporary one-boot test jobs).
+  `fwprep job`.
 - **Code signing:** `dyld` refuses unsigned binaries inside the root; ad hoc signing
   (`codesign -s -`) is enough.
 
@@ -145,12 +127,12 @@ Load only the document that matches your current task:
 
 | When your task involves… | Read |
 | --- | --- |
-| `kernel/` internals, file-by-file breakdown, app internals, panel/audio links, `fwprep` pipeline | [docs/architecture.md](docs/architecture.md) |
-| Toolchains, building components, `demo.sh` staging, host-side `work/` firmware layout, `fwprep` CLI | [docs/building.md](docs/building.md) |
-| `ikernel` CLI flags (`--log`, `--probe`, `--poke`, `--scratch`, etc.), `files/ikernel.args`/`.run`, `IDROID_TARGET`, `panel.py`, `prepare-data.sh`, `fwprep cache -patch-only` | [docs/development.md](docs/development.md) |
-| Hardware rendering (`reims-vgpu`, `metal2vulkan`, `gpu-host`, Metal bundle), GPU build/tests/FPS benchmarks, GPU debugging | [gpu/README.md](gpu/README.md) |
-| GPU root-cause analyses & driver workarounds (e.g. Adreno in-place attachment reads) | [docs/gpu/README.md](docs/gpu/README.md) |
-| Known user-facing bugs, device/kernel/CPU floors, GPU compatibility status | [KNOWN-ISSUES.md](KNOWN-ISSUES.md) |
+| `kernel/` internals, file-by-file breakdown, panel/audio links, `fwprep` pipeline | [docs/architecture.md](docs/architecture.md) |
+| Building the app from scratch | [docs/vm.md](docs/vm.md) |
+| Host-side `work/` firmware layout, `fwprep` CLI | [docs/building.md](docs/building.md) |
+| `ikernel` CLI flags (`--log`, `--probe`, `--poke`, etc.), tests, `panel.py`, `fwprep cache -patch-only` | [docs/development.md](docs/development.md) |
+| Hardware rendering: sources, patches, debugging; how it runs on the Mac | [gpu/README.md](gpu/README.md), [docs/mac-gpu.md](docs/mac-gpu.md) |
+| Known user-facing bugs, per model | [KNOWN-ISSUES.md](KNOWN-ISSUES.md) |
 | Checking a kernel behavior against real XNU, adding an ABI test, listing a deviation | [tests/abi/README.md](tests/abi/README.md) |
 | A change made for speed: measuring a device's idle CPU, start time and kernel-call timings before and after | [docs/performance.md](docs/performance.md) |
 | License exceptions, DCO sign-off, clean-room policy, trademark rules | [CONTRIBUTING.md](CONTRIBUTING.md), [TRADEMARKS.md](TRADEMARKS.md) |

@@ -11,7 +11,7 @@
 // a stream: TCP on loopback, or a Unix socket that the VMM joins to the guest's vsock. Either
 // trusts the VM to name its own RAM.
 //
-// It holds reims-vgpu's graphics device (libreims_vgpu, on this host's Vulkan) and does for
+// It holds reims-vgpu's graphics device (libreims_vgpu, on the Mac's Metal) and does for
 // each guest process what the guest's accelerator kext does on a Mac: the device's start, the
 // control ring (every create, destroy, grant and close, and their answers), the region's
 // blocks, the context numbers and resource-id chunks, the queues' doorbells and the wake of a
@@ -50,10 +50,6 @@
 #include <dirent.h>
 #include <dlfcn.h>
 #include <errno.h>
-#ifdef __linux__
-#include <sched.h>
-#include <sys/resource.h>
-#endif
 #include <fcntl.h>
 #include <poll.h>
 #include <pthread.h>
@@ -68,9 +64,6 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
-#ifdef __linux__
-#include <sys/syscall.h>
-#endif
 #include <unistd.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
@@ -109,10 +102,8 @@
 
 // Where the contexts' GPU addresses lie, and the unit they are handed out in: 1024 units, of
 // which OpenContext answers a context's base and span, and the bundle takes them from there.
-// On the Vulkan platform, the guest's band [RGFX_CONTEXT_VA_BASE, RGFX_CONTEXT_VA_END) in units
-// of RGFX_CONTEXT_VA_UNIT (RgfxContextSlots.hpp). On the Metal platform (built with
-// CARRYSEED_GPU_HOST_METAL), Metal pins its buffers and heaps where the guest picks, and which
-// addresses it pins depends on the Mac's GPU:
+// Metal pins its buffers and heaps where the guest picks, and which addresses it pins depends on
+// the Mac's GPU:
 //   Apple M6, macOS 27.2 (measured 2026-12-15): [64 GiB, 432 GiB) and [1040 GiB, 3 TiB), nothing
 //   at 2^43 or above.
 //   Apple M1, macOS 27.2.1 (measured 2026-12-17 on a MacBookAir10,1, issue #6): [96 GiB, 432 GiB)
@@ -127,23 +118,15 @@ struct ContextAddressRange {
   uint64_t unit;
 };
 
-#if defined(CARRYSEED_GPU_HOST_METAL) && CARRYSEED_GPU_HOST_METAL
-#ifdef __APPLE__
 int metal_pins_gpu_address(uint64_t address);  // display_out.hpp, display_out_mac.mm
-#endif
 static ContextAddressRange metal_context_range() {
   const ContextAddressRange high = {2ull << 40, 1ull << 30}, low = {128ull << 30, 256ull << 20};
-#ifdef __APPLE__
   // CARRYSEED_GPU_LOW_ADDRESSES=1 takes the low band on any Mac (to test it where 2 TiB pins).
   const char* force = getenv("CARRYSEED_GPU_LOW_ADDRESSES");
   if ((force && *force == '1') || metal_pins_gpu_address(high.base) == 0) return low;
-#endif
   return high;
 }
 static const ContextAddressRange kContextRange = metal_context_range();
-#else
-static constexpr ContextAddressRange kContextRange = {RGFX_CONTEXT_VA_BASE, RGFX_CONTEXT_VA_UNIT};
-#endif
 
 // The GPU address unit `first` starts at.
 static uint64_t context_base(uint32_t first) {
@@ -162,76 +145,12 @@ static uint32_t context_units_for(uint64_t max_buffer_length) {
 #include "gpu_link.h"
 
 #include "display_out.hpp"
-#include "frame_hint.hpp"
 
 // SIGUSR2: every thread's frames (module + offset), for a call that never comes back from the
 // library or the driver. Each thread writes its own, one at a time.
 namespace threads {
-#ifdef __linux__
-const int kSignal = SIGRTMIN + 7;
-std::atomic<int> g_pending{0};
-
-struct Frames { uintptr_t pc[48]; int n; };
-_Unwind_Reason_Code step(struct _Unwind_Context* c, void* arg) {
-  auto* f = static_cast<Frames*>(arg);
-  if (f->n >= 48) return _URC_END_OF_STACK;
-  f->pc[f->n++] = _Unwind_GetIP(c);
-  return _URC_NO_REASON;
-}
-
-void on_signal(int) {
-  int saved = errno;
-  Frames f{};
-  _Unwind_Backtrace(step, &f);
-  char line[8192];
-  char name[32] = "?";
-  int fd = open("/proc/thread-self/comm", O_RDONLY | O_CLOEXEC);
-  if (fd >= 0) {
-    ssize_t n = read(fd, name, sizeof name - 1);
-    if (n > 0) name[n - 1] = 0;
-    close(fd);
-  }
-  int at = snprintf(line, sizeof line, "gpu-host: thread %d (%s):\n", static_cast<int>(syscall(SYS_gettid)), name);
-  for (int i = 2; i < f.n && at < static_cast<int>(sizeof line) - 200; ++i) {
-    Dl_info info{};
-    if (dladdr(reinterpret_cast<void*>(f.pc[i]), &info) && info.dli_fname) {
-      const char* base = strrchr(info.dli_fname, '/');
-      at += snprintf(line + at, sizeof line - at, "  %s+%#lx %s\n", base ? base + 1 : info.dli_fname,
-                     static_cast<unsigned long>(f.pc[i] - reinterpret_cast<uintptr_t>(info.dli_fbase)),
-                     info.dli_sname ? info.dli_sname : "");
-    } else {
-      at += snprintf(line + at, sizeof line - at, "  %#lx\n", static_cast<unsigned long>(f.pc[i]));
-    }
-  }
-  (void)!write(2, line, at);
-  g_pending.store(0);
-  errno = saved;
-}
-
-void dump_all() {
-  DIR* d = opendir("/proc/self/task");
-  if (!d) return;
-  int self = static_cast<int>(syscall(SYS_gettid));
-  while (dirent* e = readdir(d)) {
-    int tid = atoi(e->d_name);
-    if (tid <= 0 || tid == self) continue;
-    g_pending.store(1);
-    if (syscall(SYS_tgkill, getpid(), tid, kSignal) != 0) continue;
-    for (int i = 0; i < 500 && g_pending.load(); ++i) usleep(1000);
-  }
-  closedir(d);
-}
-
-void install() {
-  struct sigaction sa {};
-  sa.sa_handler = on_signal;
-  sa.sa_flags = SA_RESTART;
-  sigaction(kSignal, &sa, nullptr);
-}
-#else
 void install() {}
 void dump_all() {}
-#endif
 }  // namespace threads
 
 namespace {
@@ -286,7 +205,6 @@ bool g_verbose = false;
 bool g_trace = false;  // --trace: a line for each command buffer the GPU completed, with what it holds
 bool g_trace_draws = false;  // --trace-draws: --trace, with each render pass's fragment functions
 bool g_batch = true;  // --no-batch: the bundle's messages one a call, as before SubmitBatch
-bool g_frame_hint = true;  // --no-frame-hint: no performance hint session (frame_hint.hpp)
 
 void say(const char* fmt, ...) {
   va_list ap;
@@ -356,143 +274,6 @@ bool peer_gone(int fd) {
   return n == 0 || (n < 0 && errno != EAGAIN && errno != EINTR);
 }
 
-// The big.LITTLE placement of this process's render/display threads: a thread that wakes per
-// frame gets the render priority, and on a heterogeneous CPU the performance cores. The ADPF
-// session those threads report their frames to is FrameHint's (frame_hint.hpp), which keeps the
-// process's one session and times each frame from the compositor's swap to the window's picture.
-#ifdef __linux__
-struct GpuPerf {
-  bool has_p_cores = false;
-  int p_cpus = 0;
-  cpu_set_t p_mask{};
-  std::mutex lock;  // one look at /proc at a time
-  // Under lock: each thread already given render priority, by the name it had: a thread whose
-  // TID the kernel gives to another is not mistaken for the one that had it.
-  std::unordered_map<int32_t, std::string> boosted_;
-  std::chrono::steady_clock::time_point placed_at_{};  // under lock: the last full scan
-
-  void init() {
-    // Detect P-cores (all clusters faster than the lowest-frequency efficiency cluster).
-    struct Pol { long max_khz; cpu_set_t mask; int count; };
-    Pol pols[16]{};
-    int npol = 0;
-    long min_khz = 0, max_khz = 0;
-    if (DIR* d = opendir("/sys/devices/system/cpu/cpufreq")) {
-      while (dirent* e = readdir(d)) {
-        if (strncmp(e->d_name, "policy", 6) != 0 || npol >= 16) continue;
-        char path[256], buf[256];
-        snprintf(path, sizeof path, "/sys/devices/system/cpu/cpufreq/%s/cpuinfo_max_freq", e->d_name);
-        FILE* f = fopen(path, "r");
-        if (!f) continue;
-        long khz = 0;
-        if (fscanf(f, "%ld", &khz) != 1) khz = 0;
-        fclose(f);
-        if (khz <= 0) continue;
-        snprintf(path, sizeof path, "/sys/devices/system/cpu/cpufreq/%s/related_cpus", e->d_name);
-        f = fopen(path, "r");
-        if (!f) continue;
-        size_t n = fread(buf, 1, sizeof buf - 1, f);
-        fclose(f);
-        buf[n] = '\0';
-        CPU_ZERO(&pols[npol].mask);
-        pols[npol].max_khz = khz;
-        const char* p = buf;
-        while (*p) {
-          while (*p == ' ' || *p == ',' || *p == '\t' || *p == '\n' || *p == '\r') ++p;
-          if (!*p) break;
-          char* end = nullptr;
-          long a = strtol(p, &end, 10);
-          if (end == p) break;
-          p = end;
-          long b = (*p == '-') ? strtol(p + 1, &end, 10) : a;
-          if (*p == '-' && end > p + 1) p = end;
-          for (long c = a; c <= b && c >= 0 && c < CPU_SETSIZE; ++c) {
-            if (!CPU_ISSET(static_cast<int>(c), &pols[npol].mask)) {
-              CPU_SET(static_cast<int>(c), &pols[npol].mask);
-              ++pols[npol].count;
-            }
-          }
-        }
-        if (pols[npol].count > 0) {
-          if (min_khz == 0 || khz < min_khz) min_khz = khz;
-          if (khz > max_khz) max_khz = khz;
-          ++npol;
-        }
-      }
-      closedir(d);
-    }
-    if (npol >= 2 && max_khz > min_khz + min_khz / 10) {
-      CPU_ZERO(&p_mask);
-      for (int i = 0; i < npol; ++i) {
-        if (pols[i].max_khz <= min_khz + min_khz / 20) continue;
-        for (int c = 0; c < CPU_SETSIZE; ++c) {
-          if (CPU_ISSET(c, &pols[i].mask) && !CPU_ISSET(c, &p_mask)) {
-            CPU_SET(c, &p_mask);
-            ++p_cpus;
-          }
-        }
-      }
-      has_p_cores = (p_cpus >= 4);
-    }
-  }
-
-  // Whether the thread took the whole placement: a process Android has restricted to another
-  // CPU set can refuse the affinity, and a refusal is retried by the next scan.
-  bool boost_tid(int32_t tid, int nice_val, bool pin_p) {
-    bool placed = setpriority(PRIO_PROCESS, static_cast<id_t>(tid), nice_val) == 0;
-    if (pin_p && has_p_cores)
-      placed = sched_setaffinity(tid, sizeof p_mask, &p_mask) == 0 && placed;
-    return placed;
-  }
-
-  // Each thread of this process whose work is a frame's: its window draw, its submissions and
-  // their completions, its service thread and its display relay. Never "reims-vgpu.grap": Linux
-  // truncates a thread's comm to 15 bytes, so the background shader compile pool
-  // ("reims-vgpu.graphics-compile-0..3") shares that prefix and is no part of a frame.
-  // QueueCreate bursts call this often: a full scan waits 500 ms after the last (the first
-  // always scans), and a thread it has placed is not placed again unless its TID now names
-  // another thread.
-  void apply_placement() {
-    std::lock_guard<std::mutex> hold(lock);
-    const auto now = std::chrono::steady_clock::now();
-    if (!placed_at_.time_since_epoch().count() || now - placed_at_ >= std::chrono::milliseconds(500))
-      placed_at_ = now;
-    else
-      return;
-    std::unordered_set<int32_t> live;
-    if (DIR* d = opendir("/proc/self/task")) {
-      while (dirent* e = readdir(d)) {
-        if (e->d_name[0] < '0' || e->d_name[0] > '9') continue;
-        int32_t tid = static_cast<int32_t>(atoi(e->d_name));
-        live.insert(tid);
-        char path[96], comm[64] = {};
-        snprintf(path, sizeof path, "/proc/self/task/%d/comm", tid);
-        int fd = open(path, O_RDONLY | O_CLOEXEC);
-        if (fd < 0) continue;
-        ssize_t n = read(fd, comm, sizeof comm - 1);
-        close(fd);
-        if (n <= 0) continue;
-        if (strncmp(comm, "reims-vgpu.wind", 15) == 0 || strncmp(comm, "m2v-submit", 10) == 0 ||
-            strncmp(comm, "m2v-complete", 12) == 0 || strncmp(comm, "gpu-service", 11) == 0 ||
-            strncmp(comm, "display-link", 12) == 0) {
-          auto it = boosted_.find(tid);
-          if (it != boosted_.end() && it->second == comm) continue;
-          if (boost_tid(tid, -8, true)) boosted_[tid] = comm;
-        }
-      }
-      closedir(d);
-    }
-    for (auto it = boosted_.begin(); it != boosted_.end();)
-      if (live.count(it->first)) ++it; else it = boosted_.erase(it);
-  }
-};
-
-#else
-struct GpuPerf {
-  void init() {}
-  void apply_placement() {}
-};
-#endif
 struct Queue {
   RgfxQueueCreate create;
   uint64_t last_producer = 0;  // the completion ring's producer at the last look
@@ -603,27 +384,6 @@ class Host {
     display_out_ = display;
     RvgMemoryRange ram_range = {};
     RvgMemoryMap ram_map = {&ram_range, 1};
-#ifdef __linux__
-    if (surface_ram_bytes) {
-      // The surfaces' memory: a file ikernel's processes map their surfaces from, all of it
-      // mapped here for the device, for as long as the process lives.
-      ram_fd_ = static_cast<int>(syscall(SYS_memfd_create, "idroid-surfaces", MFD_CLOEXEC));
-      void* at = MAP_FAILED;
-      if (ram_fd_ >= 0 && ftruncate(ram_fd_, static_cast<off_t>(surface_ram_bytes)) == 0)
-        at = mmap(nullptr, surface_ram_bytes, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_NORESERVE, ram_fd_, 0);
-      if (at == MAP_FAILED) {
-        say("no surface RAM of %llu MiB (%s): surfaces are copied", (unsigned long long)(surface_ram_bytes >> 20),
-            strerror(errno));
-        if (ram_fd_ >= 0) close(ram_fd_);
-        ram_fd_ = -1;
-      } else {
-        ram_size_ = surface_ram_bytes;
-        ram_range.physical_address = kSurfaceRamBase;
-        ram_range.physical_length = surface_ram_bytes;
-        ram_range.host_address = at;
-      }
-    }
-#endif
     if (surfaces) {
       ram_size_ = gpulink::kRegionBytes;
       ram_range.physical_address = kSurfaceRamBase;
@@ -646,11 +406,7 @@ class Host {
     if (display) {
       window.mode_width = static_cast<uint16_t>(display->width());
       window.mode_height = static_cast<uint16_t>(display->height());
-#ifdef __ANDROID__
-      rvg_android_set_native_window(display->window());
-#elif defined(__APPLE__)
       rvg_macos_set_metal_layer(display->window());
-#endif
       config.window = &window;
     }
     if (ram_size_) config.memory_map = &ram_map;
@@ -687,7 +443,6 @@ class Host {
       write_reg(RGFX_REG_DRIVER_FEATURES_HI, high);
       features_ = (static_cast<uint64_t>(read_reg(RGFX_REG_FEATURES_HI)) << 32) | read_reg(RGFX_REG_FEATURES_LO);
     }
-#ifdef __APPLE__
     // VideoToolbox's paravirtual messages, where the surfaces are in place (the messages and the
     // surfaces they lend lie in the surface RAM) and the host has a paravirtual codec: ikernel's
     // AppleVideoToolboxParavirtualizationDriver carries them (kernel/vt.cpp) to the Mac's own
@@ -695,7 +450,6 @@ class Host {
     // are tried: elsewhere the guest's own software codecs stay.)
     if (ram_size_ && (features_ & RGFX_FEATURE_VT_MESSAGES))
       high |= static_cast<uint32_t>((RGFX_FEATURE_VT_MESSAGES | (features_ & RGFX_FEATURE_VT_RING)) >> 32);
-#endif
     // Function pointers: a pipeline's function handles and visible function tables, whose creates
     // and answers go through the calls below as any create's. RealityKit fetches its vertices
     // through a table: without one its vertex functions call through a null one, and the GPU faults.
@@ -717,15 +471,8 @@ class Host {
     if (taken_ & RGFX_FEATURE_VT_MESSAGES)
       say("VideoToolbox: paravirtual messages taken%s", taken_ & RGFX_FEATURE_VT_RING ? ", with the ring" : "");
     arm_control();
-#ifdef __linux__
-    if (!tcp() && (region_fd_ = find_region_file()) < 0) {
-      say("the region's file is not among this process's");
-      return false;
-    }
-#endif
     const uint64_t end = (size_ - RGFX_CURSOR_SPAN) & ~(kPage - 1);
     free_[RGFX_CONTEXT_ALLOCATIONS_OFFSET] = end - RGFX_CONTEXT_ALLOCATIONS_OFFSET;
-    perf_.init();
     service_ = std::thread([this] { service_loop(); });
     RgfxDeviceInfo info;
     memcpy(&info, const_cast<uint8_t*>(region_) + RGFX_DEVICE_INFO_OFFSET, sizeof info);
@@ -745,7 +492,6 @@ class Host {
     say("surfaces: %s (surface RAM %llu MiB, linear textures' rows aligned to %u bytes)",
         surfaces_in_place_ ? "in place, cached" : "copied", (unsigned long long)(ram_size_ >> 20),
         info.version == RGFX_DEVICE_INFO_VERSION ? info.min_linear_alignment_bgra8 : 0);
-    perf_.apply_placement();
     return true;
   }
 
@@ -1190,60 +936,6 @@ class Host {
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
   }
 
-#ifdef __linux__
-  // The region's file: the library maps a memfd of its own and hands out the mapping alone,
-  // so it is found among this process's files by the mapping's inode.
-  int find_region_file() {
-    FILE* maps = fopen("/proc/self/maps", "r");
-    if (!maps) return -1;
-    unsigned long long inode = 0;
-    char line[512];
-    while (fgets(line, sizeof line, maps)) {
-      unsigned long long lo, hi, off, ino;
-      unsigned maj, min;
-      char perms[8];
-      if (sscanf(line, "%llx-%llx %7s %llx %x:%x %llu", &lo, &hi, perms, &off, &maj, &min, &ino) == 7 &&
-          lo == reinterpret_cast<uintptr_t>(region_) && off == 0) {
-        inode = ino;
-        break;
-      }
-    }
-    fclose(maps);
-    if (!inode) return -1;
-    DIR* dir = opendir("/proc/self/fd");
-    if (!dir) return -1;
-    int found = -1;
-    while (dirent* e = readdir(dir)) {
-      int fd = atoi(e->d_name);
-      struct stat st;
-      if (e->d_name[0] == '.' || fd == dirfd(dir) || fstat(fd, &st) != 0) continue;
-      if (S_ISREG(st.st_mode) && st.st_ino == inode && static_cast<uint64_t>(st.st_size) >= size_) {
-        // The same file, not one with its inode number on another filesystem: its first
-        // bytes are the control ring's header as the region shows it after a store.
-        found = fcntl(fd, F_DUPFD_CLOEXEC, 3);
-        break;
-      }
-    }
-    closedir(dir);
-    if (found < 0) return -1;
-    void* probe = mmap(nullptr, 4096, PROT_READ, MAP_SHARED, found, RGFX_CONTROL_COMPLETE_OFFSET);
-    if (probe == MAP_FAILED) {
-      close(found);
-      return -1;
-    }
-    const uint32_t before = load32(ring0_complete() + kArmed);
-    store32(ring0_complete() + kArmed, before ^ 1);
-    const bool same = load32(static_cast<uint8_t*>(probe) + kArmed) == (before ^ 1);
-    store32(ring0_complete() + kArmed, before);
-    munmap(probe, 4096);
-    if (!same) {
-      close(found);
-      return -1;
-    }
-    return found;
-  }
-
-#endif
   static void raise(void* ctx, uint32_t vector) {
     Host* h = static_cast<Host*>(ctx);
     if (vector != RGFX_CONTROL_VECTOR) return;
@@ -1259,16 +951,7 @@ class Host {
   // queues' rings (RgfxAccelerator::queueInterrupt), which wakes a process's completion thread
   // for a ring whose producer moved and that holds records the process has not taken.
   void service_loop() {
-#ifdef __linux__
-    pthread_setname_np(pthread_self(), "gpu-service");
-    {
-      int32_t tid = static_cast<int32_t>(syscall(SYS_gettid));
-      perf_.boost_tid(tid, -8, true);
-      perf_.apply_placement();
-    }
-#else
     pthread_setname_np("gpu-service");
-#endif
     const uint64_t data = RGFX_CONTROL_RING_DATA_SIZE;
     uint64_t serviced = 0;
     for (;;) {
@@ -1300,12 +983,10 @@ class Host {
               pending->second = CopyState::kDrawn;
               copy_changed_.notify_all();
             }
-#ifdef __APPLE__
             else {
               // Late copy notice after the wait timed out (or of a present posted in fallback).
               window_copied_late(h.seqno);
             }
-#endif
             continue;
           }
           if (h.type == RGFX_EVT_COMPLETE && present_answered(h.seqno, status_of(bytes))) continue;
@@ -1566,18 +1247,6 @@ class Host {
   // ---- clients -----------------------------------------------------------------------------
 
   static void identify_peer(int fd, Client& c) {
-#ifdef __linux__
-    ucred cred = {};
-    socklen_t len = sizeof cred;
-    if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cred, &len) != 0) return;
-    char path[64], name[64] = "?";
-    snprintf(path, sizeof path, "/proc/%d/comm", cred.pid);
-    if (FILE* f = fopen(path, "r")) {
-      if (fgets(name, sizeof name, f)) name[strcspn(name, "\n")] = 0;
-      fclose(f);
-    }
-    c.name = std::to_string(cred.pid) + " " + name;
-#endif
   }
 
   Client* new_client(int peer) {
@@ -1694,10 +1363,6 @@ class Host {
   // until it reads as zero, without holding up other clients' queue completions on lock_.
   void give_block(uint64_t offset, uint64_t bytes) {
     uint8_t* at = const_cast<uint8_t*>(region_) + offset;
-#ifdef __linux__
-    // Never punch holes in the VM's RAM file.
-    if (tcp() || madvise(at, bytes, MADV_REMOVE) != 0)
-#endif
       memset(at, 0, bytes);
     auto next = free_.lower_bound(offset);
     if (next != free_.end() && next->first == offset + bytes) {
@@ -2099,7 +1764,6 @@ class Host {
             queues_changed_.notify_all();
           }
         } else {
-          perf_.apply_placement();
         }
         out[0] = status;
         if (flagged) out[1] = granted;
@@ -3510,12 +3174,10 @@ class Host {
   // source it read. A late notice belongs to that present even if the surface ID is reused.
   //
   // `since_ns`, where nonzero, is when the compositor gave the swap (CLOCK_MONOTONIC) and
-  // `period_ns` the panel's refresh period: a present the window drew reports how long its frame
-  // took from there to the window's picture to the frame hint (frame_hint.hpp).
+  // `period_ns` the panel's refresh period; nothing here uses them.
   int32_t present(uint32_t surface, uint64_t* copied, uint64_t since_ns, uint64_t period_ns, uint64_t panel) {
     *copied = 0;
     if (!display_out_) return kIOReturnUnsupported;
-#ifdef __APPLE__
     // The panel the surface is for, where it is another than the display's so far: once the
     // present before this one was drawn, into the layer of its own panel.
     if (surface && panel) {
@@ -3526,21 +3188,17 @@ class Host {
       DisplayOut& out;
       ~Tell() { out.tell(); }
     } told{*display_out_};  // whichever way this present ends
-#endif
     if (surface == 0 || !display_out_->showing()) {
-#ifdef __APPLE__
       {
         std::lock_guard<std::mutex> none(present_lock_);
         consecutive_not_drawn_ = 0;  // here alone: a block's release (present_none) is no present
         if (surface == 0) set_window_live(false);
       }
-#endif
       present_none(surface == 0 ? nullptr : "the app shows nothing");
       return surface == 0 ? kIOReturnSuccess : kIOReturnUnsupported;
     }
     std::unique_lock<std::mutex> hold(present_lock_);
     if (surface == refused_surface_) return kIOReturnUnsupported;
-#ifdef __APPLE__
     if (window_stalled_ && !window_probe_due()) {
       // The window presenter has stalled across consecutive presents: keep posting surfaces (if
       // the control queue isn't backed up) so a late kPresentCopied can tell it is back, while
@@ -3560,7 +3218,6 @@ class Host {
       return kIOReturnUnsupported;
     }
     stall_unposted_ = false;
-#endif
     const uint64_t seqno = post_present(surface);
     auto pending = copies_.emplace(seqno, CopyState::kPending).first;
     display_out_->note_presented();
@@ -3568,10 +3225,8 @@ class Host {
                            [&] { return pending->second != CopyState::kPending; });
     const CopyState state = pending->second;
     copies_.erase(pending);
-#ifdef __APPLE__
     // The app shows the layer while it has the guest's picture, else the panel's.
     const bool on_window = window_answered(state == CopyState::kRefused, state == CopyState::kDrawn);
-#endif
     if (state == CopyState::kRefused) return kIOReturnUnsupported;
     const bool drawn = state == CopyState::kDrawn;
     if (drawn)
@@ -3579,21 +3234,13 @@ class Host {
     else if (++presents_not_drawn_ <= 10 || presents_not_drawn_ % 256 == 0)
       say("the display: no copy of surface %u's present after %d ms (%llu so far)", surface, kPresentDrawnMs,
           (unsigned long long)presents_not_drawn_.load());
-#ifdef __APPLE__
     if (!on_window) {
       // Stalled, or not yet trusted again: the kernel feeds the panel link, and frees no surface
       // early for a copy the app does not show.
       *copied = 0;
       return kIOReturnUnsupported;
     }
-#endif
     hold.unlock();
-    if (drawn && since_ns && period_ns && g_frame_hint) {
-      struct timespec ts;
-      clock_gettime(CLOCK_MONOTONIC, &ts);
-      const uint64_t now = static_cast<uint64_t>(ts.tv_sec) * 1000000000ull + static_cast<uint64_t>(ts.tv_nsec);
-      if (now > since_ns) frame_hint_.report(static_cast<int64_t>(now - since_ns), static_cast<int64_t>(period_ns));
-    }
     return kIOReturnSuccess;
   }
 
@@ -3609,7 +3256,6 @@ class Host {
     return true;
   }
 
-#ifdef __APPLE__
   // The Mac's stall fallback, all with present_lock_ held. A window presenter that stops drawing
   // (no kPresentCopied within kPresentDrawnMs) would leave the window on an old picture, while
   // the kernel, told the host has each swap, feeds the panel link nothing. So after
@@ -3673,7 +3319,6 @@ class Host {
       stall_answered_ = true;
   }
 
-#endif
   uint64_t post_present(uint32_t surface) {  // present_lock_ held
     struct {
       RgfxPresentSurface show;
@@ -3854,13 +3499,10 @@ class Host {
   DisplayOut* display_out_ = nullptr;  // --display: where presented surfaces go
   static constexpr uint32_t kPresentCopied = 0x49444350;  // IDCP, CompleteAnswer::android_copy_notice
   static constexpr int kPresentDrawnMs = 50;  // how long a present waits for its picture
-#ifdef __APPLE__
   static constexpr uint32_t kPresentFallbackAfter = 6;  // consecutive missed copies before falling back
   static constexpr uint32_t kPresentLiveAfter = 3;  // consecutive copies in time before live again
   static constexpr std::chrono::seconds kPresentFallbackDwell{2};  // the least time in fallback
-#endif
   std::atomic<uint64_t> presents_not_drawn_{0};
-  FrameHint frame_hint_{say};  // the host's part of each frame, for Android's performance hints
   enum class CopyState : uint8_t { kPending, kDrawn, kRefused };
   std::mutex present_lock_;  // all below; held over a present's post, and under no other lock
   std::condition_variable copy_changed_;
@@ -3872,7 +3514,6 @@ class Host {
   uint64_t shown_seqno_ = 0;
   uint64_t shown_block_ = 0;    // its in-place block's offset, 0 if unknown
   uint32_t presents_refused_ = 0;
-#ifdef __APPLE__
   uint32_t consecutive_not_drawn_ = 0;  // presents in a row with no copy in time, while not stalled
   bool window_live_ = false;     // what the app was last told (DisplayOut::set_live)
   bool window_stalled_ = false;  // the fallback: presents go the panel link's way
@@ -3880,18 +3521,15 @@ class Host {
   bool stall_unposted_ = false;  // the last present of the fallback was not posted: shown_ is older
   uint32_t copies_in_time_ = 0;  // waited presents drawn in a row since the dwell
   std::chrono::steady_clock::time_point stalled_since_{};
-#endif
 
   std::mutex size_cache_lock_;
   std::unordered_map<SizeDescKey, RgfxSizeAndAlign, SizeDescHash> size_cache_cur_, size_cache_prev_;
-  GpuPerf perf_;
 };
 
 }  // namespace
 
-// SIGTERM (Android's Process.destroy, a script's kill) ends the host after a quiesce, so the
-// library's caches are written once more (the pipeline cache keeps what this run compiled: a
-// driver whose compiles are slow, PowerVR's, otherwise compiles them again at every boot). A
+// SIGTERM (the app's, a script's kill) ends the host after a quiesce, so the
+// library's caches are written once more (the pipeline cache keeps what this run compiled). A
 // thread of its own waits for the signal, blocked everywhere else before any thread starts:
 // the quiesce is not a call for a signal handler. SIGUSR1 and SIGUSR2 (main's dump thread's) are
 // blocked here too, before this thread starts, so that neither reaches it, nor any other thread
@@ -3927,44 +3565,10 @@ static void exit_on_sigterm() {
   }).detach();
 }
 
-#ifdef __linux__
-// --driver DIR: Vulkan through the driver in DIR (libvulkan_freedreno.so, Mesa's Turnip) in
-// place of the device's own, where that is below metal2vulkan's floor. libidroid_vulkan.so
-// beside this program (vulkan_shim.c) is then the Vulkan loader the library opens: its soname is
-// libvulkan.so.1, the first name metal2vulkan's runtime opens, so loaded here first it is the
-// one the library finds; it opens the system's loader through libadrenotools, which has that
-// loader take the driver in DIR. The library's compile helpers, processes of their own that
-// open a device too, preload it (LD_PRELOAD), so they compile with the same driver.
-static bool use_driver(const char* dir) {
-  char exe[4096];
-  ssize_t n = readlink("/proc/self/exe", exe, sizeof exe - 1);
-  if (n <= 0) return false;
-  exe[n] = 0;
-  const char* slash = strrchr(exe, '/');
-  if (!slash) return false;
-  std::string here(exe, slash - exe + 1);
-  std::string shim = here + "libidroid_vulkan.so";
-  std::string driver(dir);
-  if (driver.empty() || driver.back() != '/') driver += '/';
-  setenv("IDROID_VULKAN_DRIVER_DIR", driver.c_str(), 1);
-  setenv("IDROID_VULKAN_HOOK_DIR", here.c_str(), 1);
-  setenv("LD_PRELOAD", shim.c_str(), 1);
-  if (!dlopen(shim.c_str(), RTLD_NOW | RTLD_GLOBAL)) {
-    fprintf(stderr, "gpu-host: --driver: %s\n", dlerror());
-    return false;
-  }
-  fprintf(stderr, "gpu-host: Vulkan through the driver in %s\n", driver.c_str());
-  return true;
-}
-
-#endif
 int main(int argc, char** argv) {
   exit_on_sigterm();
   int arg = 1;
   const char* relay = nullptr;
-#ifdef __linux__
-  const char* driver = nullptr;
-#endif
   const char* ram_path = nullptr;
   const char* port = nullptr;
   const char* unix_path = nullptr;  // --unix: a stream socket, with --guest-ram
@@ -4008,14 +3612,8 @@ int main(int argc, char** argv) {
       *value = 0;
       setenv(pair, value + 1, 1);
       free(pair);
-#ifdef __linux__
-    } else if (!strcmp(argv[arg], "--driver") && arg + 1 < argc) {
-      driver = argv[++arg];
-#endif
     } else if (!strcmp(argv[arg], "--no-batch")) {
       g_batch = false;
-    } else if (!strcmp(argv[arg], "--no-frame-hint")) {
-      g_frame_hint = false;
     } else {
       break;
     }
@@ -4024,7 +3622,7 @@ int main(int argc, char** argv) {
       (port || unix_path ? (argc != arg || !ram_path) : (argc - arg != 1 || ram_path || base_set))) {
     fprintf(stderr,
             "usage: gpu-host [-v] [--trace|--trace-draws] [--display RELAY [--mode WxH]] [--surface-ram MiB] [--no-batch]\n"
-            "                [--no-frame-hint] [--driver DIR] SOCKET\n"
+            "                SOCKET\n"
             "       gpu-host [options] --tcp PORT --guest-ram FILE [--guest-ram-base 0x40000000]\n"
             "       gpu-host [options] --unix PATH --guest-ram FILE [--guest-ram-base ADDR]\n"
             "  SOCKET           \"@name\" is a socket in the abstract namespace\n"
@@ -4037,18 +3635,10 @@ int main(int argc, char** argv) {
             "                   textures; every texture with the low bits of its object\n"
             "  --env NAME=VALUE the environment variable, set before the library is loaded\n"
             "  --no-batch       the bundle's creates and destroys one a call, not held and sent together\n"
-            "  --no-frame-hint  no performance hint session of this process's threads, which each frame's\n"
-            "                   time from its swap to the window's picture is reported to (frame_hint.hpp)\n"
-            "  --driver DIR     Vulkan through the driver in DIR (libvulkan_freedreno.so) in place of the\n"
-            "                   device's own, by libidroid_vulkan.so beside this program\n"
             "  --display RELAY  the panel's pictures go to the app as the GPU's buffers; RELAY is the\n"
             "                   command that runs the display link's relay as the app's user\n");
     return 2;
   }
-#ifdef __linux__
-  if (driver && !use_driver(driver)) return 1;
-  sockaddr_un addr{};
-#endif
   signal(SIGPIPE, SIG_IGN);
   const char* path = port ? port : unix_path ? unix_path : argv[arg];
   int listener;
@@ -4096,25 +3686,8 @@ int main(int argc, char** argv) {
     listener = socket(AF_UNIX, SOCK_STREAM, 0);
     if (listener >= 0 && fcntl(listener, F_SETFD, FD_CLOEXEC) < 0) return 1;
   } else {
-#ifdef __linux__
-    addr.sun_family = AF_UNIX;
-    const size_t len = strlen(path);
-    if (len == 0 || len >= sizeof addr.sun_path) {
-      say("a socket name of %zu bytes", len);
-      return 2;
-    }
-    memcpy(addr.sun_path, path, len);
-    addr_len = static_cast<socklen_t>(offsetof(sockaddr_un, sun_path) + len);
-    if (path[0] == '@')
-      addr.sun_path[0] = 0;
-    else
-      unlink(path);
-    listener = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
-    address = reinterpret_cast<sockaddr*>(&addr);
-#else
     say("this platform requires --tcp and --guest-ram");
     return 2;
-#endif
   }
   if (listener < 0 || bind(listener, address, addr_len) != 0 || listen(listener, 64) != 0) {
     say("cannot listen on %s: %s", path, strerror(errno));
@@ -4130,10 +3703,8 @@ int main(int argc, char** argv) {
   threads::install();
   static Host host;
   static DisplayOut display(say);
-#ifdef __APPLE__
   // Beside a VM the device is made at the guest's hello: the display is ready before it.
   if (tcp() && relay && display.start(mode_width, mode_height, relay)) host.set_display(&display);
-#endif
   if (!tcp()) {
     if (relay && !display.start(mode_width, mode_height, relay)) relay = nullptr;
     if (!host.start(relay ? &display : nullptr, surface_ram_mib << 20)) return 1;
@@ -4148,15 +3719,11 @@ int main(int argc, char** argv) {
   }).detach();
   say("listening on %s", path);
   for (;;) {
-#ifdef __linux__
-    int fd = accept4(listener, nullptr, nullptr, SOCK_CLOEXEC);
-#else
     int fd = accept(listener, nullptr, nullptr);
     if (fd >= 0 && fcntl(fd, F_SETFD, FD_CLOEXEC) < 0) {
       close(fd);
       continue;
     }
-#endif
     if (fd < 0) {
       if (errno == EINTR) continue;
       say("accept: %s", strerror(errno));

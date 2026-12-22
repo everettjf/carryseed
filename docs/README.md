@@ -20,24 +20,21 @@ published at [carryseed.com/docs](https://carryseed.com/docs/).
 - [Build Carryseed for Apple silicon](vm.md): building Carryseed.app yourself.
 - [A Metal device for iOS on the Mac](mac-gpu.md): the VM and the GPU path on the Mac.
 - [The Metal backend](metal-backend-plan.md): how iOS's Metal came to run on the Mac's Metal (0.3).
-- [Environments on the Apple Vision Pro](vision-environments.md): why they do not open yet, what a
-  prototype solved, and what is left (the GPU path's tile pipelines and more).
+- [Environments on the Apple Vision Pro](vision-environments.md): what kept them from opening,
+  and what each part needed.
 
-The documents below come from iDroid. `ikernel`, `fwprep` and the guest helpers work as they
-describe; their parts about the Android app do not apply to Carryseed.
+The documents below began as iDroid's and describe the parts Carryseed took from it: `ikernel`,
+`fwprep` and the guest helpers.
 
 ## Documents
 
-- [Architecture & layout](architecture.md) — how `ikernel`, the Android app, firmware
-  preparation (`fwprep`), and the panel/audio links work, plus the full repository layout.
-- [Building & staging](building.md) — build toolchains, building every component, deploying
-  from a computer (`scripts/demo.sh`), and host-side `work/` firmware paths.
-- [Development & debugging](development.md) — `IDROID_TARGET` (`shell`, `app` or
-  `local`), running tests, `ikernel` CLI options, `tools/panel.py`, `fwprep data`/`cache`
-  workflows, and common debugging pitfalls.
-- [GPU engineering notes](gpu/README.md) — deep-dive investigations and Vulkan driver
-  workarounds (for GPU architecture, build, tests, and benchmarks, see
-  [gpu/README.md](../gpu/README.md)).
+- [Architecture & layout](architecture.md) — how `ikernel`, firmware preparation (`fwprep`) and
+  the links to the host work, plus the full repository layout.
+- [Firmware files and tools](building.md) — the host-side `work/` firmware paths and `fwprep`'s
+  commands (building the app is in [vm.md](vm.md)).
+- [Development & debugging](development.md) — running tests, `ikernel` CLI options, `fwprep
+  data`/`cache` workflows, and common debugging pitfalls.
+- [Hardware rendering](../gpu/README.md) — the GPU sources, patches and debugging.
 
 ## Top-level project files
 
@@ -45,8 +42,7 @@ describe; their parts about the Android app do not apply to Carryseed.
   [README.zh-CN.md](../README.zh-CN.md) is its Simplified Chinese version.
 - [AGENTS.md](../AGENTS.md) — concise entry point and progressive-disclosure guide for
   coding agents.
-- [KNOWN-ISSUES.md](../KNOWN-ISSUES.md) — known user-facing issues, device requirements, and
-  GPU support status.
+- [KNOWN-ISSUES.md](../KNOWN-ISSUES.md) — known user-facing issues, and how to report one.
 - [CONTRIBUTING.md](../CONTRIBUTING.md) — license headers, DCO sign-off, and clean-room
   rules.
 - [TRADEMARKS.md](../TRADEMARKS.md) — iDroid's rules for its name and logo, which is why this fork has its own name.
