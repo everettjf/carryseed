@@ -761,17 +761,25 @@ var macCodePatches = []codePatch{
 // so no floor is ever found, the entity is never anchored and RealityEnvironment's every
 // request for the scene's transform fails ("The specified scene is not anchored"): the
 // Environment never opens. Its descriptor becomes a world anchor (type 1, the one the system
-// portal itself falls back to without tracking), at the world's origin, under the viewer, as
-// a found floor would be: `mov w1, #9` becomes `mov w1, #1`, and the alignment and
-// classification a plane takes give way to the identity transform a world anchor takes, from the
-// same constant RealitySimulation's own world anchors read (its passthrough dimming entity's).
-// Work in progress: the scene is anchored and loads, but RealityKit then needs tile pipelines
-// and pipelines the GPU layer does not build yet, and draws it black.
+// portal itself falls back to without tracking): `mov w1, #9` becomes `mov w1, #1`, and the
+// alignment and classification a plane takes give way to the transform a world anchor takes. It is
+// the identity, from the constant RealitySimulation's own world anchors read (its passthrough
+// dimming entity's), moved down 1.5 m in the padding after that image: the world's origin is the
+// viewer's eyes, and a floor lies under them. At the origin itself the eyes are in the ground, and
+// what is near shows its unseen back.
 var visionCodePatches = []codePatch{
 	{addr: 0x25F272FD4,
-		expect: []uint32{0x52800121, 0x943C0CEA, 0xAA1403E0, 0x52800021, 0x943C4A93, 0xAA1403E0, 0x52800041, 0x943C4A9C},
-		words:  []uint32{0x52800021, 0x943C0CEA, 0xF0047988, 0xF9442D08, 0xAD400500, 0xAD410D02, 0xAA1403E0, 0x943C3E28}},
+		expect: []uint32{0x52800121, 0x943C0CEA, 0xAA1403E0, 0x52800021, 0x943C4A93, 0xAA1403E0, 0x52800041},
+		words:  []uint32{0x52800021, 0x943C0CEA, 0xF0047988, 0xF9442D08, 0xAD400500, 0xAD410D02, 0xAA1403E0}},
+	// fmov s4, #-1.5; mov v3.s[1], v4.s[0]; then the call the site makes. The site's word was
+	// that call itself in version 1 of these patches, so no word is expected there.
+	{addr: visionFloor, expect: []uint32{0, 0, 0},
+		words: []uint32{0x1E3F1004, 0x6E0C0483, branch(visionFloor+8, 0x260182890)}},
+	{addr: 0x25F272FF0, words: []uint32{branchLink(0x25F272FF0, visionFloor)}},
 }
+
+// Zeros between two images' text in visionOS's cache, in reach of the site above.
+const visionFloor = 0x25F324F00
 
 // iPhone Duo (iPhone19,4, V68AP). Until its hinge had sensors here (the angle and device
 // state services of registry.go, the second panel), SpringBoard found no pose and one word
@@ -1379,8 +1387,8 @@ func refreshWatchCachePatches(root string) error {
 }
 
 // A Vision Pro's root prepared by an older fwprep gets visionCodePatches before a boot, as a
-// watch's does (refreshWatchCachePatches): 1: the Environment's world anchor.
-const visionCachePatchVersion = "vision-1\n"
+// watch's does (refreshWatchCachePatches): 1: the Environment's world anchor; 2: 1.5 m down.
+const visionCachePatchVersion = "vision-2\n"
 
 func refreshVisionCachePatches(root string) error {
 	if !isVision(root) {
@@ -1403,16 +1411,40 @@ func refreshVisionCachePatches(root string) error {
 	return writeFileAtomic(stamp, []byte(visionCachePatchVersion))
 }
 
-// RealityEnvironment builds a mesh's runtime data through CoreRE's mesh payload path, which
-// returns nothing here, so every mesh of an Environment fails ("Failed to create runtime data
-// for mesh asset"); with the path off (the user default com.apple.re.EnableMeshPayload, read in
-// RealityEnvironment's domain) the meshes load the other way CoreRE has
-// (docs/vision-environments.md). Seeded once; a value the user set stays.
-func defaultVisionMeshPayload(root string) error {
+// fwprep once turned CoreRE's mesh payload path off in RealityEnvironment (0.10.32 to 0.10.35:
+// com.apple.re.EnableMeshPayload false), as every mesh failed on it. It shares a mesh with the
+// render server through a Metal buffer over an IOSurface, which reims-vgpu now makes, and with the
+// path off the meshes load but never reach the server. The value it seeded goes.
+func dropVisionMeshPayload(root string) error {
+	path := filepath.Join(root, "private/var/mobile/Library/Preferences/com.apple.RealityEnvironment.plist")
+	raw, err := os.ReadFile(path)
+	if err != nil || !isVision(root) {
+		return nil
+	}
+	const key = "com.apple.re.EnableMeshPayload"
+	prefs := map[string]any{}
+	if _, err := plist.Unmarshal(raw, &prefs); err != nil || prefs[key] != false {
+		return nil
+	}
+	delete(prefs, key)
+	return writePref(path, prefs)
+}
+
+// CoreRE, under RealityKit, draws without argument buffers where kern.hv_vmm_present says virtual
+// machine, and then an Environment's materials do not build ("argument encoder not supported on
+// this platform") and the place is black. The GPU here is the Mac's own, which has them: the user
+// default CoreRE reads for that case, com.apple.re.enableArgumentBuffersInVMs, is true for both
+// users whose programs draw (mobile, and root's backboardd). Seeded once; a value the user set stays.
+func defaultVisionArgumentBuffers(root string) error {
 	if !isVision(root) {
 		return nil
 	}
-	return seedMobilePref(root, "com.apple.RealityEnvironment", "com.apple.re.EnableMeshPayload", false)
+	for _, home := range []string{"private/var/mobile", "private/var/root"} {
+		if err := seedPref(root, home, ".GlobalPreferences", "com.apple.re.enableArgumentBuffersInVMs", true); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // An Apple TV's TV button opens the Apple TV app and goes to the Home Screen only when pressed
@@ -1427,10 +1459,15 @@ func defaultTVHomeButton(root string) error {
 	return seedMobilePref(root, "com.apple.PineBoardServices", "WatchListButtonEnabled", false)
 }
 
-// seedMobilePref sets key in mobile's preferences domain when it has no value yet. A new file
-// takes the owner of its folder (mobile), so that cfprefsd can write it later.
+// seedMobilePref is seedPref in mobile's preferences.
 func seedMobilePref(root, domain, key string, value any) error {
-	dir := filepath.Join(root, "private/var/mobile/Library/Preferences")
+	return seedPref(root, "private/var/mobile", domain, key, value)
+}
+
+// seedPref sets key in a user's preferences domain when it has no value yet. A new file takes the
+// owner of its folder (the user), so that cfprefsd can write it later.
+func seedPref(root, home, domain, key string, value any) error {
+	dir := filepath.Join(root, home, "Library/Preferences")
 	path := filepath.Join(dir, domain+".plist")
 	prefs := map[string]any{}
 	raw, err := os.ReadFile(path)
@@ -1445,11 +1482,17 @@ func seedMobilePref(root, domain, key string, value any) error {
 		return nil
 	}
 	prefs[key] = value
-	out, err := plist.Marshal(prefs, plist.BinaryFormat)
-	if err != nil {
+	if err = os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	if err = os.MkdirAll(dir, 0o755); err != nil {
+	return writePref(path, prefs)
+}
+
+// writePref writes a preferences file with the owner of its folder.
+func writePref(path string, prefs map[string]any) error {
+	dir := filepath.Dir(path)
+	out, err := plist.Marshal(prefs, plist.BinaryFormat)
+	if err != nil {
 		return err
 	}
 	if err = writeFileAtomic(path, out); err != nil {

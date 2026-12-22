@@ -1,0 +1,132 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Everett <everettjf@live.com>
+Date: Tue, 22 Dec 2026 01:26:50 -0800
+Subject: [PATCH] bundle: a buffer over an IOSurface, on an Apple GPU
+
+visionOS's DirectResource shares a mesh between processes as an IOSurface each
+makes a Metal buffer over (newBufferWithIOSurface:). The device answered nil, as
+x86 Macs do, so no mesh of an Environment got its runtime data.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+Signed-off-by: Everett <everettjf@live.com>
+---
+ guest/bundle/src/RgfxBuffer.h           |  3 +++
+ guest/bundle/src/RgfxBuffer.mm          | 14 +++++++----
+ guest/bundle/src/RgfxMetalDevice.mm     | 31 ++++++++++++++++++++-----
+ guest/bundle/tests/protocol_members.txt |  4 ++--
+ 4 files changed, 40 insertions(+), 12 deletions(-)
+
+diff --git a/guest/bundle/src/RgfxBuffer.h b/guest/bundle/src/RgfxBuffer.h
+index 809528cea74a201101a818edf9b11a36deacac5e..b6ac12f4c0dc473621e61518a38c894dcecd3991 100644
+--- a/guest/bundle/src/RgfxBuffer.h
++++ b/guest/bundle/src/RgfxBuffer.h
+@@ -89,6 +89,9 @@ static inline BOOL RgfxMakesNoResourceOf(MTLResourceOptions options)
+                                                     device:(nullable id<MTLDevice>)device
+                                                 serializer:(nullable RgfxSerializer *)serializer;
+ 
++/// Names the IOSurface the buffer lies over, which its deallocator holds and `iosurface` answers.
++- (void)rgfxSetIOSurface:(IOSurfaceRef)surface;
++
+ #ifdef __cplusplus
+ /// The buffer `newBufferWithLength:options:` (`bytes` null) and
+ /// `newBufferWithBytes:length:options:` make: a Shared one in a range of a slab of `slabs`, which
+diff --git a/guest/bundle/src/RgfxBuffer.mm b/guest/bundle/src/RgfxBuffer.mm
+index c6833697d53003f7175db75425793a6f4955278f..17536781233902dc7ad790b7784d06d5cb699c1e 100644
+--- a/guest/bundle/src/RgfxBuffer.mm
++++ b/guest/bundle/src/RgfxBuffer.mm
+@@ -271,6 +271,8 @@ @implementation RgfxBuffer {
+ 	// YES for the buffer newBufferWithBytesNoCopy: makes (bufferWithBytesNoCopy), over the
+ 	// caller's bytes, which stays NonVolatile (setPurgeableState:).
+ 	BOOL _noCopy;
++	// The surface it lies over (rgfxSetIOSurface:), or NULL.
++	IOSurfaceRef _iosurface;
+ 	// YES for a Shared buffer over a pages block the host placed
+ 	// (RGFX_FEATURE_IMPORT_ADDRESSES_LATER): `_gpuAddress` is 0 until its first read asks the
+ 	// host (RgfxSerializer::pagesBufferAddress), and holds the answer from then on.
+@@ -1310,12 +1312,16 @@ - (uint64_t)resourceSize
+ 	return heap != nil ? heap.size : self.allocatedSize;
+ }
+ 
+-// The device makes no buffer over an IOSurface, as neither x86 Mac does (newBufferWithIOSurface:,
+-// RgfxMetalDevice), so the buffer lies in none, as a buffer made from a length or bytes answers
+-// none (measured on the M3 Max under macOS 27).
++// The IOSurface newBufferWithIOSurface: made it over (RgfxMetalDevice), which its deallocator
++// holds; none for a buffer made from a length or bytes (measured on the M3 Max under macOS 27).
+ - (IOSurfaceRef)iosurface
+ {
+-	return nullptr;
++	return _iosurface;
++}
++
++- (void)rgfxSetIOSurface:(IOSurfaceRef)surface
++{
++	_iosurface = surface;
+ }
+ 
+ // No surface for the Neural Engine: null, as Metal's IOAccel buffer answers, which neither x86
+diff --git a/guest/bundle/src/RgfxMetalDevice.mm b/guest/bundle/src/RgfxMetalDevice.mm
+index ca6165cb75753ab3c32b8e6060da18dc8f17ad5b..66a4991d3f72a5efcf90062ea5532471bdac0e52 100644
+--- a/guest/bundle/src/RgfxMetalDevice.mm
++++ b/guest/bundle/src/RgfxMetalDevice.mm
+@@ -2648,14 +2648,33 @@ - (NSDictionary *)copyIOSurfaceSharedTextureProperties:(MTLTextureDescriptor *)d
+ 	                                          forKey:(__bridge NSString *)kIOSurfaceAllocSize];
+ }
+ 
+-// No buffer over an IOSurface, as both x86 Macs answer: the AMD 5300M and the Intel 630 under
+-// macOS 26.7.1 answer nil for 64 x 64 and 100 x 7 BGRA surfaces and a two-plane 420v one
+-// (oracle_bundle iosurf.buffer). So no buffer of the device lies over a surface, and each
+-// answers iosurface NULL (RgfxBuffer).
++// A Shared buffer over the whole of an IOSurface's memory, as an Apple GPU's Metal makes one
++// (rgfxAppleGPU): visionOS's DirectResource shares a mesh between processes so, and each makes its
++// buffer over the surface. It lies over the surface's bytes as a no-copy buffer does over an
++// app's, holds the surface, and answers it (iosurface). Nil on an x86 guest, as both x86 Macs
++// answer: the AMD 5300M and the Intel 630 under macOS 26.7.1 for 64 x 64 and 100 x 7 BGRA surfaces
++// and a two-plane 420v one (oracle_bundle iosurf.buffer).
+ - (id<MTLBuffer>)newBufferWithIOSurface:(IOSurfaceRef)surface
+ {
+-	(void)surface;
+-	return nil;
++	if (surface == nullptr || !rgfxAppleGPU(self))
++		return nil;
++	void *base = IOSurfaceGetBaseAddress(surface);
++	const size_t length = IOSurfaceGetAllocSize(surface);
++	if (base == nullptr || length == 0)
++		return nil;
++	CFRetain(surface);
++	id<MTLBuffer> buffer = [self newBufferWithBytesNoCopy:base
++	                                               length:length
++	                                              options:MTLResourceStorageModeShared
++	                                          deallocator:^(void *, NSUInteger) {
++		                                          CFRelease(surface);
++	                                          }];
++	if (buffer == nil) {
++		CFRelease(surface);
++		return nil;
++	}
++	[(RgfxBuffer *)buffer rgfxSetIOSurface:surface];
++	return buffer;
+ }
+ 
+ // A buffer of the descriptor's length and options, its bytes copied from `contents` where it
+diff --git a/guest/bundle/tests/protocol_members.txt b/guest/bundle/tests/protocol_members.txt
+index a146a1bf09a8c0d94623d6bbd99f6028b777137b..9bdb86233710c98f4cebff12fe945d09d9eaf49d 100644
+--- a/guest/bundle/tests/protocol_members.txt
++++ b/guest/bundle/tests/protocol_members.txt
+@@ -615,7 +615,7 @@ newBufferWithBytes:length:options:gpuAddress: absent %absent-as-metal
+ newBufferWithBytesNoCopy:length:options:deallocator: implemented
+ newBufferWithBytesNoCopy:length:options:gpuAddress:deallocator: absent %absent-as-metal
+ newBufferWithDescriptor: partial buffer descriptors placing a buffer at a GPU address
+-newBufferWithIOSurface: metal no buffer over an IOSurface: the AMD 5300M and the Intel 630 answer nil for BGRA and two-plane 420v surfaces (measured, tools/oracle/oracle_bundle.m iosurf.buffer)
++newBufferWithIOSurface: implemented
+ newBufferWithLength:options: implemented
+ newBufferWithLength:options:gpuAddress: absent %absent-as-metal
+ newBufferWithLength:options:placementSparsePageSize: unsupported placement sparse buffers
+@@ -1394,7 +1394,7 @@ detachBacking absent %spi-neither
+ doesAliasAllResources:count: implemented
+ doesAliasAnyResources:count: implemented
+ doesAliasResource: implemented
+-iosurface metal the device makes no buffer over an IOSurface, as neither x86 Mac does (newBufferWithIOSurface:), so the buffer lies in none, as a buffer made from a length or bytes answers none (measured: M3 Max, macOS 27)
++iosurface implemented
+ isComplete implemented %in-flight (the M3 Max answers the same, macOS 27)
+ isPurgeable implemented
+ isWriteComplete gap %in-flight (the M3 Max answers YES for a buffer that only reads it, macOS 27, which arm64 guests do not get: they see NO, as isComplete answers)

@@ -2148,14 +2148,17 @@ private final class PanelView: NSView {
     private var swipeOrigin = CGPoint.zero
     private var swipeSpread: CGFloat = 0
 
-    /// What a trackpad has scrolled of the Digital Crown's next notch, in points.
+    /// The turns of an Apple Vision Pro's Digital Crown a wheel's notch makes: visionOS moves
+    /// immersion 0.375% at each (SurfBoard's RealityDialStep), so some 27 notches go all the way.
+    private static let crownTicks: CGFloat = 10
+    /// What a trackpad has scrolled of the Digital Crown's next turn.
     private var crownTravel: CGFloat = 0
 
     /// Turns the Digital Crown by `steps` notches, up where positive, a notch every 50 ms, as a
     /// wheel's notches come.
     func turnCrown(_ steps: Int) {
         guard let session, steps != 0 else { return }
-        let dy: Float = steps > 0 ? 1 : -1
+        let dy = (steps > 0 ? 1 : -1) * Float(vision ? Self.crownTicks : 1)
         for step in 0..<abs(steps) {
             DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(50 * step)) {
                 guard self.session == session else { return }
@@ -2173,15 +2176,17 @@ private final class PanelView: NSView {
             return
         }
         if vision, event.modifierFlags.contains(.option) {
-            // With Option held, the Digital Crown: whole notches, a wheel's own or one for every
-            // 12 points a trackpad scrolls. Up turns it up whatever the scroll direction setting.
+            // With Option held, the Digital Crown: a wheel's notch, or 12 points a trackpad
+            // scrolls, is crownTicks of its turns. Up turns it up whatever the scroll direction
+            // setting.
             let up = event.isDirectionInvertedFromDevice ? -event.scrollingDeltaY : event.scrollingDeltaY
             if event.phase.contains(.began) { crownTravel = 0 }
-            crownTravel += event.hasPreciseScrollingDeltas ? up / 12 : (up == 0 ? 0 : up > 0 ? 1 : -1)
-            let notches = crownTravel.rounded(.towardZero)
-            guard notches != 0 else { return }
-            crownTravel -= notches
-            _ = link.send(inputRecord(wheelMagic, Float(notches).bitPattern, 0, 1, 0), session: session)
+            crownTravel += Self.crownTicks
+                * (event.hasPreciseScrollingDeltas ? up / 12 : (up == 0 ? 0 : up > 0 ? 1 : -1))
+            let turns = crownTravel.rounded(.towardZero)
+            guard turns != 0 else { return }
+            crownTravel -= turns
+            _ = link.send(inputRecord(wheelMagic, Float(turns).bitPattern, 0, 1, 0), session: session)
             return
         }
         if vision {

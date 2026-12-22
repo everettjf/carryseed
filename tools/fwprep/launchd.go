@@ -807,7 +807,10 @@ func jobCmd(args []string) error {
 	if err := refreshVisionCachePatches(*root); err != nil {
 		return errors.Join(stageErr, err)
 	}
-	if err := defaultVisionMeshPayload(*root); err != nil {
+	if err := dropVisionMeshPayload(*root); err != nil {
+		return errors.Join(stageErr, err)
+	}
+	if err := defaultVisionArgumentBuffers(*root); err != nil {
 		return errors.Join(stageErr, err)
 	}
 	if err := defaultTVHomeButton(*root); err != nil {

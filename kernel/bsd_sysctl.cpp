@@ -105,7 +105,12 @@ const Entry kEntries[] = {
     // play, where told otherwise they did not (cameracaptured's VideoToolbox opens the service
     // all the same).
     {"kern.hv_vmm_present", {0}, [] {
-       if (identity::vision()) return i32(1);
+       // visionOS's RealityEnvironment offers a virtual machine's environments alone (the
+       // synthetic rooms of SystemEnvironments, which the firmware does not carry) and counts every
+       // place and Seasons light Unavailable, the four the firmware ships among them: told what a
+       // headset's XNU says, it opens them.
+       if (identity::vision())
+         return i32(strcmp(g_exe_path, "/Applications/RealityEnvironment.app/RealityEnvironment") != 0);
        if (!identity::ios()) return i32(0);
        if (strcmp(g_exe_path, "/usr/sbin/bluetoothd") == 0) return i32(1);
        return i32(vt::told_virtual());

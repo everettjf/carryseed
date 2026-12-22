@@ -9,14 +9,54 @@ import (
 	"github.com/blacktop/go-plist"
 )
 
-func TestDefaultVisionMeshPayload(t *testing.T) {
+func TestDropVisionMeshPayload(t *testing.T) {
 	root := t.TempDir()
+	sv := filepath.Join(root, "System/Library/CoreServices/SystemVersion.plist")
 	path := filepath.Join(root, "private/var/mobile/Library/Preferences/com.apple.RealityEnvironment.plist")
-	// Not a Vision root: nothing written.
-	if err := defaultVisionMeshPayload(root); err != nil {
+	for _, p := range []string{sv, path} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b, _ := plist.Marshal(map[string]any{"ProductName": "xrOS"}, plist.XMLFormat)
+	if err := os.WriteFile(sv, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// No file yet: none is made.
+	if err := dropVisionMeshPayload(root); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(path); err == nil {
+		t.Fatal("made a preferences file")
+	}
+	for value, left := range map[bool]int{false: 1, true: 2} {
+		out, _ := plist.Marshal(map[string]any{"com.apple.re.EnableMeshPayload": value, "x": 1}, plist.BinaryFormat)
+		if err := os.WriteFile(path, out, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := dropVisionMeshPayload(root); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := map[string]any{}
+		if _, err := plist.Unmarshal(raw, &m); err != nil {
+			t.Fatal(err)
+		}
+		if len(m) != left {
+			t.Fatalf("seeded %v: left %v", value, m)
+		}
+	}
+}
+
+func TestDefaultVisionArgumentBuffers(t *testing.T) {
+	root := t.TempDir()
+	if err := defaultVisionArgumentBuffers(root); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "private/var")); err == nil {
 		t.Fatal("wrote the default on a root that is not a Vision Pro's")
 	}
 	sv := filepath.Join(root, "System/Library/CoreServices/SystemVersion.plist")
@@ -27,11 +67,11 @@ func TestDefaultVisionMeshPayload(t *testing.T) {
 	if err := os.WriteFile(sv, b, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := defaultVisionMeshPayload(root); err != nil {
+	if err := defaultVisionArgumentBuffers(root); err != nil {
 		t.Fatal(err)
 	}
-	read := func() map[string]any {
-		raw, err := os.ReadFile(path)
+	for _, user := range []string{"mobile", "root"} {
+		raw, err := os.ReadFile(filepath.Join(root, "private/var", user, "Library/Preferences/.GlobalPreferences.plist"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -39,21 +79,9 @@ func TestDefaultVisionMeshPayload(t *testing.T) {
 		if _, err := plist.Unmarshal(raw, &m); err != nil {
 			t.Fatal(err)
 		}
-		return m
-	}
-	if v, ok := read()["com.apple.re.EnableMeshPayload"].(bool); !ok || v {
-		t.Fatalf("EnableMeshPayload = %v, want false", read()["com.apple.re.EnableMeshPayload"])
-	}
-	// A value the user set stays.
-	out, _ := plist.Marshal(map[string]any{"com.apple.re.EnableMeshPayload": true, "x": 1}, plist.BinaryFormat)
-	if err := os.WriteFile(path, out, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := defaultVisionMeshPayload(root); err != nil {
-		t.Fatal(err)
-	}
-	if v := read()["com.apple.re.EnableMeshPayload"]; v != true {
-		t.Fatalf("overwrote the user's value: %v", v)
+		if m["com.apple.re.enableArgumentBuffersInVMs"] != true {
+			t.Fatalf("%s: %v", user, m)
+		}
 	}
 }
 

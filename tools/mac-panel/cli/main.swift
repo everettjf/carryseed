@@ -151,7 +151,7 @@ let tools: [[String: Any]] = [
     tool("tilt", "Tilt the device", "Hold the device another way, for what reads its motion sensors (gravity, attitude): pitch in degrees about the axis to its right (0 flat on its back, 90 upright; it starts at 15), roll about the axis to its top (positive: right edge down). It stays so until tilted again. Apps and tweaks see it in CoreMotion's device motion; on an iPhone Duo the raw accelerometer and gyro give no samples.",
          ["pitch": ["type": "number", "description": "Degrees, -180 to 180."] as [String: Any],
           "roll": ["type": "number", "description": "Degrees, -180 to 180."] as [String: Any]], required: []),
-    tool("crown", "Turn the Digital Crown", "Turn the Digital Crown by notches. On an Apple Watch it scrolls what is on screen. On an Apple Vision Pro it sets how much of an Environment surrounds you, or the volume. Other models have none.",
+    tool("crown", "Turn the Digital Crown", "Turn the Digital Crown by notches. On an Apple Watch it scrolls what is on screen. On an Apple Vision Pro it sets how much of an Environment surrounds you: about 27 notches from none to all. Other models have none.",
          ["steps": ["type": "number", "description": "Notches, -100 to 100 and not 0; positive turns it up."] as [String: Any]], required: ["steps"]),
     tool("shake", "Shake the device", "Shake the device from side to side for a moment (0.7 s of acceleration on top of gravity): for what reacts to shaking through CoreMotion.",
          [:], required: []),
