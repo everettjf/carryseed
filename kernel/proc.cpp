@@ -9,6 +9,7 @@
 #include "identity.h"
 #include "iokit.h"
 #include "iosurface.h"
+#include "mapeof.h"
 #include "torch.h"
 
 #include <dirent.h>
@@ -1349,6 +1350,7 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
     kevent::reset_after_fork();
     gpu::reset_after_fork();
     iosurface::reset_after_fork();
+    mapeof::reset_after_fork();
     iokit::reset_after_fork();
     trap::reset_sync_after_fork();
     guest_signals_on_fork(current_thread());
@@ -1524,6 +1526,7 @@ trap::Sys fork() {
   kevent::reset_after_fork();
   gpu::reset_after_fork();
   iosurface::reset_after_fork();
+  mapeof::reset_after_fork();
   iokit::reset_after_fork();
   trap::reset_sync_after_fork();
   if (ThreadHost* th = current_thread()) {
@@ -1555,6 +1558,7 @@ trap::Sys execve(trap::Ctx& c, const uint64_t* a) {
   kevent::reset_after_fork();
   gpu::reset_after_fork();
   iosurface::reset_after_fork();
+  mapeof::reset_after_fork();
   iokit::reset_after_fork();
   trap::reset_sync_after_fork();
   note_exec();

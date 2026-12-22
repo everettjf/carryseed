@@ -1,0 +1,9 @@
+grown by pwrite, unread before: 7 7 7 0
+grown by pwrite, read before: 7 7 7 7
+grown into the next page: 7 7 7 7 7 0 0 0
+grown by write: 7 7 7 7 7 7 0 0
+grown by ftruncate, then written: 7 7 7 7 7 7 0 7
+written past the end: 0 0 9 0
+the file's size: 100
+grown by another process, unread before: 7 7 7 0
+end: reached

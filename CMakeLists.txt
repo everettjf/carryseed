@@ -15,6 +15,7 @@ add_executable(ikernel
   kernel/log.cpp
   kernel/darwin.cpp
   kernel/vm.cpp
+  kernel/mapeof.cpp
   kernel/loader.cpp
   kernel/commpage.cpp
   kernel/path.cpp

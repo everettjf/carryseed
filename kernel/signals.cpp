@@ -40,6 +40,7 @@
 #include "path.h"
 #include "log.h"
 #include "threads.h"
+#include "mapeof.h"
 #include "memobj.h"
 #include "proc.h"
 #include "trap.h"
@@ -1899,6 +1900,8 @@ extern "C" void idroid_signal_dispatch(int sig, siginfo_t* si, void* ctx) {
     else __atomic_fetch_or(&g_pending_guest_sigs, bit, __ATOMIC_RELEASE);
     return;
   }
+  // Past a mapped file's end, in the guest page it ends in: zeros.
+  if (sig == SIGBUS && si->si_code == BUS_ADRERR && mapeof::on_fault(reinterpret_cast<uint64_t>(si->si_addr))) return;
   // A write into memory that is being made shareable: it waited, and goes again.
   if (sig == SIGSEGV && vm::write_held(reinterpret_cast<uint64_t>(si->si_addr))) return;
   // Lazily realize a cross-task mach_vm_map / mach_vm_remap published into this task.

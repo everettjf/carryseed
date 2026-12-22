@@ -13,6 +13,7 @@
 #include "darwin.h"
 #include "gen/trap_names.inc"
 #include "log.h"
+#include "mapeof.h"
 #include "signals.h"
 #include "proc.h"
 #include "vm.h"
@@ -132,6 +133,17 @@ static void call(ucontext_t* uc) {
     return;
   }
   Sys r = bsd(c, n, a);
+  switch (n) {
+    // What makes a file longer, or tells that another process has.
+    case gen::B_write: case gen::B_write_nocancel: case gen::B_writev: case gen::B_writev_nocancel:
+    case gen::B_pwrite: case gen::B_pwrite_nocancel: case gen::B_pwritev: case gen::B_pwritev_nocancel:
+    case gen::B_guarded_write_np: case gen::B_guarded_pwrite_np: case gen::B_guarded_writev_np:
+    case gen::B_ftruncate: case gen::B_truncate: case gen::B_aio_return:
+    case gen::B_fstat64: case gen::B_stat64: case gen::B_lseek: case gen::B_fcntl: case gen::B_fcntl_nocancel:
+      mapeof::file_changed();
+      break;
+    default: break;
+  }
   ILOG(kTrap, "[%d] %s(%#llx, %#llx, %#llx, %#llx) = %s%#llx", c.th ? c.th->host_tid : 0,
        bsd_name(n), (unsigned long long)a[0], (unsigned long long)a[1], (unsigned long long)a[2],
        (unsigned long long)a[3], r.err ? "errno " : "",
