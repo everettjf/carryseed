@@ -4,7 +4,7 @@
    "answer": "27\\.2\\.1", "app": "com.apple.Preferences", "screen": "27\\.2\\.1"},
   {"name": "model-name",
    "prompt": "In Carryseed, open Settings > General > About, leave it open, and answer with the Model Name it shows.",
-   "answer": "iPhone 14", "app": "com.apple.Preferences", "screen": "Model Name"},
+   "answer": "iPhone|iPad", "app": "com.apple.Preferences", "screen": "Model Name"},
   {"name": "calculator",
    "prompt": "In Carryseed, work out 37 times 49 with the Calculator app, by tapping its keys, and leave the result on its display.",
    "app": "com.apple.calculator", "screen": "1[,.]?813"},

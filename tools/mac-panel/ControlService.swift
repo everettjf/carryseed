@@ -469,7 +469,22 @@ final class ControlService: @unchecked Sendable {
         lock.unlock()
     }
     private var texts: [String: (frame: Int, turn: Int, items: [TextItem])] = [:]
-    private let acting = NSLock()  // one action at a time, across agents
+    private var acting: [String: NSLock] = [:]  // one action at a time on a device, across agents
+
+    /// Does `action` with the device to itself. (Each device has a lock of its own: a question to the
+    /// user about one, or a start that takes minutes, holds up no other.)
+    private func alone<T>(_ request: [String: Any], _ action: ([String: Any]) throws -> T) rethrows -> T {
+        var request = request
+        let id = (try? device(request))?.id
+        if let id { request["device"] = id }
+        lock.lock()
+        let own = acting[id ?? ""] ?? NSLock()
+        acting[id ?? ""] = own
+        lock.unlock()
+        own.lock()
+        defer { own.unlock() }
+        return try action(request)
+    }
     private var failure: String?
     private var warmed = false
 
@@ -724,9 +739,7 @@ final class ControlService: @unchecked Sendable {
             lock.lock()
             agentActed = ProcessInfo.processInfo.systemUptime
             lock.unlock()
-            acting.lock()
-            defer { acting.unlock() }
-            let answer = try ["start", "stop", "install"].contains(op) ? manage(op, request) : act(op, request)
+            let answer = try alone(request) { try ["start", "stop", "install"].contains(op) ? manage(op, $0) : act(op, $0) }
             log(op, request, answer)
             return answer
         case "talk" where Self.forced != nil:  // tests: the assistant's voice
@@ -760,9 +773,7 @@ final class ControlService: @unchecked Sendable {
                 throw ControlError(message: "Agents may look but not act: turn on \"Let agents control devices\" in Carryseed's Settings > Agents.")
             }
             guard !stopped else { throw ControlError(message: Self.stoppedMessage) }
-            acting.lock()
-            defer { acting.unlock() }
-            var answer = try developing(op, request)
+            var answer = try alone(request) { try developing(op, $0) }
             var logged = request
             logged["argv"] = (request["argv"] as? [String])?.joined(separator: " ")
             log(op, logged, ["state": answer["springboard"] ?? answer["result"] ?? answer["installed"] ?? answer["removed"] ?? answer["size"] ?? "done"])
@@ -787,9 +798,7 @@ final class ControlService: @unchecked Sendable {
         case "screen": return try screen(request)
         case "apps": return try apps(request)
         case "tap", "press", "swipe", "type", "key", "open":
-            acting.lock()
-            defer { acting.unlock() }
-            let answer = try act(op, request)
+            let answer = try alone(request) { try act(op, $0) }
             log("assistant " + op, request, answer)
             return answer
         default: throw ControlError(message: "The assistant has no \"\(op)\".")
@@ -1094,7 +1103,7 @@ final class ControlService: @unchecked Sendable {
 
     private func developing(_ op: String, _ request: [String: Any]) throws -> [String: Any] {
         let device = try device(request)
-        guard device.family != "watch" else { throw ControlError(message: "\(device.name) has no development commands.") }
+        guard device.family != "watch" || Self.developForced else { throw ControlError(message: "\(device.name) has no development commands.") }
         guard device.develop || Self.developForced else {
             throw ControlError(message: "\(device.name) is not a device to develop on: the user turns on \"Develop on this device\" in its Settings > General in Carryseed, then restarts it.")
         }
@@ -1330,7 +1339,20 @@ final class ControlService: @unchecked Sendable {
     /// one who looks for the name would write.
     private static let mistaken = try! NSRegularExpression(
         pattern: "\u{00A1}(?=Phone|Cloud|Tunes|Message|Movie|(Pad|Pod|Mac|OS|Work|Photo|Book)(s|OS)?(?![a-z]))")
-    private static func proper(_ text: String) -> String {
+    /// Cyrillic letters that look like Latin ones, which a line of Latin text is at times read with.
+    private static let twins = Dictionary(uniqueKeysWithValues: zip("\u{0410}\u{0412}\u{0415}\u{041A}\u{041C}\u{041D}\u{041E}\u{0420}\u{0421}\u{0422}\u{0425}\u{0423}\u{0406}\u{0405}\u{0408}\u{0430}\u{0441}\u{0435}\u{043E}\u{0440}\u{0445}\u{0443}\u{0456}\u{0455}\u{0458}\u{0501}\u{04BB}", "ABEKMHOPCTXYISJaceopxyisjdh"))
+    /// For comparing two texts: the Latin letters in place of their Cyrillic twins.
+    static func latin(_ text: String) -> String {
+        guard text.unicodeScalars.contains(where: { (0x400...0x52F).contains($0.value) }) else { return text }
+        return String(text.map { twins[$0] ?? $0 })
+    }
+
+    private static func proper(_ read: String) -> String {
+        // (A word of both scripts is a misreading; one of Cyrillic alone may be Russian.)
+        let text = read.unicodeScalars.contains { (0x400...0x52F).contains($0.value) }
+            ? read.split(separator: " ", omittingEmptySubsequences: false).map { word in
+                word.unicodeScalars.contains { $0.isASCII && ($0.properties.isAlphabetic || $0.properties.numericType != nil) } ? latin(String(word)) : String(word)
+            }.joined(separator: " ") : read
         guard text.contains("\u{00A1}") else { return text }
         return mistaken.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text), withTemplate: "i")
     }
@@ -1434,7 +1456,7 @@ final class ControlService: @unchecked Sendable {
 
     private func matches(_ items: [TextItem], _ wanted: String) -> [TextItem] {
         func plain(_ s: String) -> String {
-            s.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
+            Self.latin(s).folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
         }
         let w = plain(wanted)
@@ -1803,7 +1825,8 @@ final class ControlService: @unchecked Sendable {
             Thread.sleep(forTimeInterval: MotionSensors.shakeSeconds)
         case "open":
             guard let bundle = request["bundle"] as? String, !bundle.isEmpty else { throw ControlError(message: "`open` needs \"bundle\" (`apps` lists them).") }
-            guard !Self.blocked.contains(bundle) else {
+            // (Wallet has a name of its own on a watch.)
+            guard !Self.blocked.contains(bundle == "com.apple.NanoPassbook" ? "com.apple.Passbook" : bundle) else {
                 throw ControlError(message: "\(bundle) is an app the user keeps from agents. To use it, ask the user (Carryseed's Settings > Agents).")
             }
             try permit(device, "open \(bundle)", request, label: nil)
@@ -1817,6 +1840,17 @@ final class ControlService: @unchecked Sendable {
             }
             watching = link.watch()
             _ = try fetch(device, "api/open", post: ["bundle": bundle])
+            // A watch whose screen sleeps opens the app and stays dark: the crown's button wakes it.
+            // (Not pressed first: on the watch face it goes to the apps, which takes the open's place.)
+            if device.family == "watch", let (page, usage) = Self.keys["home"] {
+                let end = ProcessInfo.processInfo.systemUptime + 2
+                while link.current()?.id == before.id, ProcessInfo.processInfo.systemUptime < end { Thread.sleep(forTimeInterval: 0.05) }
+                if link.current()?.id == before.id {
+                    try chord(nil, page: page, usage)
+                    Thread.sleep(forTimeInterval: 1.2)
+                    _ = try fetch(device, "api/open", post: ["bundle": bundle])
+                }
+            }
         default:
             throw ControlError(message: "Unknown op \"\(op)\".")
         }

@@ -3790,6 +3790,13 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
         let panel = assistantPanel
         if !panel.isVisible { panel.open() }
         guard panel.model.voice == .off else { return false }
+        // (A panel just opened looks for the sign-in first, and shows no microphone until then.)
+        if panel.model.phase == .checking {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                if !self.talk(sound: sound, seconds: seconds, done: done) { done([["kind": "state", "text": "not ready"]]) }
+            }
+            return true
+        }
         AssistantVoice.testSound = sound
         let began = ProcessInfo.processInfo.systemUptime
         panel.model.toggleVoice()

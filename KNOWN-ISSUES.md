@@ -101,7 +101,9 @@ Also known:
 - An Apple Watch (since 0.6.4) runs on its own: it is not paired with an iPhone, so apps that
   need the phone (Messages, Phone, syncing) have nothing to talk to, and it has no heart,
   motion or wrist sensors. Its screen is composited on the CPU (its apps still draw on the
-  GPU), as upstream iDroid does; with the compositor on the GPU the face never shows.
+  GPU), as upstream iDroid does; with the compositor on the GPU the face never shows. Agents open
+  its apps with `open` since 0.11.7. Alarms does not open: it waits for the sleep service, which
+  does not answer, and watchOS ends it. Timers takes seconds to show and at times does not open.
 - An Apple Vision Pro (since 0.10.20, from pull request #14) shows visionOS's Home View, and
   apps open from it as windows in front of a black room, with no cameras or eyes and hands to
   track: the Mac's pointer stands in for your eyes (hovering lights an icon) and a click for a
@@ -200,10 +202,12 @@ Also known:
   the terminal since 0.10.6). The extensions of apps from packages (widgets, Live Activities) run since 0.10.5:
   before, each ended as it started ("Invalid bundle record for current process").
 - The assistant (since 0.11, [docs/assistant.md](docs/assistant.md)) is a beta. It needs a ChatGPT plan with Codex and
-  gets things wrong at times. On an iPhone 14 all 22 kinds of task tried were done, in 44 runs, half
-  of them within 13 seconds; long pages are slow to search. Its voice goes through an interface of
-  Codex that OpenAI calls experimental. It was tried with synthesized speech, English and Mandarin. An Apple Watch
-  does not have it yet.
+  gets things wrong at times. In 0.11.7 all 27 kinds of task tried were done on an iPhone 18 Pro, an
+  iPad Air and an unfolded iPhone Duo, though not each at the first try: half of the simple ones
+  within 8 seconds, half of the harder ones within 11 to 19; long pages are slow to search. Its
+  voice goes through an interface of Codex that OpenAI calls experimental, and calls itself ChatGPT
+  when asked who it is. It was tried with synthesized speech, English and Mandarin. An Apple Watch
+  does not have it: about two tasks in three got done there.
 - An agent (since 0.7, [docs/agents.md](docs/agents.md)): what it types in a language other than
   plain English is pasted, which replaces what was on iOS's pasteboard (since 0.8; before, such
   text could not be typed), and on Apple Watch only plain English text can be typed. Carryseed

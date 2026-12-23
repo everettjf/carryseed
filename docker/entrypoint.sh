@@ -40,9 +40,6 @@ elif [ "$MODEL_FAMILY" = tv ] || [ "$MODEL_FAMILY" = home ]; then
 fi
 NO_IOS_HELPERS=false
 if "$WATCH" || "$VISION" || "$TV"; then NO_IOS_HELPERS=true; fi
-# What runs beside the system: on an Apple TV the DNS stand-in and the installer's tvOS builds.
-OWN_HELPERS=true
-if "$WATCH"; then OWN_HELPERS=false; fi
 
 # Only the original iPhone uses ikernel's default identity. The iPad serial comes from padFills.
 if [ -f "$ROOT_DIR/.system-volume" ]; then
@@ -135,11 +132,12 @@ fwprep drawing -root "$ROOT_DIR" -accelerated=true
 
 # These helpers and the HAL driver target iPhoneOS; on a Vision Pro, an Apple TV and a HomeView
 # the DNS stand-in and the installer (and on tvOS the driver) are their visionOS and tvOS builds (/opt/idroid/guest/xros, tvos).
-# fwprep skips their jobs on watchOS.
+# A watch has the installer alone, which opens apps there (guest/watchos).
 HELPERS=/opt/idroid/guest
 if "$VISION"; then HELPERS=/opt/idroid/guest/xros; fi
 if "$TV"; then HELPERS=/opt/idroid/guest/tvos; fi
-if "$OWN_HELPERS" && [ -f "$HELPERS/idroid-dns" ]; then
+if "$WATCH"; then HELPERS=/opt/idroid/guest/watchos; fi
+if [ -f "$HELPERS/idroid-dns" ]; then
   mkdir -p "$ROOT_DIR/usr/libexec"
   cp -f "$HELPERS/idroid-dns" "$ROOT_DIR/usr/libexec/idroid-dns"
   chmod 755 "$ROOT_DIR/usr/libexec/idroid-dns"
@@ -149,7 +147,7 @@ fi
 # result) starts unsaid: the last boot's would be taken for this one's.
 rm -f "$ROOT_DIR/private/var/idroid/home-ready" "$ROOT_DIR/private/var/idroid/front-app" \
   "$ROOT_DIR/private/var/idroid/paste-text" "$ROOT_DIR/private/var/idroid/paste-result"
-if "$OWN_HELPERS" && [ -f "$HELPERS/idroid-installd" ]; then
+if [ -f "$HELPERS/idroid-installd" ]; then
   mkdir -p "$ROOT_DIR/usr/libexec"
   cp -f "$HELPERS/idroid-installd" "$ROOT_DIR/usr/libexec/idroid-installd"
   chmod 755 "$ROOT_DIR/usr/libexec/idroid-installd"

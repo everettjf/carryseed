@@ -108,15 +108,20 @@ def main():
     p.add_argument("--cli", action="store_true")
     p.add_argument("--app", action="store_true", help="the app's own assistant (a test build's `ask`)")
     p.add_argument("--hard", action="store_true", help="the harder tasks of tasks.json here")
+    p.add_argument("--watch", action="store_true", help="an Apple Watch's tasks (watch.json here)")
     o = p.parse_args()
     name = o.device.removeprefix("device=")
     device = Device(name)
-    tasks = [t for t in json.loads((Path(__file__).with_name("tasks.json") if o.hard else REPO / "tests/agent/tasks.json").read_text()) if not o.t or t["name"] in o.t]
+    tasks = [t for t in json.loads((Path(__file__).with_name("watch.json") if o.watch else Path(__file__).with_name("tasks.json") if o.hard else REPO / "tests/agent/tasks.json").read_text()) if not o.t or t["name"] in o.t]
     runs, good, firsts, models, by_task = 0, 0, [], [], {}
     for task in tasks:
         for run in range(o.n):
             now, token = fill(task) if o.hard else vary(task), "".join(random.choices("0123456789", k=6))
-            device("kill", bundle=task["app"])  # (it opens afresh, not on the page an earlier run left)
+            dark = task.get("dark")
+            if dark and brightness(device("screen", text=False)) <= 90:  # the run before left it dark: off again
+                now["prompt"], dark = "Turn off Dark Mode.", False
+            if not o.watch:  # (an Apple Watch has no helper of ours to do it)
+                device("kill", bundle=task["app"])  # (it opens afresh, not on the page an earlier run left)
             for _ in range(2):
                 device("key", name="home")
             prompt = now["prompt"].replace("{token}", token)
@@ -150,8 +155,8 @@ def main():
             time.sleep(1)
             look = device("screen", text=True)
             problem = "gave up" if answer is None else judge(now, token, answer, look)
-            if not problem and task.get("dark") and brightness(look) > 90:
-                problem = "the screen is not dark"
+            if not problem and dark is not None and dark == (brightness(look) > 90):
+                problem = "the screen is " + ("not dark" if dark else "dark")
             if os.environ.get("SKYDIVE_KEEP"):  # how each run ended, to look over
                 Path(os.environ["SKYDIVE_KEEP"], f'{"fail" if problem else "end"}-{task["name"]}-{run + 1}.jpg').write_bytes(base64.b64decode(look["image"]))
             if problem or "answer" in task:

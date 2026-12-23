@@ -2138,12 +2138,12 @@ func TestRefreshMacDefaultWallpaper(t *testing.T) {
 	})
 }
 
-// visionOS gets iDroid's jobs (their visionOS builds); watchOS does not.
+// Every system gets the installer's job (each has its own build of it).
 func TestOwnJobsByOS(t *testing.T) {
 	for _, c := range []struct {
 		product string
 		want    bool
-	}{{"xrOS", true}, {"Watch OS", false}, {"iPhone OS", true}} {
+	}{{"xrOS", true}, {"Watch OS", true}, {"iPhone OS", true}} {
 		root := t.TempDir()
 		cache := filepath.Join(root, "System/Library/xpc/launchd.plist")
 		version := filepath.Join(root, "System/Library/CoreServices/SystemVersion.plist")

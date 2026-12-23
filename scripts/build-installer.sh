@@ -29,6 +29,11 @@ xcrun vtool -set-build-version tvos 27.0 27.0 -replace -output "$O/idroid-instal
 codesign -f -s - --entitlements guest/installer/entitlements.plist "$O/idroid-installd-tvos" 2>/dev/null
 ls -l "$O/idroid-installd-tvos"
 
+# watchOS's, the same way (its SDK has no arm64e to build the daemon for).
+xcrun vtool -set-build-version watchos 27.0 27.0 -replace -output "$O/idroid-installd-watchos" "$O/idroid-installd"
+codesign -f -s - --entitlements guest/installer/entitlements.plist "$O/idroid-installd-watchos" 2>/dev/null
+ls -l "$O/idroid-installd-watchos"
+
 # Sileo's client for the package service (idroid-installd runs dpkg and apt for it).
 xcrun -sdk iphoneos clang -arch arm64e -miphoneos-version-min=27.0 -O1 -Wall \
   guest/installer/idroid-pkgclient.c -o "$O/idroid-pkgclient"

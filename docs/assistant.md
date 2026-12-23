@@ -118,7 +118,7 @@ what failed.
   up it asks before it uses credits of your OpenAI account.
 - The voice goes through a part of Codex that OpenAI calls experimental: a new Codex may break it
   until Carryseed follows. Typing does not depend on it.
-- Tried on an iPhone 14, iPhone Duo, iPad mini, Apple TV, Apple Vision Pro and Apple HomeView. An
-  Apple Watch does not have it yet: too few tasks got done there.
+- Tried on an iPhone 14, iPhone 18 Pro, iPhone Duo, iPad Air, iPad mini, Apple TV, Apple Vision Pro and Apple HomeView. An
+  Apple Watch does not have it yet: about one task in three failed there.
 
 To let your own agent (Claude Code, Codex, Cursor) operate a device instead, see [Agents](agents.md).

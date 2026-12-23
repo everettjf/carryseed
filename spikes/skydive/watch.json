@@ -1,0 +1,11 @@
+[
+  {"name": "version", "prompt": "Which watchOS version is this? Leave the page that shows it open.", "screen": "27\\.2", "answer": "27\\.2"},
+  {"name": "timer", "prompt": "Start a timer of 5 minutes and leave it running on the screen.", "screen": "0?4:[0-5][0-9]"},
+  {"name": "stopwatch", "prompt": "Open the Stopwatch and start it.", "screen": "0?[0-9]:[0-5][0-9][.,:]"},
+  {"name": "wake", "prompt": "Open the page of Settings with the Wake Duration, and leave it open.", "screen": "Wake Duration"},
+  {"name": "calculator", "prompt": "Work out 37 times 49 in the Calculator and leave the result on its display.", "screen": "1[,.]?813"},
+  {"name": "wifi", "prompt": "Is Wi-Fi on or off? Leave the page of Settings that says so open.", "screen": "Wi-Fi", "answer": "(?i)\\b(on|off)\\b"},
+  {"name": "city", "prompt": "Open the World Clock and tell me one city it shows.", "screen": "(?i)world clock|cupertino|new york|london|\\+", "answer": "(?i)[a-z]{4}"},
+  {"name": "zh-about", "prompt": "这块表的系统版本是多少？停在那个页面。", "screen": "27\\.2", "answer": "27\\.2"},
+  {"name": "home", "prompt": "Go back to the watch face.", "screen": "[0-9]{1,2}:[0-5][0-9]"}
+]

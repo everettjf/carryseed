@@ -499,9 +499,8 @@ func pruneLaunchdCache(root string) error {
 
 	pruneLaunchdDocFor(doc, watch, vision, tv)
 	// iDroid's own jobs go into the same write: a cache made again from .orig never stands
-	// without them, whatever happens after this. (They are built for the phone's system,
-	// visionOS's and tvOS's, not watchOS's.)
-	if lds, ok := doc["LaunchDaemons"].(map[string]any); ok && !watch {
+	// without them, whatever happens after this.
+	if lds, ok := doc["LaunchDaemons"].(map[string]any); ok {
 		ownJobs(root, lds)
 	}
 
@@ -700,9 +699,6 @@ func installerJob() map[string]any {
 // missing or differ (`fwprep data`, and `fwprep job`, which the app runs before each boot).
 // pruneLaunchdCache puts them in too when it makes the cache again from the firmware's.
 func ensureOwnJobs(root string) error {
-	if isWatch(root) {
-		return nil // iDroid's daemons are built for the phone's system (and visionOS's, tvOS's)
-	}
 	cachePath := filepath.Join(root, "System/Library/xpc/launchd.plist")
 	raw, err := os.ReadFile(cachePath)
 	if os.IsNotExist(err) {

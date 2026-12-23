@@ -674,7 +674,7 @@ struct ScreenLook {
     }
 
     private static func plain(_ text: String) -> String {
-        text.lowercased().split { !($0.isLetter || $0.isNumber) }.joined(separator: " ")
+        ControlService.latin(text).lowercased().split { !($0.isLetter || $0.isNumber) }.joined(separator: " ")
     }
 
     /// Where a text is: as written, else but for case and signs, else within a line not much longer.
@@ -697,7 +697,21 @@ struct ScreenLook {
     }
 
     var hasKeyboard: Bool {
-        items.contains { $0.y > 0.7 * height && ["123", "ABC", "space", "return"].contains($0.text) }
+        items.contains { $0.y > 0.7 * height && ["123", "ABC", "space", "return", "\u{62FC}", "\u{62FC}\u{97F3}", "\u{7A7A}\u{683C}", "\u{6362}\u{884C}"].contains($0.text) }
+    }
+
+    /// The same page as another look's, unmoved, whatever else runs on the screen (a timer's seconds).
+    func still(_ before: Set<String>) -> Bool {
+        let now = rows, differ = now.symmetricDifference(before).count
+        return !before.isEmpty && (differ == 0 || differ <= 2 && 5 * differ <= before.count)
+    }
+
+    /// A search field that floats just below an item: it takes the taps of the row above it too.
+    func covered(_ item: Item) -> Bool {
+        app != "" && item.y > 0.8 * height && items.contains {
+            $0.y > item.y && $0.y - item.y < 0.085 * height && abs($0.x - item.x) < 0.25 * width
+                && ["search", "q search", "\u{641C}\u{7D22}", "q \u{641C}\u{7D22}", "\u{641C}\u{5C0B}", "\u{691C}\u{7D22}", "\u{AC80}\u{C0C9}"].contains(Self.plain($0.text))
+        }
     }
 }
 
@@ -807,10 +821,12 @@ private final class AssistantHands {
     private var risk: String?        // what the model says of the next action
     private var tapped: Double?      // where across the screen the last tap was, in the app that is open
     private let record: AssistantRecord?
+    private let family: String
 
-    init(device: String, feed: ScreenFeed, record: AssistantRecord?, cancelled: @escaping () -> Bool) {
+    init(device: String, family: String, feed: ScreenFeed, record: AssistantRecord?, cancelled: @escaping () -> Bool) {
         self.record = record
         self.device = device
+        self.family = family
         self.feed = feed
         self.cancelled = cancelled
     }
@@ -843,9 +859,17 @@ private final class AssistantHands {
         let end = uptime() + 3
         var last: ScreenLook.Item?
         var look = try atOnce ? (feed.now ?? feed.fresh()) : feed.fresh(1)
+        var lifted = false
         while true {
             // (Of several, the lowest: a title has the name of the button that led there.)
             let spot = look.find(wanted).max { $0.y < $1.y }
+            if let spot, !lifted, look.covered(spot) {
+                lifted = true
+                try scroll(look, up: true, far: 0.2, duration: 0.2, hold: 0.12, across: column(spot.x / look.width, look))
+                look = try rest(first: 0.5)
+                last = nil
+                continue
+            }
             if let spot {
                 if atOnce && last == nil || last.map({ abs($0.x - spot.x) < 5 && abs($0.y - spot.y) < 5 }) ?? false {
                     var y = spot.y
@@ -873,9 +897,18 @@ private final class AssistantHands {
     /// shows just above it, and nothing happens: the page is moved up and the row tapped again.
     private func liftRow(_ wanted: String, _ op: String, _ y: Double, _ look: ScreenLook) throws {
         guard look.app != "", y > 0.84 * look.height, y < 0.93 * look.height, !feed.changes(since: acted, limit: 0.7) else { return }
-        try scroll(look, up: true, far: 0.2)
+        try scroll(look, up: true, far: 0.2, across: column(tapped, look))
         let after = try rest()
         if let spot = after.find(wanted).max(by: { $0.y < $1.y }) { try act(op, ["x": spot.x, "y": spot.y, "frame": after.frame]) }
+    }
+
+    /// Whether the screen may show two pages side by side (an iPad's, an unfolded iPhone Duo's).
+    private func wide(_ look: ScreenLook) -> Bool { ["pad", "phone"].contains(family) && look.width > 0.6 * look.height }
+
+    /// Where to scroll what is at a share of the width.
+    private func column(_ x: Double?, _ look: ScreenLook) -> [Double] {
+        guard let x, wide(look) else { return [0.5, 0.7, 0.35, 0.85] }
+        return x < 0.35 ? [0.2, 0.12, 0.28] : [x, 0.7, 0.6, 0.85]
     }
 
     /// The page up or down, from a place with no text on it, and above the keyboard where it is out.
@@ -903,7 +936,7 @@ private final class AssistantHands {
         // right, which scroll each for itself: first the page a tap in the list has just opened, else
         // the list, and then the other.
         let list = [0.2, 0.12, 0.28], page = [0.7, 0.6, 0.85], fromList = tapped.map { $0 < 0.4 } ?? false
-        let columns = look.width > 0.6 * look.height ? (fromList ? [page, list] : [list, page]) : [[0.5, 0.7, 0.35, 0.85]]
+        let columns = wide(look) ? (fromList ? [page, list] : [list, page]) : [[0.5, 0.7, 0.35, 0.85]]
         let end = uptime() + 40
         for (across, up) in columns.map({ ($0, true) }) + columns.map({ ($0, false) }) {
             for _ in 0..<10 where uptime() < end {
@@ -921,7 +954,7 @@ private final class AssistantHands {
                 let frame = look.frame, rows = look.rows
                 try scroll(look, up: up, far: 0.4, duration: 0.25, hold: 0.12, across: across)
                 look = try rest(first: 0.5)
-                if look.frame == frame { break }
+                if look.frame == frame || look.still(rows) { break }
                 // A page can go further than the finger (a large header that folds away). With no row
                 // left of what was there, rows went by unseen: back until one shows.
                 for _ in 0..<3 where !rows.isEmpty && rows.isDisjoint(with: look.rows) && look.find(wanted).isEmpty {
@@ -991,6 +1024,10 @@ private final class AssistantHands {
             // ending does not come: asked again.)
             opening: for _ in 0..<2 {
                 try act("open", ["bundle": bundle])
+                if family == "watch" {  // (it does not say what is in front, and takes its time)
+                    _ = try feed.rest(since: acted, first: 4, quiet: 0.8, limit: 6)
+                    break
+                }
                 let end = uptime() + 4
                 while uptime() < end { if try feed.fresh().app ?? bundle == bundle { break opening } }
             }
@@ -1131,6 +1168,7 @@ final class AssistantRunner: @unchecked Sendable {
         let wide = "A wide screen may show a list at its left and a page at its right, which scroll apart: `swipe up X Y` scrolls what is at X Y, and `find` looks in both. In Settings the search field is at the top or bottom of the left list: where another \"Search\" shows, tap the field by X Y.\n"
         let what = ["watch": "an Apple Watch", "vision": "an Apple Vision Pro (a tap is a look and a pinch; apps are windows that float)",
                     "home": "an Apple HomeView (a square touch screen)", "pad": "an iPad"][family] ?? "a phone (iOS)"
+        let settings = family == "watch" ? "" : " Settings: its pages are long, so use `find`, not `tap`, for a row this picture does not show. This iOS has two pages: \"Appearance\" (light and dark, text size, bold text) and, further down, \"Display & Brightness\" (brightness, Auto-Lock). Where you are not sure on which page a setting is, do not guess: `tap \"Search\"` on Settings' first page and type its name; its search misses some, so where it finds nothing, go through the pages it may be on."
         return "You operate \(what) for the user. " + look + common + """
         tap "TEXT"         tap the control that reads TEXT (exactly as on the screen). It waits up to 3 s for TEXT to come, so you can write the taps of screens you know come next.
         tap X Y            tap a point of THIS picture at once: a control with no text, and every key of a keypad (`tap "TEXT"` is slower). Only for what this picture shows.
@@ -1144,7 +1182,7 @@ final class AssistantRunner: @unchecked Sendable {
         """ + end + """
         After a tap that opens a page you have not seen, use only `tap "TEXT"`, `find` or `type` in the same answer, never X Y.
         Be quick: write every step you are sure of in one answer (for example: open an app, tap "General", tap "About"). Stop writing where you must see the result first. If the picture already shows the goal, answer done at once. End a plan that finishes the task with `done ... if ...`.
-        Good to know: a time wheel (an alarm, an event) takes typing: tap the hour in its middle row, then `type "7:45"`. The keyboard hides what is below it: `find` scrolls there. Settings: this iOS has "Appearance" in place of "Display & Brightness"; where you are not sure on which page a setting is, do not guess: `tap "Search"` on Settings' first page and type its name.
+        Good to know: a time wheel (an alarm, an event) takes typing: tap the hour in its middle row, then `type "7:45"`. A timer's wheels (hours, min, sec) take none: tap the number you want where it shows above or below the middle row (drag the column for one further off), and look at the middle row before you start it; a preset or a recent timer of that length is quicker. The keyboard hides what is below it: `find` scrolls there.\(settings)
 
         """ + (twoColumns ? wide : "") + "Apps: "
     }
@@ -1163,12 +1201,10 @@ final class AssistantRunner: @unchecked Sendable {
         let list = names.sorted { $0.value < $1.value }.map { "\($0.value)=\($0.key)" }.joined(separator: ", ")
         let model = (try? ControlService.shared.assist(["op": "about", "device": device]))?["model"] as? String ?? ""
         var instructions = Self.instructions(family, twoColumns: family == "pad" || model.contains("Duo")) + list
-        // An Apple Watch takes no `open` (it has no helper of ours to do it).
         if family == "watch" {
-            instructions = instructions.components(separatedBy: "\n").filter { !$0.hasPrefix("open BUNDLE") && !$0.hasPrefix("Apps:") }.joined(separator: "\n")
             instructions += """
 
-            There is no `open` here. `key home` goes from an app to the watch face, and from the face to the apps: round icons without names, or a list with names; swipe up and down for more of them. Tap an icon by its place (Settings is a grey gear, Timers and Alarms are orange). A small screen: look after each step, and scroll with swipes. `type` takes plain English only.
+            A watch: always `open` an app, never look for its icon; it takes a few seconds to come, so `wait` after it while the screen is black, shows a turning ring or still the watch face. `key home` goes from an app to the watch face. An app comes up on the page it was left on. A small screen: a page shows three or four rows, `find` or `swipe up` for more, and look after each step. The arrow or cross at the top left goes back. `type` takes plain English only.
             """
         }
         let made = try CodexServer.shared.thread(instructions)
@@ -1272,7 +1308,7 @@ final class AssistantRunner: @unchecked Sendable {
         lock.unlock()
         let feed = ScreenFeed(device: device) { [weak self] in self?.cancelled ?? true }
         defer { feed.stop() }
-        let hands = AssistantHands(device: device, feed: feed, record: record) { [weak self] in self?.cancelled ?? true }
+        let hands = AssistantHands(device: device, family: family, feed: feed, record: record) { [weak self] in self?.cancelled ?? true }
         _ = try feed.fresh()
         var note = "", task = task
         while stats.looks < 40 && uptime() - began < 300 {
