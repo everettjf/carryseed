@@ -15,7 +15,7 @@
 
 import Foundation
 
-let serverVersion = "0.11.1"
+let serverVersion = "0.11.2"
 
 var socketPath: String {
     if let path = ProcessInfo.processInfo.environment["CARRYSEED_CONTROL_SOCKET"], !path.isEmpty { return path }

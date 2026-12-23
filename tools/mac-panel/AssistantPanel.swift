@@ -536,6 +536,7 @@ final class AssistantPanel: NSObject, NSWindowDelegate {
     let model: AssistantModel
     private let panel: NSPanel
     private weak var parent: NSWindow?
+    private var resized: NSObjectProtocol?
 
     init(model: AssistantModel, parent: NSWindow) {
         self.model = model
@@ -552,6 +553,14 @@ final class AssistantPanel: NSObject, NSWindowDelegate {
         panel.contentView = NSHostingView(rootView: AssistantView(model: model))
         panel.delegate = self
         model.place = panel.contentView
+        // The device's window grows when a Duo unfolds or a device turns: the panel then goes
+        // beside it again, where it would cover the screen.
+        resized = NotificationCenter.default.addObserver(forName: NSWindow.didResizeNotification, object: parent, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, let parent = self.parent, self.panel.isVisible, self.panel.frame.intersects(parent.frame) else { return }
+                self.place(beside: parent)
+            }
+        }
         let bar = NSTitlebarAccessoryViewController()
         let over = NSButton(image: NSImage(systemSymbolName: "square.and.pencil", accessibilityDescription: "New Conversation") ?? NSImage(),
                             target: self, action: #selector(startOver))
@@ -597,6 +606,8 @@ final class AssistantPanel: NSObject, NSWindowDelegate {
     }
 
     @objc private func startOver() { model.startOver() }
+
+    isolated deinit { if let resized { NotificationCenter.default.removeObserver(resized) } }
 
     // Its close button: a task goes on, with its Stop on the device's window.
     func windowWillClose(_ notification: Notification) {
