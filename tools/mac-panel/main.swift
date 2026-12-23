@@ -2461,6 +2461,15 @@ private final class SettingsTabs: NSTabViewController {
     // look at a device's screen and act on it (ControlService.swift). For every device; off
     // until turned on here.
     func addAgents() {
+        // The app's own assistant (Assistant.swift) first, then other programs.
+        let own = NSButton(checkboxWithTitle: "Assistant: do tasks on devices with ChatGPT", target: self, action: #selector(toggleAssistant(_:)))
+        own.identifier = NSUserInterfaceItemIdentifier(AssistantModel.consentKey)
+        own.toolTip = "The sparkles button of a device\u{2019}s window. While a task runs, pictures of that device\u{2019}s screen and the text on them go to OpenAI"
+        let fast = NSButton(checkboxWithTitle: "Answer faster (uses more of your ChatGPT plan)", target: self, action: #selector(toggleAssistant(_:)))
+        fast.identifier = NSUserInterfaceItemIdentifier(CodexServer.fastKey)
+        let line = NSBox()
+        line.boxType = .separator
+        line.widthAnchor.constraint(equalToConstant: 360).isActive = true
         let see = NSButton(checkboxWithTitle: "Let agents see devices' screens", target: self, action: #selector(toggleAgents(_:)))
         let act = NSButton(checkboxWithTitle: "Let agents control devices", target: self, action: #selector(toggleAgents(_:)))
         see.identifier = NSUserInterfaceItemIdentifier(ControlService.enabledKey)
@@ -2503,16 +2512,31 @@ private final class SettingsTabs: NSTabViewController {
             label.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         }
         for view in [how, path, note, status, keepLabel, keep, stop] { view.widthAnchor.constraint(equalToConstant: 360).isActive = true }
-        let content = column([see, act, askRow, keepLabel, keep, stop, how, path, note, status], spacing: 8)
+        let content = column([own, fast, line, see, act, askRow, keepLabel, keep, stop, how, path, note, status], spacing: 8)
         content.alignment = .leading
-        addTab("Agents", symbol: "wand.and.sparkles", content: content, height: 380)
+        addTab("Agents", symbol: "wand.and.sparkles", content: content, height: 450)
+        assistantControls = (own, fast)
         agentControls = (see, act, status)
         refreshAgents()
     }
 
     private var agentControls: (see: NSButton, act: NSButton, status: NSTextField)?
 
+    private var assistantControls: (own: NSButton, fast: NSButton)?
+
+    @objc private func toggleAssistant(_ sender: NSButton) {
+        guard let key = sender.identifier?.rawValue else { return }
+        UserDefaults.standard.set(sender.state == .on, forKey: key)
+        if key == AssistantModel.consentKey { NotificationCenter.default.post(name: AssistantModel.consentChanged, object: nil) }
+        refreshAgents()
+    }
+
     func refreshAgents() {
+        if let assistantControls {
+            assistantControls.own.state = AssistantModel.consented ? .on : .off
+            assistantControls.fast.state = UserDefaults.standard.bool(forKey: CodexServer.fastKey) ? .on : .off
+            assistantControls.fast.isEnabled = AssistantModel.consented
+        }
         guard let agentControls else { return }
         let defaults = UserDefaults.standard
         let on = defaults.bool(forKey: ControlService.enabledKey)
@@ -3594,7 +3618,7 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
         panel.changed = { [weak self] in self?.present() }
         let id = vm.device.id
         view.userActed = { ControlService.shared.userActed(id) }
-        view.agentBar.toggle = { ControlService.shared.setStopped(!ControlService.shared.stopped) }
+        view.agentBar.toggle = { [weak self] in self?.toggleAgentsStopped(nil) }
         view.agentBar.setStopped(ControlService.shared.stopped)
         view.dropIPAs = { [weak self] files in
             self?.install(files)
@@ -3697,8 +3721,39 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
 
     func agentsStopped(_ stopped: Bool) { view.agentBar.setStopped(stopped) }
 
+    /// Stop: the assistant's task here, if one runs, and agents where any has just acted; else
+    /// agents, or, where they are stopped, lets them go on.
     @objc func toggleAgentsStopped(_ sender: Any?) {
-        ControlService.shared.setStopped(!ControlService.shared.stopped)
+        if let assistant, assistant.model.running {
+            assistant.model.stop()
+            if !ControlService.shared.agentActedLately { return }
+            ControlService.shared.setStopped(true)
+        } else {
+            ControlService.shared.setStopped(!ControlService.shared.stopped)
+        }
+    }
+
+    // The assistant (AssistantPanel.swift): made when it is first asked for.
+    private var assistant: AssistantPanel?
+    private var assistantPanel: AssistantPanel {
+        if let assistant { return assistant }
+        let model = vm.device.model
+        let made = AssistantPanel(model: AssistantModel(device: vm.device.id, name: vm.device.name, family: model.family.rawValue,
+                                                        system: model.os), parent: window)
+        made.model.deviceChanged(up: controlDevice.panelPort != nil)
+        assistant = made
+        return made
+    }
+
+    @objc func showAssistant(_ sender: Any?) { assistantPanel.toggle() }
+
+    /// For tests (ControlService's `ask`).
+    func ask(_ task: String, show: Bool, done: @escaping (AssistantRunner.Event, AssistantRunner.Stats) -> Void) -> Bool {
+        let panel = assistantPanel
+        if show && !panel.isVisible { panel.open() }
+        guard !panel.model.running else { return false }
+        panel.model.run(task, done: done)
+        return true
     }
 
     func askAgent(title: String, detail: String, answer: @escaping (Bool) -> Void) -> () -> Void {
@@ -3729,6 +3784,7 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
         window.makeKeyAndOrderFront(nil)
         updateVisibility()
         if start || autoStart { startVM() }
+        if ProcessInfo.processInfo.environment["CARRYSEED_ASSISTANT_DEMO"] != nil { assistantPanel.open() }
         // (CARRYSEED_TEST_PASTE=1, for tests that cannot press keys in the window: the
         // notification dev.carryseed.panel.paste stands for Command-V, or with the object
         // "button" for the toolbar's Paste; "copy" for Command-C typed into iOS.)
@@ -3772,6 +3828,7 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
         app.refreshDevices()
         guard !closing else { return }
         started = vm.state != "Stopped"
+        assistant?.model.deviceChanged(up: controlDevice.panelPort != nil)
         if started { view.showSetup(false) }
         else { view.showStart { [weak self] in self?.startVM() } }
         if vm.running, vm.ports.count == 5 {
@@ -4227,6 +4284,7 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
     private static let foldItem = NSToolbarItem.Identifier("fold")
     private static let hingeItem = NSToolbarItem.Identifier("hinge")
     private static let tiltItem = NSToolbarItem.Identifier("tilt")
+    private static let assistantItem = NSToolbarItem.Identifier("assistant")
     private var hingeControl: HingeControl?
     private var hingePopover: NSPopover?
 
@@ -4689,7 +4747,7 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
                 item.title = String(format: "Custom Location (%.4f, %.4f)…", c.latitude, c.longitude)
             }
         case #selector(toggleAgentsStopped(_:)):
-            item.title = ControlService.shared.stopped ? "Let Agents Continue" : "Stop Agents"
+            item.title = assistant?.model.running == true ? "Stop" : ControlService.shared.stopped ? "Let Agents Continue" : "Stop Agents"
             return ControlService.actions
         case #selector(rotateDevice(_:)): return vm.device.model.supportsRotation
         case #selector(toggleFold(_:)):
@@ -4769,7 +4827,7 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
         let nonIOS = [.watch, .vision, .tv, .home].contains(vm.device.model.family)
         return [.flexibleSpace] + (vm.device.model.hasHinge ? [Self.foldItem, Self.hingeItem] : [])
             + (nonIOS ? [] : [Self.tiltItem]) + toolbarCommands.map(\.id)
-            + [.space] + ([.watch, .tv, .home].contains(vm.device.model.family) ? [] : [Self.pasteItem]) + [Self.settingsItem]
+            + [.space] + ([.watch, .tv, .home].contains(vm.device.model.family) ? [] : [Self.pasteItem]) + [Self.assistantItem, Self.settingsItem]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -4786,6 +4844,17 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
             item.image = NSImage(systemSymbolName: "doc.on.clipboard", accessibilityDescription: "Paste")
             item.target = self
             item.action = #selector(pasteMacClipboardItem)
+            item.visibilityPriority = .high
+            return item
+        }
+        if id == Self.assistantItem {
+            let item = NSToolbarItem(itemIdentifier: id)
+            item.label = "Assistant"
+            item.paletteLabel = "Assistant"
+            item.toolTip = "Tell the assistant what to do on this device"
+            item.image = NSImage(systemSymbolName: "sparkles", accessibilityDescription: "Assistant")
+            item.target = self
+            item.action = #selector(showAssistant(_:))
             item.visibilityPriority = .high
             return item
         }
@@ -5069,6 +5138,11 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, HomeWindowDele
     }
 
     func controlShow(_ id: String, _ mark: ControlMark) { controllers[id]?.showAgent(mark) }
+
+    func controlAssist(_ id: String, task: String, show: Bool,
+                       done: @escaping (AssistantRunner.Event, AssistantRunner.Stats) -> Void) -> Bool {
+        controllers[id]?.ask(task, show: show, done: done) ?? false
+    }
 
     func controlStoppedChanged() {
         let stopped = ControlService.shared.stopped
@@ -5419,6 +5493,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, HomeWindowDele
         device.addItem(withTitle: "Restart SpringBoard", action: #selector(DeviceController.restartSpringBoard),
                        keyEquivalent: "")
         device.addItem(.separator())
+        let assistant = device.addItem(withTitle: "Assistant", action: #selector(DeviceController.showAssistant(_:)), keyEquivalent: "k")
+        assistant.image = NSImage(systemSymbolName: "sparkles", accessibilityDescription: "Assistant")
         // Command-period, the Mac's "stop what you are doing".
         device.addItem(withTitle: "Stop Agents", action: #selector(DeviceController.toggleAgentsStopped(_:)), keyEquivalent: ".")
             .image = NSImage(systemSymbolName: "hand.raised", accessibilityDescription: "Stop Agents")

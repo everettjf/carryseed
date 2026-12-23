@@ -106,6 +106,7 @@ def main():
     p.add_argument("--model", default="gpt-6.1-terra")
     p.add_argument("--tier", default="priority")
     p.add_argument("--cli", action="store_true")
+    p.add_argument("--app", action="store_true", help="the app's own assistant (a test build's `ask`)")
     p.add_argument("--hard", action="store_true", help="the harder tasks of tasks.json here")
     o = p.parse_args()
     name = o.device.removeprefix("device=")
@@ -126,7 +127,15 @@ def main():
             print(f'{task["name"]} run {run + 1}: {prompt}', flush=True)
             runs += 1
             try:
-                if o.cli:
+                if o.app:
+                    said = Device(name)("ask", text=prompt.replace("In Carryseed, ", ""), show=True)
+                    if not said.get("ok"):
+                        raise RuntimeError(said.get("error"))
+                    answer = said.get("answer")
+                    s = {"seconds": said["seconds"], "actions": said["actions"], "turns": said["looks"], "first": said.get("first"), "model": said["model"]}
+                    for line in said["lost"] + ([said["problem"]] if "problem" in said else []):
+                        print("    LOST", line[:170], flush=True)
+                elif o.cli:
                     answer, s = by_cli(prompt, o.model, o.effort)
                 else:
                     skydive = Skydive(name, o.model, o.effort, o.tier)

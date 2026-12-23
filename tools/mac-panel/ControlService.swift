@@ -59,6 +59,9 @@ protocol ControlHost: AnyObject {
     func controlShow(_ id: String, _ mark: ControlMark)
     /// Agents were stopped, or may go on: the windows say so.
     func controlStoppedChanged()
+    /// Gives the app's own assistant a task (tests). false: it has one.
+    func controlAssist(_ id: String, task: String, show: Bool,
+                       done: @escaping (AssistantRunner.Event, AssistantRunner.Stats) -> Void) -> Bool
     /// Asks the user, on the device's window, whether an agent may do something. `answer` is
     /// called once, on the main queue. Returns what takes the question away unanswered.
     func controlAsk(_ id: String, title: String, detail: String, answer: @escaping (Bool) -> Void) -> () -> Void
@@ -79,7 +82,7 @@ private let keyWord: UInt32 = 0x594b4449       // IDKY
 private let pointerWord: UInt32 = 0x54504449   // IDPT
 private let picturesWord: UInt32 = 0x504E4449  // IDNP
 
-private struct ControlError: Error { let message: String }
+struct ControlError: Error { let message: String }
 
 /// The service's own panel connection to one device.
 private final class ControlLink: @unchecked Sendable {
@@ -448,6 +451,13 @@ final class ControlService: @unchecked Sendable {
         }
     }
 
+    private var agentActed = -100.0  // when an agent (not the app's assistant) last did something
+    var agentActedLately: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return ProcessInfo.processInfo.systemUptime - agentActed < 10
+    }
+
     /// The user touched or typed on a device's window: an agent waits its turn.
     func userActed(_ id: String) {
         lock.lock()
@@ -457,6 +467,7 @@ final class ControlService: @unchecked Sendable {
     private var texts: [String: (frame: Int, turn: Int, items: [TextItem])] = [:]
     private let acting = NSLock()  // one action at a time, across agents
     private var failure: String?
+    private var warmed = false
 
     struct TextItem {
         let text: String
@@ -571,6 +582,11 @@ final class ControlService: @unchecked Sendable {
     // Vision loads its models at the first request, which takes tens of seconds: do that before
     // an agent waits for it.
     private func prewarm() {
+        lock.lock()
+        let warm = warmed
+        warmed = true
+        lock.unlock()
+        if warm { return }
         DispatchQueue.global(qos: .utility).async {
             // With text of two scripts in the picture, so the recognizers load and not only the detector.
             let image = NSImage(size: NSSize(width: 600, height: 200), flipped: false) { rect in
@@ -692,11 +708,16 @@ final class ControlService: @unchecked Sendable {
                 throw ControlError(message: "Agents may look but not act: turn on \"Let agents control devices\" in Carryseed's Settings > Agents.")
             }
             guard !stopped else { throw ControlError(message: Self.stoppedMessage) }
+            lock.lock()
+            agentActed = ProcessInfo.processInfo.systemUptime
+            lock.unlock()
             acting.lock()
             defer { acting.unlock() }
             let answer = try ["start", "stop", "install"].contains(op) ? manage(op, request) : act(op, request)
             log(op, request, answer)
             return answer
+        case "ask" where Self.forced != nil:  // tests: a task for the app's own assistant
+            return try ask(request)
         case "forward":
             guard Self.actions else {
                 throw ControlError(message: "Agents may look but not act: turn on \"Let agents control devices\" in Carryseed's Settings > Agents.")
@@ -728,6 +749,55 @@ final class ControlService: @unchecked Sendable {
             throw ControlError(message: "Unknown op \"\(op)\".")
         }
     }
+
+    /// The app's own assistant (Assistant.swift), which the user starts by asking it: it needs
+    /// neither of the agents' switches, and Stop Agents ends its task rather than refuse what it
+    /// does. The marks, the questions and the apps kept from agents are the same.
+    func assist(_ request: [String: Any]) throws -> [String: Any] {
+        guard let op = request["op"] as? String else { throw ControlError(message: "No \"op\".") }
+        switch op {
+        case "screen": return try screen(request)
+        case "apps": return try apps(request)
+        case "tap", "press", "swipe", "type", "key", "open":
+            acting.lock()
+            defer { acting.unlock() }
+            let answer = try act(op, request)
+            log("assistant " + op, request, answer)
+            return answer
+        default: throw ControlError(message: "The assistant has no \"\(op)\".")
+        }
+    }
+
+    private func ask(_ request: [String: Any]) throws -> [String: Any] {
+        let device = try device(request)
+        guard let task = request["text"] as? String, !task.isEmpty else { throw ControlError(message: "`ask` needs \"text\".") }
+        final class Box: @unchecked Sendable { var answer: [String: Any] = [:] }
+        let box = Box(), done = DispatchSemaphore(value: 0)
+        let began = DispatchQueue.main.sync {
+            MainActor.assumeIsolated {
+                host?.controlAssist(device.id, task: task, show: request["show"] as? Bool ?? false) { event, stats in
+                    switch event {
+                    case .answer(let text): box.answer["answer"] = text
+                    case .problem(let text): box.answer["problem"] = text
+                    default: box.answer["stopped"] = true
+                    }
+                    box.answer["seconds"] = stats.seconds
+                    box.answer["looks"] = stats.looks
+                    box.answer["actions"] = stats.actions
+                    box.answer["first"] = stats.first
+                    box.answer["model"] = stats.model
+                    box.answer["lost"] = stats.lost
+                    done.signal()
+                } ?? false
+            }
+        }
+        guard began else { throw ControlError(message: "The assistant is busy on \(device.name).") }
+        done.wait()
+        return box.answer
+    }
+
+    /// Text recognition takes a while to load: before the assistant's first task.
+    func warmUp() { prewarm() }
 
     // MARK: What the user allows
 
@@ -1738,7 +1808,7 @@ final class ControlService: @unchecked Sendable {
     private func log(_ op: String, _ request: [String: Any], _ answer: [String: Any]) {
         var said = request
         said["op"] = nil
-        if op == "type", let text = said["text"] as? String { said["text"] = "(\(text.count) characters)" }
+        if op.hasSuffix("type"), let text = said["text"] as? String { said["text"] = "(\(text.count) characters)" }
         if let risk = said["risk"] as? String { said["risk"] = String(risk.prefix(80)) }
         let result = answer["frame"].map { "frame \($0)" } ?? "\(answer["state"] ?? "done")"
         let line = "\(ISO8601DateFormatter().string(from: Date())) \(op) \(said) -> \(result)\n"
