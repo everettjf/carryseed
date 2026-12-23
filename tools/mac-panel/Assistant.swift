@@ -18,7 +18,15 @@
 
 import AppKit
 
-struct AssistantError: Error { let message: String }
+struct AssistantError: Error {
+    /// What the user can do about it with one click.
+    enum Fix: Equatable { case again, microphone }
+    let message: String
+    var fix: Fix?
+
+    static let offline = AssistantError(message: "OpenAI cannot be reached. Check this Mac\u{2019}s internet connection (and its proxy or VPN), then try again.", fix: .again)
+    static let ended = AssistantError(message: "Codex ended. Try again.", fix: .again)
+}
 
 private func uptime() -> Double { ProcessInfo.processInfo.systemUptime }
 
@@ -49,6 +57,14 @@ final class CodexServer: @unchecked Sendable {
     private var turns: [String: CodexTurn] = [:]  // by thread
     private var loggedIn: ((String?) -> Void)?
     private var loginID: String?
+    private var runs = 0
+
+    /// Which run of Codex this is: a thread is known only to the one it was started in.
+    var generation: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return process?.isRunning == true ? runs : 0
+    }
 
     /// Where Codex may be: the command's usual places, and inside the ChatGPT app.
     private static func candidates() -> [String] {
@@ -119,6 +135,7 @@ final class CodexServer: @unchecked Sendable {
         _ = fcntl(toCodex.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
         lock.lock()
         self.process = process
+        runs += 1
         input = toCodex.fileHandleForWriting
         lock.unlock()
         let out = fromCodex.fileHandleForReading
@@ -207,12 +224,12 @@ final class CodexServer: @unchecked Sendable {
         voiceTold = nil
         voiceThread = nil
         lock.unlock()
-        voice?("thread/realtime/error", ["message": "Codex ended, and the voice with it. Try again."])
+        voice?("thread/realtime/error", ["message": "Codex ended, and the voice with it."])
         for answer in answers {
-            answer.message = ["error": ["message": "Codex ended."]]
+            answer.message = ["ended": true]
             answer.done.signal()
         }
-        for turn in open { turn.end("Codex ended. Try again.") }
+        for turn in open { turn.end(.ended) }
     }
 
     /// At quit, and before another Codex is tried.
@@ -236,7 +253,7 @@ final class CodexServer: @unchecked Sendable {
     fileprivate func ask(_ method: String, _ params: [String: Any], limit: Double = 30) throws -> [String: Any] {
         let answer = Answer()
         lock.lock()
-        guard input != nil else { lock.unlock(); throw AssistantError(message: "Codex ended. Try again.") }
+        guard input != nil else { lock.unlock(); throw AssistantError.ended }
         next += 1
         let id = next
         waiting[id] = answer
@@ -246,8 +263,9 @@ final class CodexServer: @unchecked Sendable {
             lock.lock()
             waiting[id] = nil
             lock.unlock()
-            throw AssistantError(message: "Codex did not answer in \(Int(limit)) seconds.")
+            throw AssistantError(message: "Codex did not answer in \(Int(limit)) seconds.", fix: .again)
         }
+        if answer.message["ended"] != nil { throw AssistantError.ended }
         if let error = answer.message["error"] as? [String: Any] {
             throw AssistantError(message: error["message"] as? String ?? "Codex refused \(method).")
         }
@@ -314,6 +332,25 @@ final class CodexServer: @unchecked Sendable {
         } catch { return .failed(error.localizedDescription) }
     }
 
+    /// What is left of the plan's allowance for Codex.
+    enum Allowance: Equatable {
+        case left                               // or not known
+        case used(until: Date?, credits: Bool)  // `credits`: OpenAI goes on, and takes the account's credits for it
+    }
+
+    /// Asks OpenAI. Where it does not say (no connection, a Codex without the call), nothing is
+    /// held back: a turn that is refused says why. Not on the main thread.
+    func allowance() -> Allowance {
+        guard let answer = try? ask("account/rateLimits/read", [:], limit: 6), let limits = answer["rateLimits"] as? [String: Any] else { return .left }
+        let windows = ["primary", "secondary"].compactMap { limits[$0] as? [String: Any] }
+        let full = windows.filter { ($0["usedPercent"] as? NSNumber)?.doubleValue ?? 0 >= 100 }
+        // (Codex says outright whether the plan still pays; an older one gives the shares alone.)
+        guard !(answer["ordinaryUsageAllowed"] as? Bool ?? full.isEmpty) else { return .left }
+        let until = full.compactMap { ($0["resetsAt"] as? NSNumber)?.doubleValue }.max().map { Date(timeIntervalSince1970: $0) }
+        let credits = limits["credits"] as? [String: Any]
+        return .used(until: until, credits: credits?["hasCredits"] as? Bool == true || credits?["unlimited"] as? Bool == true)
+    }
+
     /// Starts a ChatGPT sign-in, which the user does in their browser. `done` is told how it went
     /// (nil: signed in). Not on the main thread. Returns the page to open.
     func signIn(done: @escaping (String?) -> Void) throws -> URL {
@@ -338,6 +375,8 @@ final class CodexServer: @unchecked Sendable {
         lock.unlock()
         if let id { _ = try? ask("account/login/cancel", ["loginId": id], limit: 5) }
     }
+
+    func cancelSignInSoon() { DispatchQueue.global().async { self.cancelSignIn() } }
 
     // MARK: Threads and turns
 
@@ -397,7 +436,7 @@ final class CodexServer: @unchecked Sendable {
                 answered.signal()
             case "thread/realtime/error", "thread/realtime/closed":
                 let why = params["message"] as? String
-                if box.open { ended(method.hasSuffix("error") ? why ?? "The voice session failed." : nil) }
+                if box.open { ended(method.hasSuffix("error") ? Self.voiceWords(why) : nil) }
                 else { box.problem = why ?? "The voice session did not open."; answered.signal() }
             case "turn/started":
                 if let turn = (params["turn"] as? [String: Any])?["id"] as? String {
@@ -411,13 +450,37 @@ final class CodexServer: @unchecked Sendable {
             _ = try ask("thread/realtime/start", ["threadId": thread, "version": "v3", "outputModality": "audio", "prompt": prompt,
                                                   "includeStartupContext": false, "clientManagedHandoffs": true,
                                                   "transport": ["type": "webrtc", "sdp": offer]])
-            guard answered.wait(timeout: .now() + 20) == .success else { throw AssistantError(message: "The voice service did not answer.") }
-            guard let sdp = box.sdp else { throw AssistantError(message: box.problem ?? "The voice session did not open.") }
+            guard answered.wait(timeout: .now() + 20) == .success else { throw AssistantError(message: "The voice service did not answer. Typing still works.") }
+            guard let sdp = box.sdp else { throw AssistantError(message: Self.voiceWords(box.problem)) }
             return (thread, sdp)
         } catch {
             stopVoice(thread)
+            // (The interface is one Codex may change or drop: a refusal of the call itself.)
+            if let error = error as? AssistantError, ["unknown variant", "unknown field", "missing field", "Method not found", "experimentalApi", "Invalid request"].contains(where: error.message.contains) {
+                throw AssistantError(message: "The Codex on this Mac does not offer the voice the assistant uses. Update Codex, the ChatGPT app and Carryseed. Typing still works.")
+            }
             throw error
         }
+    }
+
+    /// Why the voice failed, in the user's words: what comes is often OpenAI's answer as JSON.
+    static func voiceWords(_ said: String?) -> String {
+        guard var said, !said.isEmpty else { return "The voice session did not open. Typing still works." }
+        if let answer = (try? JSONSerialization.jsonObject(with: Data(said.utf8))) as? [String: Any] {
+            said = (answer["error"] as? [String: Any])?["message"] as? String ?? answer["detail"] as? String ?? answer["message"] as? String ?? "The voice service refused."
+        }
+        let low = said.lowercased()
+        if ["error sending request", "connection failed", "connection refused", "dns", "timed out"].contains(where: low.contains) { return AssistantError.offline.message }
+        if ["usage limit", "rate limit", "usage_limit", "rate_limit", "quota", "429"].contains(where: low.contains) {
+            return "OpenAI gives your account no more voice for now. Typing may still work. (\(said.prefix(200)))"
+        }
+        if ["unauthorized", "401"].contains(where: low.contains) { return signedOutWords }
+        let end = said.last.map { ".!?\u{3002}".contains($0) } ?? false
+        return "The voice failed: \(said.prefix(300))\(end ? "" : ".") Typing still works."
+    }
+
+    static var signedOutWords: String {
+        signIn == .mac ? "This Mac\u{2019}s ChatGPT sign-in has ended: sign in again in the ChatGPT app or Codex." : "Codex is signed out: sign in again."
     }
 
     func tellVoice(_ thread: String, _ text: String) {
@@ -463,7 +526,8 @@ final class CodexTurn: @unchecked Sendable {
     private var lines: [String] = []
     private var rest = ""
     private var over = false
-    private var problem: String?
+    private var problem: AssistantError?
+    private var cutOff: Double?  // since when Codex has been trying to reach OpenAI again
 
     init(server: CodexServer, thread: String) {
         self.server = server
@@ -479,6 +543,7 @@ final class CodexTurn: @unchecked Sendable {
                 add(String(rest[..<end]))
                 rest.removeSubrange(...end)
             }
+            cutOff = nil
             cond.signal()
             cond.unlock()
         case "item/started":
@@ -487,10 +552,16 @@ final class CodexTurn: @unchecked Sendable {
             let kind = (params["item"] as? [String: Any])?["type"] as? String ?? ""
             if !["userMessage", "reasoning", "agentMessage", "contextCompaction"].contains(kind) {
                 stop()
-                end("The model tried to use a tool (\(kind)), which the assistant does not allow. The task was ended.")
+                end(AssistantError(message: "The model tried to use a tool (\(kind)), which the assistant does not allow. The task was ended."))
             }
         case "error":
-            if params["willRetry"] as? Bool == true { return }
+            if params["willRetry"] as? Bool == true {
+                cond.lock()
+                if cutOff == nil { cutOff = uptime() }
+                cond.signal()
+                cond.unlock()
+                return
+            }
             end(Self.words(params["error"] as? [String: Any]))
         case "turn/completed":
             let turn = params["turn"] as? [String: Any]
@@ -505,7 +576,7 @@ final class CodexTurn: @unchecked Sendable {
         if !line.isEmpty && !line.hasPrefix("```") { lines.append(line) }
     }
 
-    func end(_ why: String?) {
+    func end(_ why: AssistantError?) {
         cond.lock()
         if !over {
             add(rest)
@@ -517,18 +588,26 @@ final class CodexTurn: @unchecked Sendable {
         cond.unlock()
     }
 
-    /// The next line; nil at the end of the answer. Throws where it failed.
-    func next(stopped: () -> Bool) throws -> String? {
+    /// The next line; nil at the end of the answer. Throws where it failed. `trouble` is called
+    /// where the connection has been gone for a few seconds; after `patience` it is given up
+    /// (Codex itself goes on trying for as long as there is no network).
+    func next(stopped: () -> Bool, patience: Double = 25, trouble: () -> Void = {}) throws -> String? {
         cond.lock()
         defer { cond.unlock() }
         let deadline = Date().addingTimeInterval(90)
+        var told = false
         while lines.isEmpty && !over {
             if stopped() { return nil }
-            guard Date() < deadline else { throw AssistantError(message: "The model did not answer in 90 seconds. Try again.") }
+            if let cutOff {
+                let gone = uptime() - cutOff
+                if gone > 3 && !told { told = true; trouble() }
+                if gone > patience { stop(); throw AssistantError.offline }
+            }
+            guard Date() < deadline else { stop(); throw AssistantError(message: "The model did not answer in 90 seconds.", fix: .again) }
             _ = cond.wait(until: Date().addingTimeInterval(0.1))
         }
         if !lines.isEmpty { return lines.removeFirst() }
-        if let problem { throw AssistantError(message: problem) }
+        if let problem { throw problem }
         return nil
     }
 
@@ -543,16 +622,27 @@ final class CodexTurn: @unchecked Sendable {
     }
 
     /// Codex's errors in the user's words.
-    private static func words(_ error: [String: Any]?) -> String {
+    private static func words(_ error: [String: Any]?) -> AssistantError {
         let said = error?["message"] as? String ?? "The model gave no answer."
-        switch error?["codexErrorInfo"] as? String {
+        // (A name, or for a failed connection {name: {"httpStatusCode": the answer's, where there was one}}.)
+        let info = error?["codexErrorInfo"], nested = info as? [String: Any]
+        let status = (nested?.values.first as? [String: Any])?["httpStatusCode"] as? Int
+        switch info as? String ?? nested?.keys.first {
         case "usageLimitExceeded", "sessionBudgetExceeded":
-            return "Your ChatGPT plan\u{2019}s Codex allowance is used up for now. \(said)"
-        case "unauthorized": return CodexServer.signIn == .mac ? "This Mac\u{2019}s ChatGPT sign-in has ended: sign in again in the ChatGPT app or Codex." : "Codex is signed out: sign in again."
-        case "serverOverloaded", "rateLimitExceeded": return "OpenAI is busy. Try again in a moment."
-        case "modelNotFound": return "Your ChatGPT account does not offer \(CodexServer.model), the model the assistant uses."
-        case "contextWindowExceeded": return "This conversation has grown too long: start a new one."
-        default: return said
+            return AssistantError(message: "Your ChatGPT plan\u{2019}s Codex allowance is used up for now. \(said)")
+        case "unauthorized": return AssistantError(message: CodexServer.signedOutWords)
+        case "serverOverloaded", "rateLimitExceeded", "internalServerError": return AssistantError(message: "OpenAI is busy. Try again in a moment.", fix: .again)
+        case "modelNotFound": return AssistantError(message: "Your ChatGPT account does not offer \(CodexServer.model), the model the assistant uses. An update of Codex or Carryseed may help.")
+        case "contextWindowExceeded": return AssistantError(message: "This conversation has grown too long: start a new one.")
+        case "httpConnectionFailed", "responseStreamConnectionFailed", "responseStreamDisconnected", "responseTooManyFailedAttempts":
+            switch status {
+            case nil: return .offline
+            case 401: return AssistantError(message: CodexServer.signedOutWords)
+            case 403: return AssistantError(message: "OpenAI refused the connection (403). It does not serve every country or network: check your VPN or proxy.")
+            case 429: return AssistantError(message: "OpenAI is busy, or your plan\u{2019}s allowance is used up. Try again later.", fix: .again)
+            case let code?: return AssistantError(message: "OpenAI has a problem (error \(code)). Try again in a moment.", fix: .again)
+            }
+        default: return AssistantError(message: said)
         }
     }
 }
@@ -889,7 +979,8 @@ final class AssistantRunner: @unchecked Sendable {
     enum Event {
         case step(String)     // an action was made, in words
         case answer(String)
-        case problem(String)
+        case problem(String, AssistantError.Fix?)
+        case note(String)     // how things stand
         case stopped
     }
 
@@ -909,6 +1000,7 @@ final class AssistantRunner: @unchecked Sendable {
     private var turn: CodexTurn?
     private var thread: String?
     private var threadTurns = 0
+    private var threadOf = 0  // CodexServer's generation the thread belongs to
     private var earlier: [String] = []  // tasks and answers, for a new thread to know of
     private var names: [String: String] = [:]  // of apps, by bundle identifier
     private(set) var stats = Stats()
@@ -1008,9 +1100,9 @@ final class AssistantRunner: @unchecked Sendable {
 
     /// A thread for the conversation, warm: its first turn, the slow one, is had before a task
     /// comes, and shows the model nothing of the device.
-    func warmUp() throws {
+    func warmUp(stopped: () -> Bool = { false }, trouble: () -> Void = {}) throws {
         lock.lock()
-        let has = thread != nil && threadTurns < 60
+        let has = thread != nil && threadTurns < 60 && threadOf == CodexServer.shared.generation
         let known = earlier.suffix(6)
         lock.unlock()
         if has { return }
@@ -1030,9 +1122,11 @@ final class AssistantRunner: @unchecked Sendable {
         let made = try CodexServer.shared.thread(instructions)
         let first = try CodexServer.shared.turn(made, "No task yet."
             + (known.isEmpty ? "" : " Before, in this conversation:\n" + known.joined(separator: "\n")) + "\nAnswer: wait", picture: nil)
-        while try first.next(stopped: { false }) != nil {}
+        while try first.next(stopped: stopped, trouble: trouble) != nil {}
+        if stopped() { first.stop(); throw CancellationError() }
         lock.lock()
         thread = made
+        threadOf = CodexServer.shared.generation
         threadTurns = 1
         self.names = names
         lock.unlock()
@@ -1061,6 +1155,8 @@ final class AssistantRunner: @unchecked Sendable {
         }
     }
 
+    private static let reconnecting = "The connection to OpenAI is gone: trying again\u{2026}"
+
     /// Does a task. Not on the main thread. `tell` is called on this one.
     func run(_ task: String, tell: (Event) -> Void) {
         lock.lock()
@@ -1072,9 +1168,12 @@ final class AssistantRunner: @unchecked Sendable {
         let began = uptime()
         defer { stats.seconds = uptime() - began }
         do {
-            try warmUp()
+            func trouble() { tell(.note(Self.reconnecting)) }
+            do { try warmUp(stopped: { cancelled }, trouble: trouble) } catch let error as AssistantError where error.message == AssistantError.ended.message {
+                try warmUp(stopped: { cancelled }, trouble: trouble)  // (it was updated or ended; nothing is done yet)
+            }
             guard let answer = try work(task, began, tell) else {
-                tell(cancelled ? .stopped : .problem("It took too many steps without getting there. Say it another way, or do a part of it at a time."))
+                tell(cancelled ? .stopped : .problem("It took too many steps without getting there. Say it another way, or do a part of it at a time.", nil))
                 return
             }
             lock.lock()
@@ -1095,7 +1194,8 @@ final class AssistantRunner: @unchecked Sendable {
             lock.lock()
             thread = nil
             lock.unlock()
-            tell(cancelled ? .stopped : .problem((error as? AssistantError)?.message ?? (error as? ControlError)?.message ?? error.localizedDescription))
+            let known = error as? AssistantError
+            tell(cancelled ? .stopped : .problem(known?.message ?? (error as? ControlError)?.message ?? error.localizedDescription, known?.fix))
         }
     }
 
@@ -1108,7 +1208,7 @@ final class AssistantRunner: @unchecked Sendable {
         let hands = AssistantHands(device: device, feed: feed) { [weak self] in self?.cancelled ?? true }
         _ = try feed.fresh()
         var note = "", task = task
-        for _ in 0..<40 {
+        while stats.looks < 40 && uptime() - began < 300 {
             if cancelled { throw CancellationError() }
             lock.lock()
             let more = steering
@@ -1124,7 +1224,7 @@ final class AssistantRunner: @unchecked Sendable {
             threadTurns += 1
             lock.unlock()
             var result: String?, lost: String?, did: [String] = [], first = true
-            while let line = try turn.next(stopped: { cancelled || steered }) {
+            while let line = try turn.next(stopped: { cancelled || steered }, trouble: { tell(.note(Self.reconnecting)) }) {
                 if cancelled { throw CancellationError() }
                 if steered { break }
                 if first { stats.model.append(uptime() - asked) }

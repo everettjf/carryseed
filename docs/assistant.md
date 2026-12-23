@@ -65,6 +65,17 @@ plan for answers a little sooner.
 
 What OpenAI keeps is set by its terms and your account's settings.
 
+## When something fails
+
+| What it says | What to do |
+| --- | --- |
+| "OpenAI cannot be reached" | Check the Mac's connection, and a proxy or VPN if you use one, then click **Try Again**. It keeps trying for 25 seconds by itself. |
+| "Your ChatGPT plan's Codex allowance is used up until…" | Wait until then. If your OpenAI account has credits, OpenAI would take those instead: since 0.11.4 the assistant sends nothing until you click **Use Credits**. |
+| "Carryseed may not use the microphone" | **Open System Settings**, allow it, and click the microphone again. |
+| "The voice could not connect" | A firewall, VPN or network may block it. Typing works without it. |
+| "The Codex on this Mac does not offer the voice…" | Update the ChatGPT app or Codex, and Carryseed. Typing works meanwhile. |
+| "This Mac's ChatGPT sign-in has ended" | Sign in again in the ChatGPT app or Codex, then **Check Again**. |
+
 ## What it cannot do
 
 - **Pay, send or delete without you.** Before a control that reads like one of those, or where the
@@ -87,7 +98,8 @@ What OpenAI keeps is set by its terms and your account's settings.
   iPhone 14 with an M6; it depends on OpenAI's service). Games and anything that needs quick reactions
   are too fast for it.
 - It gets things wrong at times. Look at the screen before you rely on what it says.
-- It uses your ChatGPT plan's allowance, for the time the microphone is on as well.
+- It uses your ChatGPT plan's allowance, for the time the microphone is on as well. Once that is used
+  up it asks before it uses credits of your OpenAI account.
 - The voice goes through a part of Codex that OpenAI calls experimental: a new Codex may break it
   until Carryseed follows. Typing does not depend on it.
 - Tried on an iPhone 14, iPhone Duo, iPad mini, Apple TV, Apple Vision Pro and Apple HomeView. An

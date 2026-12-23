@@ -20,7 +20,7 @@ final class AssistantVoice: NSObject, WKScriptMessageHandler, WKUIDelegate {
         case said(String, new: Bool)     // what the voice says, so far; `new`: it begins
         case task(String)                // something to do on the device
         case level(Double)               // of the microphone, 0 to 1
-        case ended(String?)              // over; why, where it failed
+        case ended(String?, AssistantError.Fix?)  // over; why, where it failed, and what to do
     }
 
     /// A sound file in place of the microphone, for tests (ControlService's `talk`).
@@ -41,9 +41,12 @@ final class AssistantVoice: NSObject, WKScriptMessageHandler, WKUIDelegate {
         configuration.websiteDataStore = .nonPersistent()
         configuration.mediaTypesRequiringUserActionForPlayback = []
         configuration.userContentController.add(Relay(self), name: "voice")
-        // A test's sound file: WebKit's own mock microphone in place of the Mac's, which is not asked for.
-        if Self.testSound != nil, configuration.preferences.responds(to: NSSelectorFromString("_setMockCaptureDevicesEnabled:")) {
-            configuration.preferences.setValue(true, forKey: "mockCaptureDevicesEnabled")
+        // A test's sound file stands in for the microphone, which is not asked for. WebKit then hides
+        // the Mac's addresses from the page, and it would not connect: not hidden, for the test.
+        let hidden = NSSelectorFromString("_setICECandidateFilteringEnabled:")
+        if Self.testSound != nil, configuration.preferences.responds(to: hidden) {
+            typealias Set = @convention(c) (AnyObject, Selector, Bool) -> Void
+            unsafeBitCast(configuration.preferences.method(for: hidden), to: Set.self)(configuration.preferences, hidden, false)
         }
         let web = WKWebView(frame: NSRect(x: 0, y: 0, width: 1, height: 1), configuration: configuration)
         web.uiDelegate = self
@@ -81,7 +84,7 @@ final class AssistantVoice: NSObject, WKScriptMessageHandler, WKUIDelegate {
             connect(sdp)
         case "connected": tell(.connected)
         case "level": tell(.level(body["level"] as? Double ?? 0))
-        case "failed": end(body["why"] as? String ?? "The voice connection failed.")
+        case "failed": end(body["why"] as? String ?? "The voice connection failed.", body["fix"] as? String == "microphone" ? .microphone : nil)
         case "event":
             guard let text = body["event"] as? String,
                   let event = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any] else { return }
@@ -107,7 +110,7 @@ final class AssistantVoice: NSObject, WKScriptMessageHandler, WKUIDelegate {
             let text = (item["content"] as? [[String: Any]] ?? []).compactMap { $0["text"] as? String }.joined(separator: " ")
             if !text.isEmpty { tell(.task(text)) }
         case "error":
-            end(((event["error"] as? [String: Any])?["message"] as? String) ?? "The voice service reported an error.")
+            end(CodexServer.voiceWords((event["error"] as? [String: Any])?["message"] as? String))
         default: break
         }
     }
@@ -151,7 +154,7 @@ final class AssistantVoice: NSObject, WKScriptMessageHandler, WKUIDelegate {
 
     func stop() { end(nil) }
 
-    private func end(_ why: String?) {
+    private func end(_ why: String?, _ fix: AssistantError.Fix? = nil) {
         guard !over else { return }
         over = true
         run("stop()")
@@ -159,7 +162,7 @@ final class AssistantVoice: NSObject, WKScriptMessageHandler, WKUIDelegate {
         web?.configuration.userContentController.removeScriptMessageHandler(forName: "voice")
         web?.removeFromSuperview()
         web = nil
-        tell(.ended(why))
+        tell(.ended(why, fix))
     }
 
     private func run(_ script: String) { web?.evaluateJavaScript(script, completionHandler: nil) }
@@ -169,15 +172,14 @@ final class AssistantVoice: NSObject, WKScriptMessageHandler, WKUIDelegate {
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; media-src blob: mediastream:">
     <script>
     const tell = (kind, more) => webkit.messageHandlers.voice.postMessage({kind, ...more});
-    let link, sound, taken, meter;
+    let link, sound, taken, meter, joined = false;
     async function start(file) {
       try {
         sound = new AudioContext();
         await sound.resume();
         let stream;
-        const mic = await navigator.mediaDevices.getUserMedia({audio: {echoCancellation: true, noiseSuppression: true, autoGainControl: true}});
+        const mic = file ? null : await navigator.mediaDevices.getUserMedia({audio: {echoCancellation: true, noiseSuppression: true, autoGainControl: true}});
         if (file) {
-          window.mic = mic;
           const bytes = Uint8Array.from(atob(file), c => c.charCodeAt(0));
           const source = sound.createBufferSource(), out = sound.createMediaStreamDestination();
           source.buffer = await sound.decodeAudioData(bytes.buffer);
@@ -200,8 +202,8 @@ final class AssistantVoice: NSObject, WKScriptMessageHandler, WKUIDelegate {
         link.addTrack(stream.getAudioTracks()[0], stream);
         link.ontrack = e => { const a = new Audio(); a.srcObject = e.streams[0]; a.play(); window.voice = a; };
         link.onconnectionstatechange = () => {
-          if (link.connectionState === 'connected') { tell('connected'); if (window.speak) setTimeout(window.speak, 500); }
-          if (link.connectionState === 'failed') tell('failed', {why: 'The voice connection was lost.'});
+          if (link.connectionState === 'connected') { joined = true; tell('connected'); if (window.speak) setTimeout(window.speak, 500); }
+          if (link.connectionState === 'failed') tell('failed', {why: 'The voice connection was lost. Turn the microphone on again, or type.'});
         };
         const events = link.createDataChannel('oai-events');
         events.onmessage = e => tell('event', {event: String(e.data)});
@@ -213,19 +215,23 @@ final class AssistantVoice: NSObject, WKScriptMessageHandler, WKUIDelegate {
         });
         tell('offer', {sdp: link.localDescription.sdp});
       } catch (e) {
-        tell('failed', {why: e.name === 'NotAllowedError'
-          ? 'Carryseed may not use the microphone. Allow it in System Settings > Privacy & Security > Microphone.'
-          : e.name === 'NotFoundError' ? 'This Mac has no microphone.' : 'The microphone could not be opened (' + e.message + ').'});
+        tell('failed', {fix: e.name === 'NotAllowedError' ? 'microphone' : '', why: e.name === 'NotAllowedError'
+          ? 'Carryseed may not use the microphone. Allow it in System Settings > Privacy & Security > Microphone. Typing works without it.'
+          : e.name === 'NotFoundError' ? 'This Mac has no microphone. Typing works without one.' : 'The microphone could not be opened (' + e.message + ').'});
       }
     }
     async function answer(sdp) {
       try {
         await link.setRemoteDescription({type: 'answer', sdp});
-      } catch (e) { tell('failed', {why: 'The voice connection was refused.'}); }
+      } catch (e) { tell('failed', {why: 'The voice connection was refused. Typing still works.'}); return; }
+      // (A network that lets no such connection through says nothing at all.)
+      setTimeout(() => {
+        if (!joined && link.connectionState !== 'closed') tell('failed', {why: 'The voice could not connect: this network, a VPN or a firewall may block it. Typing still works.'});
+      }, 15000);
     }
     function stop() {
       clearInterval(meter);
-      for (const s of [taken, window.mic]) if (s) s.getTracks().forEach(t => t.stop());
+      if (taken) taken.getTracks().forEach(t => t.stop());
       if (link) link.close();
       if (sound) sound.close();
     }

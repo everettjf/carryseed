@@ -792,7 +792,7 @@ final class ControlService: @unchecked Sendable {
                 host?.controlAssist(device.id, task: task, show: request["show"] as? Bool ?? false) { event, stats in
                     switch event {
                     case .answer(let text): box.answer["answer"] = text
-                    case .problem(let text): box.answer["problem"] = text
+                    case .problem(let text, _): box.answer["problem"] = text
                     default: box.answer["stopped"] = true
                     }
                     box.answer["seconds"] = stats.seconds

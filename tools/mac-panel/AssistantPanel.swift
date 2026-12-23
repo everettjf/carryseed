@@ -6,6 +6,7 @@
 // whom, and nothing is sent, nor Codex started, before they agree.
 
 import AppKit
+import AVFoundation
 import SwiftUI
 
 @MainActor
@@ -25,6 +26,7 @@ final class AssistantModel: ObservableObject {
         let id: Int
         let kind: Kind
         var text: String
+        var fix: AssistantError.Fix?
         let at = ProcessInfo.processInfo.systemUptime
     }
 
@@ -35,6 +37,12 @@ final class AssistantModel: ObservableObject {
     /// iOS runs on the device, so there is something to work with.
     @Published var deviceUp = false
     @Published var draft = ""
+    /// The plan's allowance; where it is used up, OpenAI takes the account's credits, and the
+    /// assistant spends none of those before the user has said so (`useCredits`).
+    @Published private(set) var allowance = CodexServer.Allowance.left
+    static let creditsKey = "AssistantCreditsUntil"
+    /// The page to sign in on, while that is waited for.
+    @Published private(set) var signInPage: URL?
 
     enum Voice: Equatable { case off, connecting, on }
     @Published private(set) var voice = Voice.off
@@ -100,9 +108,9 @@ final class AssistantModel: ObservableObject {
         }
     }
 
-    private func add(_ kind: Entry.Kind, _ text: String) {
+    private func add(_ kind: Entry.Kind, _ text: String, fix: AssistantError.Fix? = nil) {
         count += 1
-        entries.append(Entry(id: count, kind: kind, text: text))
+        entries.append(Entry(id: count, kind: kind, text: text, fix: fix))
         if entries.count > 300 { entries.removeFirst(entries.count - 300) }
     }
 
@@ -110,11 +118,18 @@ final class AssistantModel: ObservableObject {
     func check() {
         guard Self.consented else { phase = .consent; return }
         ControlService.shared.warmUp()
-        guard phase != .ready, phase != .signingIn, !running else { warm(); return }
+        guard phase != .ready, phase != .signingIn, !running else {
+            if allowance != .left { readAllowance() }  // (it may be there again)
+            warm()
+            return
+        }
         phase = .checking
         DispatchQueue.global(qos: .userInitiated).async {
             let account = CodexServer.shared.account()
+            var allowance = CodexServer.Allowance.left
+            if case .signedIn = account { allowance = CodexServer.shared.allowance() }
             DispatchQueue.main.async {
+                self.allowance = allowance
                 switch account {
                 case .missing: self.phase = .missing
                 case .signedOut: self.phase = .signedOut
@@ -138,9 +153,31 @@ final class AssistantModel: ObservableObject {
         check()
     }
 
+    /// The next task would be paid with credits, and the user has not agreed to that.
+    var asksForCredits: Bool {
+        guard case .used(let until, true) = allowance else { return false }
+        if let until, until <= Date() { return false }
+        return UserDefaults.standard.double(forKey: Self.creditsKey) < Date().timeIntervalSince1970
+    }
+
+    /// The user agrees, until the plan's allowance is there again (a day, where that is not known).
+    func useCredits() {
+        guard case .used(let until, _) = allowance else { return }
+        UserDefaults.standard.set((until ?? Date().addingTimeInterval(86400)).timeIntervalSince1970, forKey: Self.creditsKey)
+        objectWillChange.send()
+        warm()
+    }
+
+    private func readAllowance() {
+        DispatchQueue.global(qos: .utility).async {
+            let allowance = CodexServer.shared.allowance()
+            DispatchQueue.main.async { if self.allowance != allowance { self.allowance = allowance } }
+        }
+    }
+
     /// The model's thread is made ready while the user still types. It is shown nothing yet.
     private func warm() {
-        guard phase == .ready, deviceUp, !warming, !running else { return }
+        guard phase == .ready, deviceUp, !warming, !running, !asksForCredits else { return }
         warming = true
         let runner = runner
         DispatchQueue.global(qos: .userInitiated).async {
@@ -162,12 +199,17 @@ final class AssistantModel: ObservableObject {
                 let page = try CodexServer.shared.signIn { problem in
                     DispatchQueue.main.async {
                         guard self.phase == .signingIn else { return }
+                        self.signInPage = nil
                         self.phase = problem.map { .failed($0) } ?? .checking
                         if problem == nil { self.check() }
                         NSApp.activate(ignoringOtherApps: true)
                     }
                 }
-                DispatchQueue.main.async { NSWorkspace.shared.open(page) }
+                DispatchQueue.main.async {
+                    guard self.phase == .signingIn else { CodexServer.shared.cancelSignInSoon(); return }
+                    self.signInPage = page
+                    NSWorkspace.shared.open(page)
+                }
             } catch {
                 DispatchQueue.main.async { self.phase = .failed((error as? AssistantError)?.message ?? error.localizedDescription) }
             }
@@ -176,12 +218,13 @@ final class AssistantModel: ObservableObject {
 
     func cancelSignIn() {
         phase = .signedOut
-        DispatchQueue.global().async { CodexServer.shared.cancelSignIn() }
+        signInPage = nil
+        CodexServer.shared.cancelSignInSoon()
     }
 
     func send() {
         let task = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !task.isEmpty, phase == .ready, deviceUp else { return }
+        guard !task.isEmpty, phase == .ready, deviceUp, !asksForCredits || Self.isStop(task) else { return }
         draft = ""
         asked(task)
     }
@@ -209,7 +252,12 @@ final class AssistantModel: ObservableObject {
     func toggleVoice() { if voice == .off { startVoice() } else { endVoice() } }
 
     private func startVoice() {
-        guard phase == .ready, deviceUp, voice == .off, let place else { return }
+        guard phase == .ready, deviceUp, voice == .off, !asksForCredits, let place else { return }
+        // macOS does not ask twice: where the user said no, its settings are the only way.
+        if AssistantVoice.testSound == nil, [.denied, .restricted].contains(AVCaptureDevice.authorizationStatus(for: .audio)) {
+            add(.problem, "Carryseed may not use the microphone. Allow it in System Settings, then click the microphone again. Typing works without it.", fix: .microphone)
+            return
+        }
         voice = .connecting
         hearing = ""
         lastSound = ProcessInfo.processInfo.systemUptime
@@ -253,20 +301,24 @@ final class AssistantModel: ObservableObject {
             lastSound = ProcessInfo.processInfo.systemUptime
             hearing = ""
             if text.uppercased() == "STOP" { stop() } else { asked(text) }
-        case .ended(let why):
+        case .ended(let why, let fix):
             talk = nil
             voice = .off
             level = 0
             hearing = ""
             quiet?.invalidate()
             quiet = nil
-            if let why { add(.problem, why) }
+            if let why { add(.problem, why, fix: fix); readAllowance() }
         }
     }
 
     /// `done`: for tests (ControlService's `ask`).
     func run(_ task: String, done: ((AssistantRunner.Event, AssistantRunner.Stats) -> Void)? = nil) {
         guard !running else { return }
+        guard !asksForCredits else {
+            done?(.problem("The plan\u{2019}s allowance is used up, and the user has not agreed to use credits.", nil), AssistantRunner.Stats())
+            return
+        }
         running = true
         stopping = false
         add(.task, task)
@@ -284,10 +336,12 @@ final class AssistantModel: ObservableObject {
                             self.add(.answer, text)
                             self.lastSound = ProcessInfo.processInfo.systemUptime
                             self.talk?.report(text)
-                        case .problem(let text):
-                            self.add(.problem, text)
+                        case .note(let text): self.add(.note, text)
+                        case .problem(let text, let fix):
+                            self.lastTask = task
+                            self.add(.problem, text, fix: fix)
                             self.talk?.report(text)
-                            if text.contains("sign in again") { self.phase = .signedOut }
+                            if text == CodexServer.signedOutWords { self.phase = .signedOut }
                         case .stopped: self.add(.note, "Stopped")
                         }
                     }
@@ -298,10 +352,22 @@ final class AssistantModel: ObservableObject {
                 MainActor.assumeIsolated {
                     self.running = false
                     self.stopping = false
-                    self.warm()
+                    self.readAllowance()
+                    if case .problem = how {} else { self.warm() }
                     done?(how, stats)
                 }
             }
+        }
+    }
+
+    private var lastTask: String?
+
+    /// The button under a problem.
+    func fix(_ entry: Entry) {
+        switch entry.fix {
+        case .again: if let lastTask, !running { run(lastTask) }
+        case .microphone: NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")!)
+        case nil: break
         }
     }
 
@@ -377,7 +443,10 @@ private struct AssistantView: View {
         case .signingIn:
             VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Finish signing in in your browser.") }
-                Button("Cancel") { model.cancelSignIn() }
+                HStack {
+                    if let page = model.signInPage { Button("Open the Page Again") { NSWorkspace.shared.open(page) } }
+                    Button("Cancel") { model.cancelSignIn() }
+                }
             }
         case .failed(let why):
             VStack(alignment: .leading, spacing: 12) {
@@ -417,12 +486,31 @@ private struct AssistantView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .onChange(of: model.entries.count) { scroller.scrollTo(-1, anchor: .bottom) }
+                .onChange(of: model.allowance) { scroller.scrollTo(-1, anchor: .bottom) }
                 .onChange(of: model.hearing) { scroller.scrollTo(-1, anchor: .bottom) }
                 .onChange(of: model.running) { scroller.scrollTo(-1, anchor: .bottom) }
             }
             Divider()
+            if case .used(let until, let credits) = model.allowance { usedUp(until, credits) }
             input
         }
+    }
+
+    /// The plan's allowance is used up: what that means, before anything is spent.
+    private func usedUp(_ until: Date?, _ credits: Bool) -> some View {
+        let when = until.map { " until \($0.formatted(.dateTime.weekday().month().day().hour().minute()))" } ?? " for now"
+        return VStack(alignment: .leading, spacing: 6) {
+            Text("Your ChatGPT plan\u{2019}s Codex allowance is used up\(when).").fixedSize(horizontal: false, vertical: true)
+            if model.asksForCredits {
+                Text("Going on takes credits from your OpenAI account.").foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Button("Use Credits") { model.useCredits() }
+            } else if credits {
+                Text("The assistant uses your credits.").foregroundStyle(.secondary)
+            }
+        }
+        .font(.callout)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 12).padding(.top, 10)
     }
 
     private var welcome: some View {
@@ -453,7 +541,13 @@ private struct AssistantView: View {
         case .answer:
             Text(entry.text).textSelection(.enabled).padding(.top, 2)
         case .problem:
-            Label(entry.text, systemImage: "exclamationmark.triangle").foregroundStyle(.orange).textSelection(.enabled)
+            VStack(alignment: .leading, spacing: 6) {
+                Label(entry.text, systemImage: "exclamationmark.triangle").foregroundStyle(.orange).textSelection(.enabled)
+                // (Only under the last one: an older one is behind the user.)
+                if let fix = entry.fix, entry.id == model.entries.last?.id, !model.running {
+                    Button(fix == .again ? "Try Again" : "Open System Settings") { model.fix(entry) }.controlSize(.small)
+                }
+            }
         case .voice:
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Image(systemName: "speaker.wave.2").foregroundStyle(.secondary).accessibilityHidden(true)
@@ -478,7 +572,7 @@ private struct AssistantView: View {
                     .overlay(Circle().stroke(Color.accentColor, lineWidth: 2).scaleEffect(1 + 0.25 * model.level).opacity(model.voice == .on ? 0.7 : 0))
                     .animation(.easeOut(duration: 0.12), value: model.level)
                 }
-                .buttonStyle(.plain).disabled(!model.deviceUp || model.stopping)
+                .buttonStyle(.plain).disabled(!model.deviceUp || model.stopping || model.asksForCredits && !model.running)
                 .help(model.running ? "Stop" : model.voice == .off ? "Start talking" : "Turn the microphone off")
                 .accessibilityLabel(model.running ? "Stop" : model.voice == .off ? "Start talking" : "Turn the microphone off")
                 VStack(alignment: .leading, spacing: 2) {
@@ -496,7 +590,7 @@ private struct AssistantView: View {
                 TextField(model.running ? "Change it" : "Or type", text: $model.draft, axis: .vertical)
                     .textFieldStyle(.plain).lineLimit(1...5).focused($typing)
                     .onSubmit { model.send(); typing = true }
-                    .disabled(!model.deviceUp)
+                    .disabled(!model.deviceUp || model.asksForCredits && !model.running)
                     .accessibilityLabel("What to do on \(model.name)")
                 if !model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     Button { model.send() } label: { Image(systemName: "arrow.up.circle.fill").font(.title3) }
