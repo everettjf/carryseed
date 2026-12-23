@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 500" width="1200" height="500" role="img" aria-labelledby="title desc">
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<title id="title">Say it, and it is done: how the assistant works</title>
+<desc id="desc">You say or type what you want. The assistant beside the device passes it to a Codex of Carryseed's own, which uses OpenAI's models on your ChatGPT plan. It loops: it looks at a picture of the screen and the text on it, picks the next step, taps, swipes, types, presses a key or opens an app, and looks again until it is done, then says so. A change you say midway joins the loop. You stay in charge: stop it by saying stop, the red button or Command-period; it asks before it pays, sends or deletes; Passwords and Wallet are kept from it; it has no tools but the one device and none of your plugins or MCP servers; and it is off until you read what it sends and agree.</desc>
+<defs>
+<linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0d1f1c"/><stop offset=".55" stop-color="#111a2b"/><stop offset="1" stop-color="#1c1430"/></linearGradient>
+<radialGradient id="glow1" cx=".15" cy=".1" r=".6"><stop offset="0" stop-color="#2dd4bf" stop-opacity=".16"/><stop offset="1" stop-color="#2dd4bf" stop-opacity="0"/></radialGradient>
+<radialGradient id="glow2" cx=".9" cy=".95" r=".6"><stop offset="0" stop-color="#f472b6" stop-opacity=".14"/><stop offset="1" stop-color="#f472b6" stop-opacity="0"/></radialGradient>
+<linearGradient id="kern" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#fb923c" stop-opacity=".30"/><stop offset="1" stop-color="#f472b6" stop-opacity=".26"/></linearGradient>
+<linearGradient id="kernS" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#fb923c"/><stop offset="1" stop-color="#f472b6"/></linearGradient>
+<linearGradient id="ios" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#a78bfa" stop-opacity=".26"/><stop offset="1" stop-color="#60a5fa" stop-opacity=".20"/></linearGradient>
+<linearGradient id="iosS" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#a78bfa"/><stop offset="1" stop-color="#60a5fa"/></linearGradient>
+<linearGradient id="cpu" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#4ade80" stop-opacity=".24"/><stop offset="1" stop-color="#2dd4bf" stop-opacity=".18"/></linearGradient>
+<linearGradient id="cpuS" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#4ade80"/><stop offset="1" stop-color="#2dd4bf"/></linearGradient>
+<marker id="a-a78bfa" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#a78bfa"/></marker><marker id="a-fb923c" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#fb923c"/></marker><marker id="a-f472b6" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#f472b6"/></marker><marker id="a-60a5fa" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#60a5fa"/></marker><marker id="a-4ade80" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#4ade80"/></marker><marker id="a-2dd4bf" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#2dd4bf"/></marker><marker id="a-facc15" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#facc15"/></marker>
+</defs>
+<rect width="1200" height="500" rx="28" fill="url(#bg)"/>
+<rect width="1200" height="500" rx="28" fill="url(#glow1)"/>
+<rect width="1200" height="500" rx="28" fill="url(#glow2)"/>
+<text x="48" y="66" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="30" font-weight="700" fill="#f3f7f5">Say it, and it is done</text><text x="48" y="96" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16" font-weight="400" fill="#9db5ad">How the assistant (0.11, beta) gets from your words to a tap on the device.</text>
+<rect x="32" y="124" width="1136" height="82" rx="18" fill="#a78bfa10" stroke="#a78bfa" stroke-opacity=".85" stroke-width="1.5"/>
+<text x="52" y="171.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#f3f7f5" text-anchor="start">You</text>
+<rect x="160" y="146" width="163" height="36" rx="18.0" fill="#a78bfa26" stroke="#a78bfa" stroke-opacity=".85" stroke-width="1.2"/>
+<text x="241.5" y="169.04" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="500" fill="#f3f7f5" text-anchor="middle">say it, or type it</text>
+<line x1="328" y1="164" x2="352" y2="164" stroke="#a78bfa" stroke-width="2" stroke-linecap="round" marker-end="url(#a-a78bfa)"/>
+<rect x="357" y="146" width="260" height="36" rx="18.0" fill="#fb923c26" stroke="#fb923c" stroke-opacity=".85" stroke-width="1.2"/>
+<text x="487.0" y="169.04" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="500" fill="#f3f7f5" text-anchor="middle">the assistant beside the device</text>
+<line x1="622" y1="164" x2="646" y2="164" stroke="#fb923c" stroke-width="2" stroke-linecap="round" marker-end="url(#a-fb923c)"/>
+<rect x="651" y="146" width="185" height="36" rx="18.0" fill="#f472b626" stroke="#f472b6" stroke-opacity=".85" stroke-width="1.2"/>
+<text x="743.5" y="169.04" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="500" fill="#f3f7f5" text-anchor="middle">Carryseed’s own Codex</text>
+<line x1="841" y1="164" x2="865" y2="164" stroke="#f472b6" stroke-width="2" stroke-linecap="round" marker-end="url(#a-f472b6)"/>
+<rect x="870" y="146" width="237" height="36" rx="18.0" fill="#60a5fa26" stroke="#60a5fa" stroke-opacity=".85" stroke-width="1.2"/>
+<text x="988.5" y="169.04" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="500" fill="#f3f7f5" text-anchor="middle">OpenAI, on your ChatGPT plan</text>
+<rect x="32" y="222" width="1136" height="100" rx="18" fill="#2dd4bf10" stroke="#2dd4bf" stroke-opacity=".85" stroke-width="1.5"/>
+<text x="52" y="278.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#f3f7f5" text-anchor="start">Its loop</text>
+<rect x="160" y="236" width="363" height="34" rx="17.0" fill="#2dd4bf26" stroke="#2dd4bf" stroke-opacity=".85" stroke-width="1.2"/>
+<text x="341.5" y="258.04" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="500" fill="#f3f7f5" text-anchor="middle">look: a picture of the screen, the text on it</text>
+<line x1="528" y1="253" x2="552" y2="253" stroke="#2dd4bf" stroke-width="2" stroke-linecap="round" marker-end="url(#a-2dd4bf)"/>
+<rect x="557" y="236" width="163" height="34" rx="17.0" fill="#4ade8026" stroke="#4ade80" stroke-opacity=".85" stroke-width="1.2"/>
+<text x="638.5" y="258.04" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="500" fill="#f3f7f5" text-anchor="middle">pick the next step</text>
+<line x1="725" y1="253" x2="749" y2="253" stroke="#4ade80" stroke-width="2" stroke-linecap="round" marker-end="url(#a-4ade80)"/>
+<rect x="754" y="236" width="297" height="34" rx="17.0" fill="#60a5fa26" stroke="#60a5fa" stroke-opacity=".85" stroke-width="1.2"/>
+<text x="902.5" y="258.04" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="500" fill="#f3f7f5" text-anchor="middle">tap, swipe, type, a key, open an app</text>
+<text x="160" y="300" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="400" fill="#9db5ad" text-anchor="start">…and look again, until it is done; then it says so, aloud if you talked. A change you say midway joins the loop where it is.</text>
+<rect x="32" y="338" width="1136" height="128" rx="18" fill="#facc1510" stroke="#facc15" stroke-opacity=".85" stroke-width="1.5"/>
+<text x="52" y="408.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#f3f7f5" text-anchor="start"><tspan x="52" dy="-10">You stay</tspan><tspan x="52" dy="20">in charge</tspan></text>
+<rect x="160" y="356" width="297" height="36" rx="18.0" fill="#facc1526" stroke="#facc15" stroke-opacity=".85" stroke-width="1.2"/>
+<text x="308.5" y="379.04" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="500" fill="#f3f7f5" text-anchor="middle">Stop: say “stop”, the red button, ⌘.</text>
+<rect x="469" y="356" width="304" height="36" rx="18.0" fill="#fb923c26" stroke="#fb923c" stroke-opacity=".85" stroke-width="1.2"/>
+<text x="621.0" y="379.04" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="500" fill="#f3f7f5" text-anchor="middle">asks before it pays, sends or deletes</text>
+<rect x="785" y="356" width="252" height="36" rx="18.0" fill="#f472b626" stroke="#f472b6" stroke-opacity=".85" stroke-width="1.2"/>
+<text x="911.0" y="379.04" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="500" fill="#f3f7f5" text-anchor="middle">Passwords, Wallet kept from it</text>
+<rect x="160" y="408" width="237" height="36" rx="18.0" fill="#60a5fa26" stroke="#60a5fa" stroke-opacity=".85" stroke-width="1.2"/>
+<text x="278.5" y="431.04" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="500" fill="#f3f7f5" text-anchor="middle">no tools but this one device</text>
+<rect x="409" y="408" width="282" height="36" rx="18.0" fill="#a78bfa26" stroke="#a78bfa" stroke-opacity=".85" stroke-width="1.2"/>
+<text x="550.0" y="431.04" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="500" fill="#f3f7f5" text-anchor="middle">no plugins or MCP servers of yours</text>
+<rect x="703" y="408" width="341" height="36" rx="18.0" fill="#4ade8026" stroke="#4ade80" stroke-opacity=".85" stroke-width="1.2"/>
+<text x="873.5" y="431.04" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="500" fill="#f3f7f5" text-anchor="middle">off until you read what it sends and agree</text>
+</svg>

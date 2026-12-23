@@ -1,60 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import React, { useState } from 'react';
+import React from 'react';
 import Link from '@docusaurus/Link';
 import Layout from '@theme/Layout';
 import CodeBlock from '@theme/CodeBlock';
+import YouTube from '@site/src/components/YouTube';
 import videos from '@site/src/data/videos';
 import styles from './index.module.css';
 
 const github = 'https://github.com/everettjf/carryseed';
-
-// A YouTube video that loads only when played: until then, its thumbnail and no YouTube request.
-function Video({ id, title, vertical }) {
-  const [playing, setPlaying] = useState(false);
-  const poster = vertical ? 'oardefault' : 'hqdefault';
-  return (
-    <figure className={vertical ? `${styles.video} ${styles.vertical}` : styles.video}>
-      <div className={styles.frame}>
-        {playing ? (
-          <iframe
-            src={`https://www.youtube-nocookie.com/embed/${id}?autoplay=1&rel=0`}
-            title={title}
-            allow="autoplay; encrypted-media; picture-in-picture; fullscreen"
-            allowFullScreen
-          />
-        ) : (
-          <button type="button" className={styles.poster} onClick={() => setPlaying(true)} aria-label={`Play: ${title}`}>
-            <img src={`https://i.ytimg.com/vi/${id}/${poster}.jpg`} alt="" loading="lazy" />
-            <span className={styles.play} aria-hidden="true" />
-          </button>
-        )}
-      </div>
-      <figcaption>{title}</figcaption>
-    </figure>
-  );
-}
-
-// A Short goes beside the title; anything else is listed below it.
-const heroVideo = videos[0]?.vertical ? videos[0] : null;
-const listed = heroVideo ? videos.slice(1) : videos;
-
-function Videos() {
-  if (listed.length === 0) return null;
-  const [first, ...rest] = listed;
-  return (
-    <section className={styles.section} id="videos">
-      <h2>See it run</h2>
-      <Video {...first} />
-      {rest.length > 0 && (
-        <div className={styles.videoGrid}>
-          {rest.map((v) => (
-            <Video key={v.id} {...v} />
-          ))}
-        </div>
-      )}
-    </section>
-  );
-}
 
 const features = [
   {
@@ -68,22 +21,6 @@ const features = [
   {
     title: 'Your own apps',
     text: 'Drop an unencrypted .ipa on the window to install it. A Mac window with touch, pinch, keyboard, buttons, sound and landscape.',
-  },
-  {
-    title: 'Packages and tweaks',
-    text: 'Off until you turn it on: the Irisin package manager (Sileo on devices set up before 0.10) with Procursus packages, rootless or RootHide, and tweaks loaded with ElleKit, with RootHide only into the apps you pick.',
-  },
-  {
-    title: 'More than iPhones',
-    text: 'An iPhone 14, an iPhone 18 Pro, an iPhone Duo that folds, iPads, an Apple Watch, an Apple TV 4K, an Apple Vision Pro and an Apple HomeView, each in a window of its own and several at a time, as far as your Mac’s memory goes.',
-  },
-  {
-    title: 'A place to develop tweaks',
-    text: 'Build a tweak on the Mac and one command puts it into iOS, restarts SpringBoard and tells you seven seconds later whether it loaded. A tweak that crashes SpringBoard is taken out again, and carryseed log reads what SpringBoard and apps print. By hand or by your agent: with the mtweak skill from Modern Tweaks (mtweak.dev), you open an app’s page and say what should change.',
-  },
-  {
-    title: 'Developer tools on the device',
-    text: 'The open-source IDE Apelin builds a tweak inside iOS, and a terminal, a process viewer and a file manager install from Irisin. carryseed forward joins a port of the Mac to one in the device, so ssh and scp reach it, carryseed crash says why a process died, and carryseed stacks where one hangs.',
   },
 ];
 
@@ -114,15 +51,36 @@ export default function Home() {
   return (
     <Layout description="Run unmodified iOS user space on an Apple Silicon Mac without CPU emulation.">
       <header className={styles.hero}>
-        <div className={heroVideo ? `${styles.container} ${styles.heroGrid}` : styles.container}>
+        <div className={`${styles.container} ${styles.heroGrid}`}>
           <div>
           <h1 className={styles.title}>
             <img src="/favicon.svg" alt="" />
             Carryseed
           </h1>
           <p className={styles.tagline}>
-            Run the user space of an unmodified iOS on an Apple Silicon Mac. No CPU emulation.
+            Apple’s unmodified iOS, iPadOS, tvOS and visionOS on an Apple Silicon Mac, each device in a window. No CPU
+            emulation.
           </p>
+          <ul className={styles.three}>
+            <li>
+              <a href="#devices">
+                <strong>Every Apple device</strong>
+                <span>iPhone, iPad, Apple TV, Vision Pro, Watch</span>
+              </a>
+            </li>
+            <li>
+              <a href="#tweaks">
+                <strong>Develop tweaks</strong>
+                <span>without a jailbroken phone</span>
+              </a>
+            </li>
+            <li>
+              <a href="#ai">
+                <strong>Say it, AI does it</strong>
+                <span>Skydive-style, on your Mac</span>
+              </a>
+            </li>
+          </ul>
           <div className={styles.actions}>
             <Link className="button button--primary button--lg" href={`${github}/releases/latest`}>
               Download for Mac
@@ -142,14 +100,55 @@ export default function Home() {
             </p>
           </div>
           </div>
-          {heroVideo && <Video {...heroVideo} />}
+          <YouTube {...videos.hero} />
         </div>
       </header>
       <main className={styles.container}>
-        <Videos />
+        <section className={styles.section} id="devices">
+          <h2>Every Apple device, in a window on your Mac</h2>
+          <p>
+            An iPhone 14, an iPhone 18 Pro, an iPhone Duo that folds, iPads, an Apple Watch, an Apple TV 4K, an Apple
+            Vision Pro and an Apple HomeView, each from Apple’s own firmware and in a window of its own, several at a
+            time as far as your Mac’s memory goes. Touch with the mouse and trackpad, type with the keyboard, turn it,
+            fold it, use the TV’s remote or the Vision Pro’s Digital Crown.
+          </p>
+          <div className={styles.pair}>
+            <figure>
+              <img src="/img/blog/tv-home.jpg" width="1100" height="618" loading="lazy" alt="The tvOS Home Screen of an Apple TV 4K in Carryseed" />
+              Apple TV 4K
+            </figure>
+            <figure>
+              <img src="/img/blog/vision-home.jpg" width="1000" height="645" loading="lazy" alt="The visionOS Home View of an Apple Vision Pro in Carryseed" />
+              Apple Vision Pro
+            </figure>
+          </div>
+        </section>
+        <section className={styles.section} id="tweaks">
+          <h2>A place to develop tweaks, without a jailbroken phone</h2>
+          <p>
+            Build a tweak on the Mac, and one command puts it into a device, restarts SpringBoard and tells you seven
+            seconds later whether it loaded. A tweak that crashes SpringBoard is taken out again, and the logs and crash
+            reports come to the Mac. Packages are off until you turn them on: the Irisin package manager with Procursus
+            packages, rootless or RootHide, tweaks loaded with ElleKit, and on the device itself the IDE Apelin, a
+            terminal and ssh.
+          </p>
+          <CodeBlock language="bash">{`carryseed tweak setup
+carryseed tweak install file=LockText.dylib`}</CodeBlock>
+          <YouTube {...videos.tweaks} />
+          <p className={styles.more}>
+            <Link to="/docs/tweak-development/">Develop a tweak</Link> · With your agent:{' '}
+            <Link href="https://mtweak.dev/">Modern Tweaks</Link>, where you open an app’s page and say what should
+            change.
+          </p>
+        </section>
         <section className={styles.section} id="ai">
-          <h2>Let AI work the device</h2>
-          <p>Two ways, both off until you turn them on. Either way you see each action on the window, can stop it at any moment, and are asked before it pays, sends or deletes.</p>
+          <h2>Say it, and AI does it</h2>
+          <p>
+            Skydive-style, for every device on your Mac. Tell the assistant beside a device what you want, or let your own
+            agent drive it. Either way it is off until you turn it on, you see each action on the window, can stop it at
+            any moment, and are asked before it pays, sends or deletes.
+          </p>
+          <YouTube {...videos.assistant} />
           <div className={styles.ways}>
             <div className={styles.way}>
               <h3>
@@ -180,17 +179,9 @@ export default function Home() {
               <Link to="/docs/agents/">Tools, settings and safeguards</Link>
             </div>
           </div>
-          <img
-            className={styles.shot}
-            src="/img/assistant.png"
-            width="1396"
-            height="1824"
-            loading="lazy"
-            alt="An iPhone 14 in Carryseed in Dark Mode, and beside it the assistant’s window: the request, each step it took, and its answer."
-          />
         </section>
         <section className={styles.section}>
-          <h2>What it runs</h2>
+          <h2>And also</h2>
           <div className={styles.features}>
             {features.map((f) => (
               <div key={f.title} className={styles.feature}>

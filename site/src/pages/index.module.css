@@ -159,103 +159,9 @@
   font-weight: 600;
 }
 
-.video {
-  margin: 0 0 1.5rem;
-}
-
-.video figcaption {
-  margin-top: 0.5rem;
-  font-weight: 600;
-}
-
-.frame {
-  position: relative;
-  aspect-ratio: 16 / 9;
-  overflow: hidden;
-  border-radius: 1rem;
-  background: #000;
-}
-
-.frame iframe,
-.poster,
-.poster img {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  border: 0;
-}
-
-.poster {
-  padding: 0;
-  cursor: pointer;
-  background: none;
-}
-
-.poster img {
-  object-fit: cover;
-}
-
-.play {
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  width: 4.5rem;
-  height: 4.5rem;
-  margin: -2.25rem 0 0 -2.25rem;
-  border-radius: 50%;
-  background: rgb(0 0 0 / 65%);
-  transition: background 0.15s;
-}
-
-.play::after {
-  content: '';
-  position: absolute;
-  top: 50%;
-  left: 54%;
-  border-style: solid;
-  border-width: 0.85rem 0 0.85rem 1.4rem;
-  border-color: transparent transparent transparent #fff;
-  transform: translate(-50%, -50%);
-}
-
-.poster:hover .play,
-.poster:focus-visible .play {
-  background: var(--ifm-color-primary);
-}
-
-.vertical {
-  width: 100%;
-  max-width: 16rem;
-  margin: 0 auto;
-}
-
-.vertical .frame {
-  aspect-ratio: 9 / 16;
-}
-
-.vertical figcaption {
-  font-size: 0.9rem;
-  text-align: center;
-}
-
-.videoGrid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
-  gap: 1.5rem;
-}
-
-.videoGrid .video {
-  margin: 0;
-}
-
 @media (max-width: 52rem) {
   .hero {
     padding-top: 2rem;
-  }
-
-  .vertical {
-    max-width: 13rem;
   }
 
   .section {
@@ -326,10 +232,72 @@
   vertical-align: middle;
 }
 
-.shot {
+/* Under the tagline: the three things, each a link to its part of the page. */
+.three {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.75rem;
+  margin: 0 0 1.5rem;
+  padding: 0;
+  list-style: none;
+}
+
+.three a {
+  display: block;
+  height: 100%;
+  padding: 0.75rem 0.9rem;
+  border: 1px solid var(--ifm-color-emphasis-300);
+  border-radius: 0.8rem;
+  color: inherit;
+  text-decoration: none;
+  transition: border-color 0.15s;
+}
+
+.three a:hover {
+  border-color: var(--ifm-color-primary);
+}
+
+.three strong {
+  display: block;
+  color: var(--ifm-color-primary);
+}
+
+.three span {
+  font-size: 0.85rem;
+  color: var(--ifm-color-emphasis-700);
+}
+
+@media (max-width: 40rem) {
+  .three {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* Two pictures side by side, one above the other on a phone. */
+.pair {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
+  gap: 1rem;
+  margin: 1.5rem 0 0;
+}
+
+.pair figure {
+  margin: 0;
+  font-size: 0.85rem;
+  color: var(--ifm-color-emphasis-700);
+  text-align: center;
+}
+
+.pair img {
   display: block;
   width: 100%;
-  max-width: 30rem;
   height: auto;
-  margin: 2rem auto 0;
+  aspect-ratio: 16 / 10;
+  object-fit: cover;
+  margin-bottom: 0.4rem;
+  border-radius: 0.8rem;
+}
+
+.more {
+  margin-top: 1rem;
 }

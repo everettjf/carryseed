@@ -40,3 +40,7 @@
 .cs-pair.cs-wide { max-width: 100%; }
 .cs-pair.cs-wide img { border-radius: 10px; }
 @media (max-width: 600px) { .cs-pair.cs-wide { grid-template-columns: 1fr; } }
+/* One picture on its own, with its caption. */
+.cs-one, .cs-narrow { margin: 0 auto 1.5rem; font-size: 0.85rem; color: var(--ifm-color-emphasis-700); text-align: center; }
+.cs-one img, .cs-narrow img { display: block; width: 100%; border-radius: 10px; margin-bottom: 6px; }
+.cs-narrow { max-width: 300px; }

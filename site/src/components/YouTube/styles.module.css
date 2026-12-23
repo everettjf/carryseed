@@ -1,0 +1,86 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+.video {
+  margin: 0 0 1.5rem;
+}
+
+.video figcaption {
+  margin-top: 0.5rem;
+  font-weight: 600;
+}
+
+.frame {
+  position: relative;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  border-radius: 1rem;
+  background: #000;
+}
+
+.frame iframe,
+.poster,
+.poster img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+}
+
+.poster {
+  padding: 0;
+  cursor: pointer;
+  background: none;
+}
+
+.poster img {
+  object-fit: cover;
+}
+
+.play {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 4.5rem;
+  height: 4.5rem;
+  margin: -2.25rem 0 0 -2.25rem;
+  border-radius: 50%;
+  background: rgb(0 0 0 / 65%);
+  transition: background 0.15s;
+}
+
+.play::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 54%;
+  border-style: solid;
+  border-width: 0.85rem 0 0.85rem 1.4rem;
+  border-color: transparent transparent transparent #fff;
+  transform: translate(-50%, -50%);
+}
+
+.poster:hover .play,
+.poster:focus-visible .play {
+  background: var(--ifm-color-primary);
+}
+
+.vertical {
+  width: 100%;
+  max-width: 16rem;
+  margin: 0 auto;
+}
+
+.vertical .frame {
+  aspect-ratio: 9 / 16;
+}
+
+.vertical figcaption {
+  font-size: 0.9rem;
+  text-align: center;
+}
+
+@media (max-width: 52rem) {
+  .vertical {
+    max-width: 13rem;
+  }
+}

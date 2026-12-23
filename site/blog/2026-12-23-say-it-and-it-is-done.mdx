@@ -1,0 +1,130 @@
+---
+title: "Carryseed 0.11: a Skydive-style assistant for the iPhone on your Mac"
+slug: say-it-and-it-is-done
+authors: [everett]
+tags: [release, assistant, agents]
+date: 2026-12-23T08:00:00Z
+---
+
+{/* SPDX-License-Identifier: GPL-3.0-or-later */}
+
+import YouTube from '@site/src/components/YouTube';
+
+Until now an AI could drive a device in Carryseed only from outside: you connected Claude Code,
+Codex or another agent over MCP and asked it there. Since 0.11 the device has one of its own. Open
+it next to the window, say what you want, and watch it happen on the screen: Skydive-style, on an
+iPhone, iPad or any other device running in a window on your Mac.
+
+<figure className="cs-one">
+  <img src="/img/blog/assistant-duo-dark.jpg" alt="An iPhone Duo in Carryseed with the assistant beside it: Turn on Dark Mode, the steps it took, and Dark Mode is on" />
+  <figcaption>"Turn on Dark Mode." Eight steps later the iPhone Duo is dark, and the assistant says so.</figcaption>
+</figure>
+
+{/* truncate */}
+
+<YouTube id="SwGm5Vxd9Fo" title="Two minutes of it: an iPhone Duo, an iPhone 18 Pro and an iPad Air, typed to and talked to" />
+
+## Say it, and it is done
+
+Click the sparkles button at the top of a device's window (or press Command-K). A panel opens beside
+it. Type what you want, or click the microphone and say it. The assistant opens the apps, taps and
+types while you watch, and lists each step as it goes. When it is done it tells you, aloud if you
+talked.
+
+<div className="cs-pair cs-wide">
+  <figure>
+    <img src="/img/blog/assistant-duo-working.jpg" alt="The assistant searching Settings for Dark Mode on an iPhone Duo" />
+    <figcaption>Working: it searched Settings and is about to tap Dark.</figcaption>
+  </figure>
+  <figure>
+    <img src="/img/blog/assistant-duo-calc.jpg" alt="The Calculator on an iPhone Duo showing 3,648, the answer to 48 times 76" />
+    <figcaption>"What is 48 times 76? Use the Calculator." 3,648, in ten seconds.</figcaption>
+  </figure>
+</div>
+
+It does not need to know an app before. Each step it looks at the screen, picks what to do next,
+does it, and looks again. So the same words work on an iPhone Duo, an iPhone 18 Pro or an iPad, in
+whatever language the device is set to, and in yours, which need not be the same.
+
+## Change your mind, or stop
+
+Talking to it is not a one-shot command. While it works, you can still talk to it. Say "set an alarm
+for seven thirty", and while it is in the Clock app, "actually, make it eight". It goes on from where
+it is and sets eight. Say "stop" and it stops at once, in the middle of a step if need be. The red
+button and Command-period do the same.
+
+<div className="cs-pair">
+  <figure>
+    <img src="/img/blog/assistant-alarm.jpg" alt="Clock on an iPhone 18 Pro with an 8:00 AM alarm, and the conversation that changed it from 7:30" />
+    <figcaption>Asked for 7:30, told "make it 8" on the way: the alarm is at 8:00.</figcaption>
+  </figure>
+  <figure>
+    <img src="/img/blog/assistant-stop.jpg" alt="Settings on an iPad Air, the About page half read, and the assistant showing Stopped" />
+    <figcaption>"Stop." It was reading the About page; it stopped there.</figcaption>
+  </figure>
+</div>
+
+It also remembers the conversation, so "and now turn it off again" works, and it answers questions:
+ask "which version is this?" and it looks, and says.
+
+## Longer tasks
+
+A short task takes 5 to 10 seconds. One that crosses apps or reads long pages takes 10 to 30.
+
+<div className="cs-pair">
+  <figure>
+    <img src="/img/blog/assistant-maps.jpg" alt="Maps on an iPhone 18 Pro showing the Golden Gate Bridge" />
+    <figcaption>"Find the Golden Gate Bridge in Maps": 10 seconds.</figcaption>
+  </figure>
+  <figure>
+    <img src="/img/blog/assistant-note.jpg" alt="A new note on an iPad Air: the Eiffel Tower's height, found in Safari" />
+    <figcaption>"Look up how tall the Eiffel Tower is in Safari, then save the answer in a new note": 32 seconds.</figcaption>
+  </figure>
+</div>
+
+## How it works
+
+[![Say it, and it is done: you, the assistant, Carryseed's own Codex and OpenAI; its loop of looking and acting; and where you stay in charge](/diagrams/assistant-loop.svg)](pathname:///diagrams/assistant-loop.svg)
+
+The thinking is done by OpenAI's models, on your own ChatGPT plan. Carryseed has no server, and no
+API key to buy: the assistant uses the sign-in that the ChatGPT app or Codex already has on your Mac
+(since 0.11.1). It runs them in a Codex of Carryseed's own that shares that sign-in and nothing else.
+None of your plugins, MCP servers or settings are loaded, and its only tools are the taps and keys of
+the one device in front of it. It cannot reach your Mac.
+
+The taps go through the same path an outside agent uses, so everything that keeps you in charge there
+holds here too. You see each action on the device, your own touch comes first, and before a control
+that reads like paying, sending or deleting, Carryseed stops and asks you on the device's window.
+Passwords and Wallet are kept from it to begin with (Settings > Agents).
+
+## Turn it on
+
+It is off, and nothing of it runs until you agree. The first time you open it, it says what it sends
+and to whom:
+
+<figure className="cs-narrow">
+  <img src="/img/blog/assistant-consent.jpg" alt="The assistant's first page beside an iPhone 18 Pro: what it does, what it sends, and Continue" />
+  <figcaption>Read it, then Continue. That is all.</figcaption>
+</figure>
+
+- **What you need:** the ChatGPT app for the Mac or the Codex command, signed in, on a plan that
+  includes Codex. If you use either already, there is nothing to set up.
+- **What it sends:** while a task runs, pictures of that device's screen and what you asked; while
+  the microphone is on, your voice. Both go to OpenAI, under your account. Carryseed keeps no
+  pictures and no sound.
+- **Turn it off** in Settings > Agents.
+
+## A beta
+
+It gets things wrong at times, so look at the screen before you rely on what it says. Games and
+anything that needs quick reactions are too fast for it. It uses your plan's allowance, for the time
+the microphone is on as well. It works on the iPhones, iPads, Apple TV, Apple Vision Pro and Apple
+HomeView; an Apple Watch does not have it yet. Tell us how it goes on
+[GitHub](https://github.com/everettjf/carryseed/issues).
+
+Since 0.11.0, three small releases followed: 0.11.1 uses your Mac's sign-in instead of one of its own,
+0.11.2 moves the panel out from under a device window that grows (an iPhone Duo unfolding), and 0.11.3
+keeps a new device's firmware download going on a network that cuts replies short.
+
+To let your own agent operate a device instead, see [Agents](/docs/agents); the whole assistant guide
+is [here](/docs/assistant). Install or update with `brew upgrade --cask carryseed`.
