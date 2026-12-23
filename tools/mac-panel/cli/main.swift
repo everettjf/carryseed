@@ -15,7 +15,7 @@
 
 import Foundation
 
-let serverVersion = "0.11.4"
+let serverVersion = "0.11.5"
 
 var socketPath: String {
     if let path = ProcessInfo.processInfo.environment["CARRYSEED_CONTROL_SOCKET"], !path.isEmpty { return path }
@@ -402,6 +402,8 @@ func usage() -> Never {
       screen [out=FILE] [image=false] [text=false]
       apps
       wait text=TEXT [gone=true] [timeout=SECONDS]
+      records                                   what the app's own assistant did, the newest first,
+                                                each with its page (where the user keeps records)
     Acting (needs "Let agents control devices" too):
       tap x=X y=Y | text=TEXT [index=N] [frame=N] [count=2]     count 2: a double tap
       press x=X y=Y [duration=SECONDS]

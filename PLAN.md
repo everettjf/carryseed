@@ -867,6 +867,7 @@ GitHub 现状（2026-12-20）：没有开着的 issue、PR 和讨论；最近 12
      0.11.2（build 124）：设备窗口变宽（Duo 展开、设备横过来）盖住助手面板时，面板重新挪到窗口旁边。
      0.11.3（build 125）：下载固件时读取文件目录的小请求被网络中途切断，也会接着读，不再让设置整个失败。
      0.11.4（build 126）：助手出故障时说清楚怎么了、怎么办：连不上 OpenAI（25 秒后放弃，给“Try Again”）、额度用完、登录失效、Codex 太旧或中途退出、麦克风没授权、语音连不上。套餐额度用完、OpenAI 改扣账号点数时，先问用户，同意之前不发任何请求。`tests/assistant/` 用假的 Codex、假的语音对端和 `say` 生成的声音把这些故障跑一遍，不用模型和账号。
+     0.11.5（build 127）：助手的操作记录，默认关（Settings > Agents）。每个任务一个文件夹：`record.html`（每步、动手前的画面、点在哪里，图都在页面里，可以直接发给别人）和 `record.json`；只存本机，留最近 50 个，可以全部删除；不让 agent 看的 App 没有画面。`carryseed records` 列出。
      安全：Codex 用 Carryseed 自己的 CODEX_HOME。实测用户自己的 Codex 里的 MCP 服务器（node_repl、rea）能读文件、跑命令，逐个关不可靠；启动前查 MCP 列表为空，模型一用工具就中断。
      实测（iPhone 14，M6，普通档）：8 个简单任务中位 7.3 秒，14 个较难的 15.2 秒，44 遍都做成（一遍判定误报）；中途改口、喊停、朗读结果用合成语音测过。
    - 同版 Apple TV：`open`、粘贴和开发命令能用了（idroid-installd、idroid-dns 的 tvOS 版），Home 回主屏幕（TV 按钮设置默认 Home Screen），遥控器加 App Switcher、Control Center（`key count=2` / `duration=1`），13 个 App 都点过。

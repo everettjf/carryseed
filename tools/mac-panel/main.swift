@@ -2467,6 +2467,14 @@ private final class SettingsTabs: NSTabViewController {
         own.toolTip = "The sparkles button of a device\u{2019}s window. While a task runs, pictures of that device\u{2019}s screen and the text on them go to OpenAI"
         let fast = NSButton(checkboxWithTitle: "Answer faster (uses more of your ChatGPT plan)", target: self, action: #selector(toggleAssistant(_:)))
         fast.identifier = NSUserInterfaceItemIdentifier(CodexServer.fastKey)
+        let record = NSButton(checkboxWithTitle: "Keep a record of its tasks, with pictures, on this Mac", target: self, action: #selector(toggleAssistant(_:)))
+        record.identifier = NSUserInterfaceItemIdentifier(AssistantRecord.enabledKey)
+        record.toolTip = "Each step and the screen before it, to look over afterwards. The newest \(AssistantRecord.kept) are kept; they go nowhere by themselves"
+        let showRecords = NSButton(title: "Show in Finder", target: self, action: #selector(showAssistantRecords))
+        let deleteRecords = NSButton(title: "Delete All\u{2026}", target: self, action: #selector(deleteAssistantRecords(_:)))
+        for button in [showRecords, deleteRecords] { button.controlSize = .small; button.font = .systemFont(ofSize: NSFont.smallSystemFontSize) }
+        let records = NSStackView(views: [showRecords, deleteRecords])
+        records.spacing = 8
         let stands = NSTextField(wrappingLabelWithString: "")
         let line = NSBox()
         line.boxType = .separator
@@ -2513,17 +2521,36 @@ private final class SettingsTabs: NSTabViewController {
             label.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         }
         for view in [stands, how, path, note, status, keepLabel, keep, stop] { view.widthAnchor.constraint(equalToConstant: 360).isActive = true }
-        let content = column([own, stands, fast, line, see, act, askRow, keepLabel, keep, stop, how, path, note, status], spacing: 8)
+        let content = column([own, stands, fast, record, records, line, see, act, askRow, keepLabel, keep, stop, how, path, note, status], spacing: 8)
         content.alignment = .leading
-        addTab("Agents", symbol: "wand.and.sparkles", content: content, height: 500)
-        assistantControls = (own, fast, stands)
+        addTab("Agents", symbol: "wand.and.sparkles", content: content, height: 560)
+        assistantControls = (own, fast, stands, record, deleteRecords)
         agentControls = (see, act, status)
         refreshAgents()
     }
 
     private var agentControls: (see: NSButton, act: NSButton, status: NSTextField)?
 
-    private var assistantControls: (own: NSButton, fast: NSButton, stands: NSTextField)?
+    private var assistantControls: (own: NSButton, fast: NSButton, stands: NSTextField, record: NSButton, delete: NSButton)?
+
+    @objc private func showAssistantRecords() {
+        try? FileManager.default.createDirectory(at: AssistantRecord.folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        NSWorkspace.shared.open(AssistantRecord.folder)
+    }
+
+    @objc private func deleteAssistantRecords(_ sender: NSButton) {
+        guard let window = sender.window else { return }
+        let alert = NSAlert()
+        alert.messageText = "Delete all \(AssistantRecord.all().count) records?"
+        alert.informativeText = "The assistant\u{2019}s records on this Mac are deleted. This cannot be undone."
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Delete").hasDestructiveAction = true
+        alert.beginSheetModal(for: window) { response in
+            guard response == .alertSecondButtonReturn else { return }
+            AssistantRecord.deleteAll()
+            self.refreshAgents()
+        }
+    }
 
     @objc private func toggleAssistant(_ sender: NSButton) {
         guard let key = sender.identifier?.rawValue else { return }
@@ -2539,6 +2566,9 @@ private final class SettingsTabs: NSTabViewController {
             assistantControls.own.state = AssistantModel.consented ? .on : .off
             assistantControls.fast.state = UserDefaults.standard.bool(forKey: CodexServer.fastKey) ? .on : .off
             assistantControls.fast.isEnabled = AssistantModel.consented
+            assistantControls.record.state = AssistantRecord.enabled ? .on : .off
+            assistantControls.record.isEnabled = AssistantModel.consented
+            assistantControls.delete.isEnabled = !AssistantRecord.all().isEmpty
             assistantControls.stands.stringValue = !AssistantModel.consented
                 ? "Off. Turned on, it uses this Mac\u{2019}s ChatGPT sign-in, and pictures of a device\u{2019}s screen go to OpenAI while a task runs there. Open it with the sparkles button of a device\u{2019}s window."
                 : CodexServer.signIn == .own ? "On, with a ChatGPT sign-in of its own."
@@ -3742,7 +3772,7 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
     }
 
     // The assistant (AssistantPanel.swift): made when it is first asked for.
-    private var assistant: AssistantPanel?
+    fileprivate(set) var assistant: AssistantPanel?
     private var assistantPanel: AssistantPanel {
         if let assistant { return assistant }
         let model = vm.device.model
@@ -5173,6 +5203,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, HomeWindowDele
                        done: @escaping (AssistantRunner.Event, AssistantRunner.Stats) -> Void) -> Bool {
         controllers[id]?.ask(task, show: show, done: done) ?? false
     }
+
+    func controlRecord(_ id: String) -> URL? { controllers[id]?.assistant?.model.record }
 
     func controlStoppedChanged() {
         let stopped = ControlService.shared.stopped

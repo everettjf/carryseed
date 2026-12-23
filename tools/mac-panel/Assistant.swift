@@ -802,8 +802,10 @@ private final class AssistantHands {
     private(set) var proved = false  // the device showed what a planned `done` waited for
     private var before: ScreenLook?  // the screen just before the last action
     private var risk: String?        // what the model says of the next action
+    private let record: AssistantRecord?
 
-    init(device: String, feed: ScreenFeed, cancelled: @escaping () -> Bool) {
+    init(device: String, feed: ScreenFeed, record: AssistantRecord?, cancelled: @escaping () -> Bool) {
+        self.record = record
         self.device = device
         self.feed = feed
         self.cancelled = cancelled
@@ -818,6 +820,7 @@ private final class AssistantHands {
         request["settle"] = false
         if let risk { request["risk"] = risk }
         defer { risk = nil }
+        record?.touch(op, x: (values["x"] as? NSNumber)?.doubleValue, y: (values["y"] as? NSNumber)?.doubleValue)
         let asked = uptime()
         acted = asked
         do { _ = try ControlService.shared.assist(request) } catch let error as ControlError { throw Lost(why: error.message) }
@@ -1004,6 +1007,9 @@ final class AssistantRunner: @unchecked Sendable {
     private var earlier: [String] = []  // tasks and answers, for a new thread to know of
     private var names: [String: String] = [:]  // of apps, by bundle identifier
     private(set) var stats = Stats()
+    /// The page of the last task's record, where the user has records on.
+    private(set) var recorded: URL?
+    private var record: AssistantRecord?
     private var refused = false  // the user did not allow something: the task ended there
 
     init(device: String, family: String) {
@@ -1158,7 +1164,7 @@ final class AssistantRunner: @unchecked Sendable {
     private static let reconnecting = "The connection to OpenAI is gone: trying again\u{2026}"
 
     /// Does a task. Not on the main thread. `tell` is called on this one.
-    func run(_ task: String, tell: (Event) -> Void) {
+    func run(_ task: String, tell told: (Event) -> Void) {
         lock.lock()
         halted = false
         steering = []
@@ -1166,7 +1172,22 @@ final class AssistantRunner: @unchecked Sendable {
         stats = Stats()
         refused = false
         let began = uptime()
-        defer { stats.seconds = uptime() - began }
+        recorded = nil
+        record = AssistantRecord.enabled ? AssistantRecord(device: device, task: task) : nil
+        var end = ("stopped", "Stopped by the user.")
+        func tell(_ event: Event) {
+            switch event {
+            case .answer(let text): end = ("done", text)
+            case .problem(let text, _): end = ("problem", text)
+            default: break
+            }
+            told(event)
+        }
+        defer {
+            stats.seconds = uptime() - began
+            recorded = record?.finish(how: end.0, text: end.1, stats: stats)
+            record = nil
+        }
         do {
             func trouble() { tell(.note(Self.reconnecting)) }
             do { try warmUp(stopped: { cancelled }, trouble: trouble) } catch let error as AssistantError where error.message == AssistantError.ended.message {
@@ -1205,7 +1226,7 @@ final class AssistantRunner: @unchecked Sendable {
         lock.unlock()
         let feed = ScreenFeed(device: device) { [weak self] in self?.cancelled ?? true }
         defer { feed.stop() }
-        let hands = AssistantHands(device: device, feed: feed) { [weak self] in self?.cancelled ?? true }
+        let hands = AssistantHands(device: device, feed: feed, record: record) { [weak self] in self?.cancelled ?? true }
         _ = try feed.fresh()
         var note = "", task = task
         while stats.looks < 40 && uptime() - began < 300 {
@@ -1214,9 +1235,11 @@ final class AssistantRunner: @unchecked Sendable {
             let more = steering
             steering = []
             lock.unlock()
+            for words in more { record?.said(words) }
             if !more.isEmpty { task += "\nWhile you were at it the user said, which now goes before what it changes: " + more.joined(separator: " ") }
             let look = ScreenLook(try ControlService.shared.assist(["op": "screen", "device": device]))
             stats.looks += 1
+            record?.look(look)
             let asked = uptime()
             let turn = try CodexServer.shared.turn(thread, "Task: \(task)\n\(note)\(describe(look))", picture: look.picture)
             lock.lock()
@@ -1238,11 +1261,13 @@ final class AssistantRunner: @unchecked Sendable {
                         stats.actions += 1
                         if stats.first == nil { stats.first = uptime() - began }
                         tell(.step(words))
+                        record?.action(words, line: line)
                     }
                     did.append(line)
                 } catch let problem as Lost {
                     lost = "\(line) -> \(problem.why)"
                     stats.lost.append(lost!)
+                    record?.failed(lost!)
                     // Where the user did not allow it, or keeps the app from agents, that is the end.
                     if problem.why.contains("The user did not allow") || problem.why.contains("did not answer in two minutes") {
                         turn.stop()

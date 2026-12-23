@@ -66,6 +66,8 @@ protocol ControlHost: AnyObject {
                        done: @escaping (AssistantRunner.Event, AssistantRunner.Stats) -> Void) -> Bool
     /// Asks the user, on the device's window, whether an agent may do something. `answer` is
     /// called once, on the main queue. Returns what takes the question away unanswered.
+    /// For tests: the record of the last task.
+    func controlRecord(_ id: String) -> URL?
     func controlAsk(_ id: String, title: String, detail: String, answer: @escaping (Bool) -> Void) -> () -> Void
 }
 
@@ -705,6 +707,15 @@ final class ControlService: @unchecked Sendable {
         case "screen": return try screen(request)
         case "apps": return try apps(request)
         case "wait": return try wait(request)
+        case "records":  // of the app's own assistant (AssistantRecord.swift)
+            let all = AssistantRecord.all().map { folder -> [String: Any] in
+                let told = (try? Data(contentsOf: folder.appendingPathComponent("record.json"))).flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any] ?? [:]
+                var entry = told.filter { ["started", "device", "task", "result", "text", "seconds"].contains($0.key) }
+                entry["page"] = folder.appendingPathComponent("record.html").path
+                entry["file"] = folder.appendingPathComponent("record.json").path
+                return entry
+            }
+            return ["records": all, "on": AssistantRecord.enabled]
         case "tap", "press", "swipe", "drag", "type", "key", "open", "rotate", "hinge", "tilt", "shake", "crown", "start", "stop", "install":
             guard Self.actions else {
                 throw ControlError(message: "Agents may look but not act: turn on \"Let agents control devices\" in Carryseed's Settings > Agents.")
@@ -770,6 +781,9 @@ final class ControlService: @unchecked Sendable {
     func assist(_ request: [String: Any]) throws -> [String: Any] {
         guard let op = request["op"] as? String else { throw ControlError(message: "No \"op\".") }
         switch op {
+        case "about":
+            let device = try device(request)
+            return ["name": device.name, "model": device.model, "system": device.system]
         case "screen": return try screen(request)
         case "apps": return try apps(request)
         case "tap", "press", "swipe", "type", "key", "open":
@@ -801,6 +815,7 @@ final class ControlService: @unchecked Sendable {
                     box.answer["first"] = stats.first
                     box.answer["model"] = stats.model
                     box.answer["lost"] = stats.lost
+                    box.answer["record"] = self.host?.controlRecord(device.id)?.path
                     done.signal()
                 } ?? false
             }

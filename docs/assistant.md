@@ -60,10 +60,24 @@ plan for answers a little sooner.
   tasks.
 - **While the microphone is on**: your voice, to OpenAI too. The button is blue then, and macOS shows
   its orange dot.
-- Carryseed keeps no pictures and no sound. Each action is written to
-  `~/Library/Logs/Carryseed/agent.log`, typed text as its length only.
+- Carryseed keeps no sound, and no pictures unless you turn on [records](#keep-a-record). Each action is
+  written to `~/Library/Logs/Carryseed/agent.log`, typed text as its length only.
 
 What OpenAI keeps is set by its terms and your account's settings.
+
+## Keep a record
+
+To see afterwards what the assistant did, or to show it to someone when it went wrong, turn on
+**Settings > Agents > Keep a record of its tasks** (since 0.11.5; it is off at first). After a task,
+**Show Record** opens a page with each step, the screen just before it, a ring where it tapped, and
+what failed.
+
+- A record stays on your Mac, in `~/Library/Application Support/Carryseed/Records`. Nothing sends it
+  anywhere. The newest 50 are kept, and **Delete All…** deletes them.
+- The page is one file with its pictures inside. It shows all that was on the screen, and what was
+  typed: look it over before you give it to anyone.
+- Apps you keep from agents (Passwords, Wallet) are never pictured.
+- `carryseed records` lists them for scripts and agents, where agents may see screens.
 
 ## When something fails
 

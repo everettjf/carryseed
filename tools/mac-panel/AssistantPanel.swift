@@ -41,6 +41,8 @@ final class AssistantModel: ObservableObject {
     /// assistant spends none of those before the user has said so (`useCredits`).
     @Published private(set) var allowance = CodexServer.Allowance.left
     static let creditsKey = "AssistantCreditsUntil"
+    /// The last task's record, where records are on (AssistantRecord.swift).
+    @Published private(set) var record: URL?
     /// The page to sign in on, while that is waited for.
     @Published private(set) var signInPage: URL?
 
@@ -320,6 +322,7 @@ final class AssistantModel: ObservableObject {
             return
         }
         running = true
+        record = nil
         stopping = false
         add(.task, task)
         let runner = runner
@@ -347,10 +350,11 @@ final class AssistantModel: ObservableObject {
                     }
                 }
             }
-            let stats = runner.stats, how = last
+            let stats = runner.stats, how = last, record = runner.recorded
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     self.running = false
+                    self.record = record
                     self.stopping = false
                     self.readAllowance()
                     if case .problem = how {} else { self.warm() }
@@ -380,6 +384,7 @@ final class AssistantModel: ObservableObject {
     func startOver() {
         guard !running else { return }
         entries = []
+        record = nil
         runner.startOver()
         warm()
     }
@@ -480,6 +485,10 @@ private struct AssistantView: View {
                         ForEach(model.entries) { row($0).id($0.id) }
                         if !model.hearing.isEmpty { Text(model.hearing).font(.title3).foregroundStyle(.secondary).padding(.top, 8) }
                         if model.running { ProgressView().controlSize(.mini) }
+                        if let record = model.record {
+                            Button("Show Record") { NSWorkspace.shared.open(record) }.controlSize(.small)
+                                .help("Each step of this task, with the screen before it")
+                        }
                         Color.clear.frame(height: 1).id(-1)
                     }
                     .padding(12)
@@ -488,6 +497,7 @@ private struct AssistantView: View {
                 .onChange(of: model.entries.count) { scroller.scrollTo(-1, anchor: .bottom) }
                 .onChange(of: model.allowance) { scroller.scrollTo(-1, anchor: .bottom) }
                 .onChange(of: model.hearing) { scroller.scrollTo(-1, anchor: .bottom) }
+                .onChange(of: model.record) { scroller.scrollTo(-1, anchor: .bottom) }
                 .onChange(of: model.running) { scroller.scrollTo(-1, anchor: .bottom) }
             }
             Divider()
