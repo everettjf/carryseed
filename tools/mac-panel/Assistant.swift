@@ -106,7 +106,7 @@ final class CodexServer: @unchecked Sendable {
         environment["PATH"] = [own, "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", environment["PATH"] ?? ""].joined(separator: ":")
         // Codex's home here is Carryseed's own, not the user's: their Codex may have plugins, MCP
         // servers and hooks that run commands on this Mac or work its windows, and what a device's
-        // screen shows must never be able to reach those. It has its own sign-in for that.
+        // screen shows must never be able to reach those. Only the sign-in is theirs (`link`).
         environment["CODEX_HOME"] = Self.home.path
         process.environment = environment
         process.currentDirectoryURL = Self.folder
@@ -150,6 +150,50 @@ final class CodexServer: @unchecked Sendable {
         try? FileManager.default.createDirectory(at: home, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         return home
     }()
+
+    // MARK: The sign-in
+    //
+    // The Codex command and the ChatGPT app keep one sign-in between them, a file in ~/.codex. With
+    // the user's yes the assistant uses that one: its own home has a link to the file, and nothing
+    // else of theirs. Codex writes a renewed token through the link, so the two never differ, and
+    // signing out removes the link alone. Carryseed does not read the file.
+
+    /// The user agreed to the assistant using that sign-in.
+    static let shareKey = "AssistantUsesMacSignIn"
+
+    enum SignIn { case none, mac, own }
+
+    private static let macFile = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".codex/auth.json")
+    private static var file: URL { home.appendingPathComponent("auth.json") }
+    /// The Mac's sign-in turned out to be an API key, which the assistant would run up a bill on.
+    nonisolated(unsafe) private static var unfit = false
+
+    static func lookAgain() { unfit = false }
+
+    /// Codex or the ChatGPT app is signed in on this Mac.
+    static var macHasSignIn: Bool { !unfit && FileManager.default.isReadableFile(atPath: macFile.path) }
+
+    private static var linked: Bool { (try? FileManager.default.destinationOfSymbolicLink(atPath: file.path)) != nil }
+
+    static var signIn: SignIn {
+        guard FileManager.default.fileExists(atPath: file.path) else { return .none }  // (nor where a link leads nowhere)
+        return linked ? .mac : .own
+    }
+
+    /// Takes up the Mac's sign-in where that is agreed to and the assistant has none of its own.
+    private func link() {
+        guard UserDefaults.standard.bool(forKey: Self.shareKey), Self.signIn == .none, Self.macHasSignIn else { return }
+        shutdown()  // (a Codex that runs has looked for its sign-in already)
+        if Self.linked { try? FileManager.default.removeItem(at: Self.file) }
+        try? FileManager.default.createSymbolicLink(at: Self.file, withDestinationURL: Self.macFile)
+    }
+
+    /// Lets go of the Mac's sign-in, which stays as it is.
+    func unlink() {
+        guard Self.linked else { return }
+        shutdown()
+        try? FileManager.default.removeItem(at: Self.file)
+    }
 
     private func ended(_ which: Process) {
         lock.lock()
@@ -253,10 +297,16 @@ final class CodexServer: @unchecked Sendable {
     /// Whether Codex is there and signed in. Not on the main thread.
     func account() -> Account {
         do {
+            link()
             try start()
             let answer = try ask("account/read", [:])
             guard let account = answer["account"] as? [String: Any] else {
                 return answer["requiresOpenaiAuth"] as? Bool == false ? .signedIn("") : .signedOut
+            }
+            if Self.signIn == .mac, account["type"] as? String != "chatgpt" {
+                Self.unfit = true
+                unlink()
+                return .signedOut
             }
             return .signedIn(account["planType"] as? String ?? "")
         } catch let error as AssistantError {
@@ -267,6 +317,7 @@ final class CodexServer: @unchecked Sendable {
     /// Starts a ChatGPT sign-in, which the user does in their browser. `done` is told how it went
     /// (nil: signed in). Not on the main thread. Returns the page to open.
     func signIn(done: @escaping (String?) -> Void) throws -> URL {
+        unlink()  // (or it would be written over the user's own)
         try start()
         let answer = try ask("account/login/start", ["type": "chatgpt"])
         guard let page = (answer["authUrl"] as? String).flatMap(URL.init), page.scheme == "https" else {
@@ -378,11 +429,6 @@ final class CodexServer: @unchecked Sendable {
         if voiceThread == thread { voiceThread = nil; voiceTold = nil }
         lock.unlock()
         DispatchQueue.global().async { _ = try? self.ask("thread/realtime/stop", ["threadId": thread], limit: 5) }
-    }
-
-    /// Signs Carryseed's Codex out (the user's own Codex and ChatGPT are not touched).
-    func signOut() {
-        DispatchQueue.global().async { _ = try? self.ask("account/logout", [:], limit: 10) }
     }
 
     /// One turn: what is sent (and a picture), its answer to be read line by line.
@@ -502,7 +548,7 @@ final class CodexTurn: @unchecked Sendable {
         switch error?["codexErrorInfo"] as? String {
         case "usageLimitExceeded", "sessionBudgetExceeded":
             return "Your ChatGPT plan\u{2019}s Codex allowance is used up for now. \(said)"
-        case "unauthorized": return "Codex is signed out: sign in again."
+        case "unauthorized": return CodexServer.signIn == .mac ? "This Mac\u{2019}s ChatGPT sign-in has ended: sign in again in the ChatGPT app or Codex." : "Codex is signed out: sign in again."
         case "serverOverloaded", "rateLimitExceeded": return "OpenAI is busy. Try again in a moment."
         case "modelNotFound": return "Your ChatGPT account does not offer \(CodexServer.model), the model the assistant uses."
         case "contextWindowExceeded": return "This conversation has grown too long: start a new one."

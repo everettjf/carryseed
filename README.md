@@ -63,7 +63,7 @@ app's window.
 - All 49 built-in apps open, and the Home Screen has its wallpaper.
 - Say what you want done (0.11, beta, off until you agree to it): an assistant beside the device's window hears you, looks at the
   screen, taps and types, and answers aloud; change your mind or say "stop" while it works. It uses
-  your own ChatGPT account ([guide](docs/assistant.md)).
+  the ChatGPT sign-in that the ChatGPT app or Codex has on your Mac. Click the sparkles button, then Continue ([guide](docs/assistant.md)).
 - Packages and tweaks (0.4): the [Irisin](https://github.com/Lakr233/Irisin) package manager
   (since 0.10; a device set up before keeps Sileo) with rootless
   Procursus packages, and tweaks loaded into SpringBoard and apps with ElleKit. Both are off until

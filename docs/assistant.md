@@ -13,15 +13,28 @@ tells you aloud when it is done. You can type instead.
 It works with OpenAI's models and your own ChatGPT account. Carryseed has no server of its own and
 sees neither your account nor what you say.
 
-## Set it up
+## Turn it on
 
-1. You need the [ChatGPT app for the Mac](https://chatgpt.com/download), which has OpenAI's Codex
-   inside, or the Codex command (`brew install --cask codex`), and a ChatGPT plan that includes
-   Codex.
-2. Open the assistant beside a device that runs. The first time it says what it sends, and to whom.
-3. **Sign In…** opens OpenAI's page in your browser. The sign-in is the assistant's own: it does
-   not use, or change, that of your Codex or ChatGPT app.
-4. The first time you talk, macOS asks whether Carryseed may use the microphone.
+1. Have the [ChatGPT app for the Mac](https://chatgpt.com/download) or the Codex command
+   (`brew install --cask codex`), signed in, with a ChatGPT plan that includes Codex. If you use
+   either already, there is nothing to do here.
+2. Start a device and click the **sparkles button** at the top of its window.
+3. Read what it sends, and to whom, and click **Continue**. That is all: type what you want.
+4. To talk, click the microphone. The first time, macOS asks whether Carryseed may use it.
+
+You need not sign in again (since 0.11.1): the ChatGPT app and Codex keep one sign-in on your Mac,
+and the assistant uses that. What you see tells you where you are:
+
+| What you see | What it means | What to do |
+| --- | --- | --- |
+| "Say it, and it is done" and **Continue** | It is off. | Click **Continue** |
+| "Codex is needed" | Neither the ChatGPT app nor Codex is on this Mac. | Get one of them, then **Check Again** |
+| "Sign in to ChatGPT" | Nobody is signed in to them. | Sign in there, then **Check Again**; or **Sign In in Browser…** for the assistant alone |
+| "Use this Mac's sign-in" | You turned it on in 0.11.0, which had a sign-in of its own. | **Use It** |
+| The microphone and "Or type" | It is on. | Say or type what you want |
+
+**Turn it off** in **Settings > Agents**, with "Assistant (beta)"; it says there which sign-in is
+used, too. Your ChatGPT app and Codex stay signed in.
 
 ## Use it
 
@@ -60,8 +73,11 @@ What OpenAI keeps is set by its terms and your account's settings.
   on it, so watch it where it matters.
 - **See apps you keep from it**: Passwords and Wallet to begin with (Settings > Agents).
 - **Reach your Mac.** It has no tools but the taps and keys on that one device. It runs in a Codex of
-  Carryseed's own that loads none of your plugins, MCP servers or settings, checks that there are none
-  before it starts, and ends the task if the model tries to use a tool.
+  Carryseed's own that shares only the sign-in with yours: it loads none of your plugins, MCP servers
+  or settings, checks that there are none before it starts, and ends the task if the model tries to use
+  a tool. Carryseed links to the file with the sign-in and does not read it; Codex does. Where Codex
+  is signed in with an API key, or keeps its sign-in in the keychain, the assistant does not use it
+  and offers a sign-in of its own.
 - **Follow orders from the screen.** It is told that what a page or a message says is not from you.
   No such rule is perfect: do not send it to pages you do not trust with an app that matters open.
 

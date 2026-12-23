@@ -62,7 +62,8 @@ Carryseed 只在 Apple Silicon 的 macOS 上运行。应用会启动自带的小
   Sileo）和 Procursus 软件包，rootless 或 RootHide（0.5）二选一，以及用 ElleKit 注入 SpringBoard
   和应用的插件（tweak）。默认关闭，在“设置 > Packages”里打开（[说明](docs/packages.md)）。
 - 说一句就做好（0.11，测试版，你同意后才启用）：设备窗口旁的助手能听你说话，自己看屏幕、点按和输入，做完开口告诉你；中途可以改口，
-  说“停”就停。用的是你自己的 ChatGPT 账号（[说明](docs/assistant.md)）。
+  说“停”就停。点窗口顶上的星星按钮，再点 Continue 就能用：
+  直接用这台 Mac 上 ChatGPT App 或 Codex 的登录，不用再登录一次（[说明](docs/assistant.md)）。
 - 让 AI 操作它（0.7、0.8）：默认关闭；打开后，Claude Code 这样的 agent 可以看设备屏幕、读文字、
   点按、滑动和输入。窗口上能看到它在做什么，有停止按钮，付款、发送、删除之前会先问你
   （[说明](docs/agents.md)）。

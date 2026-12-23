@@ -127,6 +127,13 @@ final class AssistantModel: ObservableObject {
 
     func agree() {
         UserDefaults.standard.set(true, forKey: Self.consentKey)
+        shareSignIn()
+    }
+
+    /// The Codex command's and the ChatGPT app's sign-in is the assistant's too.
+    func shareSignIn() {
+        UserDefaults.standard.set(true, forKey: CodexServer.shareKey)
+        CodexServer.lookAgain()
         phase = .checking
         check()
     }
@@ -336,11 +343,12 @@ private struct AssistantView: View {
         case .consent:
             VStack(alignment: .leading, spacing: 12) {
                 heading("Say it, and it is done", "Tell the assistant what you want on \(model.name). It looks at the screen, taps and types, and you see every step.")
-                fact("testtube.2", "This is a beta: it is still being tested, and off until you continue here.")
-                fact("arrow.up.forward.app", "While a task runs, pictures of this device\u{2019}s screen, the text on them and the names of its apps go to OpenAI, under your ChatGPT account. So does what you write.")
-                fact("mic", "While the microphone is on, your voice goes to OpenAI too, and it answers aloud. It is off until you turn it on.")
-                fact("gauge.with.dots.needle.50percent", "It works through Codex and uses your ChatGPT plan\u{2019}s allowance, for the time it listens as well.")
-                fact("hand.raised", "It can get things wrong. Carryseed asks you before what looks like paying, sending or deleting, and Stop ends a task at once. Passwords and Wallet are kept from it.")
+                fact("arrow.up.forward.app", "While a task runs, what is on this device\u{2019}s screen and what you ask go to OpenAI. So does your voice while the microphone is on.")
+                fact("person.crop.circle", CodexServer.macHasSignIn
+                    ? "No sign-in needed: it uses the ChatGPT sign-in of Codex and the ChatGPT app on this Mac, and your plan\u{2019}s allowance. Carryseed does not read it."
+                    : "It needs ChatGPT, and uses your plan\u{2019}s allowance. Sign in to the ChatGPT app or Codex on this Mac first, or in the next step.")
+                fact("hand.raised", "It can get things wrong. You are asked before what looks like paying, sending or deleting. Stop ends a task at once. Passwords and Wallet are kept from it.")
+                fact("testtube.2", "It is a beta, and off until you continue. Turn it off again in Settings > Agents.")
                 Button("Continue") { model.agree() }.buttonStyle(.borderedProminent).controlSize(.large)
             }
         case .checking:
@@ -356,8 +364,15 @@ private struct AssistantView: View {
             }
         case .signedOut:
             VStack(alignment: .leading, spacing: 12) {
-                heading("Sign in with ChatGPT", "Your browser opens OpenAI\u{2019}s page. Carryseed does not see your password. The sign-in is the assistant\u{2019}s own, apart from your Codex: so nothing set up there, such as plugins that can use this Mac, is within its reach.")
-                Button("Sign In\u{2026}") { model.signIn() }.buttonStyle(.borderedProminent)
+                if CodexServer.macHasSignIn && CodexServer.signIn == .none {
+                    heading("Use this Mac\u{2019}s sign-in", "Codex or the ChatGPT app is signed in on this Mac. The assistant can use that sign-in. Carryseed does not read it, and takes nothing else of theirs, such as plugins.")
+                    Button("Use It") { model.shareSignIn() }.buttonStyle(.borderedProminent)
+                    Button("Sign In Separately\u{2026}") { model.signIn() }
+                } else {
+                    heading("Sign in to ChatGPT", "Sign in to the ChatGPT app or Codex on this Mac, then check again. Or sign in for the assistant alone: your browser opens OpenAI\u{2019}s page, and Carryseed does not see your password.")
+                    Button("Check Again") { model.shareSignIn() }.buttonStyle(.borderedProminent)
+                    Button("Sign In in Browser\u{2026}") { model.signIn() }
+                }
             }
         case .signingIn:
             VStack(alignment: .leading, spacing: 12) {

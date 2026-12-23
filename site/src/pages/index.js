@@ -161,11 +161,12 @@ export default function Home() {
                 “stop” while it works.
               </p>
               <p>
-                It runs on your own ChatGPT account, through OpenAI’s Codex. Nothing starts and nothing is sent until you
-                open it and agree; while it works, the device’s screen and your voice go to OpenAI. It is still being
+                To turn it on, click the sparkles button of a device’s window, then Continue. It uses the ChatGPT sign-in
+                that the ChatGPT app or Codex has on your Mac, so there is no other to make. Until then nothing starts and
+                nothing is sent; while it works, the device’s screen and your voice go to OpenAI. It is still being
                 tested, so check what it did.
               </p>
-              <Link to="/docs/assistant/">Set up the assistant</Link>
+              <Link to="/docs/assistant/">How to turn it on, and what it sends</Link>
             </div>
             <div className={styles.way}>
               <h3>Bring your own agent, over MCP</h3>

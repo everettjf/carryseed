@@ -2467,6 +2467,7 @@ private final class SettingsTabs: NSTabViewController {
         own.toolTip = "The sparkles button of a device\u{2019}s window. While a task runs, pictures of that device\u{2019}s screen and the text on them go to OpenAI"
         let fast = NSButton(checkboxWithTitle: "Answer faster (uses more of your ChatGPT plan)", target: self, action: #selector(toggleAssistant(_:)))
         fast.identifier = NSUserInterfaceItemIdentifier(CodexServer.fastKey)
+        let stands = NSTextField(wrappingLabelWithString: "")
         let line = NSBox()
         line.boxType = .separator
         line.widthAnchor.constraint(equalToConstant: 360).isActive = true
@@ -2484,7 +2485,7 @@ private final class SettingsTabs: NSTabViewController {
         let note = NSTextField(wrappingLabelWithString: "What is on the screen goes to the agent you run, and to the model it uses. Actions are logged in ~/Library/Logs/Carryseed/agent.log.")
         let status = NSTextField(wrappingLabelWithString: "")
         status.identifier = NSUserInterfaceItemIdentifier("AgentStatus")
-        for label in [how, note, status] {
+        for label in [stands, how, note, status] {
             label.textColor = .secondaryLabelColor
             label.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         }
@@ -2511,23 +2512,25 @@ private final class SettingsTabs: NSTabViewController {
             label.textColor = .secondaryLabelColor
             label.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         }
-        for view in [how, path, note, status, keepLabel, keep, stop] { view.widthAnchor.constraint(equalToConstant: 360).isActive = true }
-        let content = column([own, fast, line, see, act, askRow, keepLabel, keep, stop, how, path, note, status], spacing: 8)
+        for view in [stands, how, path, note, status, keepLabel, keep, stop] { view.widthAnchor.constraint(equalToConstant: 360).isActive = true }
+        let content = column([own, stands, fast, line, see, act, askRow, keepLabel, keep, stop, how, path, note, status], spacing: 8)
         content.alignment = .leading
-        addTab("Agents", symbol: "wand.and.sparkles", content: content, height: 450)
-        assistantControls = (own, fast)
+        addTab("Agents", symbol: "wand.and.sparkles", content: content, height: 500)
+        assistantControls = (own, fast, stands)
         agentControls = (see, act, status)
         refreshAgents()
     }
 
     private var agentControls: (see: NSButton, act: NSButton, status: NSTextField)?
 
-    private var assistantControls: (own: NSButton, fast: NSButton)?
+    private var assistantControls: (own: NSButton, fast: NSButton, stands: NSTextField)?
 
     @objc private func toggleAssistant(_ sender: NSButton) {
         guard let key = sender.identifier?.rawValue else { return }
         UserDefaults.standard.set(sender.state == .on, forKey: key)
+        if key == AssistantModel.consentKey, sender.state == .on { UserDefaults.standard.set(true, forKey: CodexServer.shareKey) }
         if key == AssistantModel.consentKey { NotificationCenter.default.post(name: AssistantModel.consentChanged, object: nil) }
+        if key == AssistantModel.consentKey, sender.state == .off { DispatchQueue.global().async { CodexServer.shared.unlink() } }
         refreshAgents()
     }
 
@@ -2536,6 +2539,11 @@ private final class SettingsTabs: NSTabViewController {
             assistantControls.own.state = AssistantModel.consented ? .on : .off
             assistantControls.fast.state = UserDefaults.standard.bool(forKey: CodexServer.fastKey) ? .on : .off
             assistantControls.fast.isEnabled = AssistantModel.consented
+            assistantControls.stands.stringValue = !AssistantModel.consented
+                ? "Off. Turned on, it uses this Mac\u{2019}s ChatGPT sign-in, and pictures of a device\u{2019}s screen go to OpenAI while a task runs there. Open it with the sparkles button of a device\u{2019}s window."
+                : CodexServer.signIn == .own ? "On, with a ChatGPT sign-in of its own."
+                : CodexServer.macHasSignIn ? "On, with the ChatGPT sign-in that Codex and the ChatGPT app have on this Mac."
+                : "On, but nobody is signed in: sign in to the ChatGPT app or Codex on this Mac."
         }
         guard let agentControls else { return }
         let defaults = UserDefaults.standard
