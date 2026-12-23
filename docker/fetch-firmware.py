@@ -67,54 +67,67 @@ def parse_content_range(resp) -> tuple[int, int, int | None]:
     return r_start, r_end, r_total
 
 
-def http_range(url: str, start: int, end: int | None = None, tail: int | None = None) -> bytes:
-    if tail is not None:
-        # updates.cdn-apple.com is Fastly, which answers suffix ranges
-        # (bytes=-N) with 501 Unsupported client range.
-        probe = urllib.request.Request(
-            url,
-            headers={"Range": "bytes=0-0", "User-Agent": "iDroid-docker/1.0"},
-        )
-        with urllib.request.urlopen(probe, timeout=60) as resp:
-            _, _, total = parse_content_range(resp)
-            resp.read(1)
-        if total is None or total <= 0:
-            raise RuntimeError(f"server did not report object size for {url}")
-        start = max(0, total - tail)
-        end = total - 1
-        hdr = f"bytes={start}-{end}"
-        max_bytes = end - start + 1
-    elif end is not None:
-        if end < start:
-            raise ValueError(f"invalid range {start}-{end}")
-        hdr = f"bytes={start}-{end}"
-        max_bytes = end - start + 1
-    else:
-        raise ValueError("either end or tail must be specified for bounded metadata range read")
+def object_size(url: str) -> int:
+    probe = urllib.request.Request(
+        url,
+        headers={"Range": "bytes=0-0", "User-Agent": "iDroid-docker/1.0"},
+    )
+    with urllib.request.urlopen(probe, timeout=60) as resp:
+        _, _, total = parse_content_range(resp)
+        resp.read(1)
+    if total is None or total <= 0:
+        raise RuntimeError(f"server did not report object size for {url}")
+    return total
 
-    req = urllib.request.Request(url, headers={"Range": hdr, "User-Agent": "iDroid-docker/1.0"})
-    with urllib.request.urlopen(req, timeout=60) as resp:
-        r_start, r_end, r_total = parse_content_range(resp)
-        r_len = r_end - r_start + 1
-        if tail is not None:
-            if r_len > tail or (r_total is not None and r_end != r_total - 1):
-                raise RuntimeError(
-                    f"unexpected tail Content-Range bytes {r_start}-{r_end}/{r_total} for tail={tail}"
-                )
-        else:
-            if r_start != start or r_end != end:
-                raise RuntimeError(
-                    f"unexpected Content-Range bytes {r_start}-{r_end}/{r_total} (wanted {start}-{end})"
-                )
-        buf = bytearray()
-        while len(buf) < r_len:
-            chunk = resp.read(min(65536, r_len - len(buf)))
-            if not chunk:
-                break
-            buf += chunk
-        if len(buf) != r_len or len(buf) > max_bytes:
-            raise RuntimeError(f"short/unexpected range body: got {len(buf)} bytes, expected {r_len}")
-        return bytes(buf)
+
+def http_range(url: str, start: int, end: int | None = None, tail: int | None = None) -> bytes:
+    """Reads bytes start..end (or the last `tail` bytes) of url.
+
+    A connection that ends early (a proxy or a weak network cutting the body
+    short) is resumed from where it stopped, as fetch_member does for the big
+    members, instead of failing the whole setup."""
+    if tail is None and end is None:
+        raise ValueError("either end or tail must be specified for bounded metadata range read")
+    if tail is None and end < start:
+        raise ValueError(f"invalid range {start}-{end}")
+
+    buf = bytearray()
+    retries = 0
+    while True:
+        try:
+            if tail is not None and end is None:
+                # updates.cdn-apple.com is Fastly, which answers suffix ranges
+                # (bytes=-N) with 501 Unsupported client range.
+                total = object_size(url)
+                start = max(0, total - tail)
+                end = total - 1
+            want = start + len(buf)
+            if want > end:
+                return bytes(buf)
+            req = urllib.request.Request(
+                url, headers={"Range": f"bytes={want}-{end}", "User-Agent": "iDroid-docker/1.0"}
+            )
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                r_start, r_end, r_total = parse_content_range(resp)
+                if r_start != want or r_end != end:
+                    raise RuntimeError(
+                        f"unexpected Content-Range bytes {r_start}-{r_end}/{r_total} (wanted {want}-{end})"
+                    )
+                while len(buf) < end - start + 1:
+                    chunk = resp.read(min(65536, end - start + 1 - len(buf)))
+                    if not chunk:
+                        break
+                    buf += chunk
+            if len(buf) == end - start + 1:
+                return bytes(buf)
+            raise RuntimeError(f"short range body: got {len(buf)} of {end - start + 1} bytes")
+        except Exception as e:
+            retries += 1
+            if retries > 10:
+                raise RuntimeError(f"failed reading {url} bytes {start}-{end}: {e}") from e
+            wait = min(30, 2 * retries)
+            print(f"[fetch] metadata read interrupted ({e}), retrying in {wait}s...", flush=True)
+            time.sleep(wait)
 
 
 def parse_zip_plan(url: str, expected_members: dict[str, int]) -> list[dict]:
