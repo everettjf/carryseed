@@ -9,9 +9,11 @@ search). --cli: the same tasks and model by way of `codex exec` with the skill a
 command, to compare with.
 """
 import argparse
+import base64
 import json
 import os
 import random
+import re
 import shutil
 import statistics
 import subprocess
@@ -48,6 +50,32 @@ def vary(task):
     return task
 
 
+def fill(task):
+    """A harder task (tasks.json here) with its own numbers and words."""
+    a, b = random.randint(23, 98), random.randint(23, 98)
+    said = {"{mm}": f"{random.randint(1, 59):02d}", "{a}": str(a), "{b}": str(b), "{token4}": f"{random.randint(1000, 9999)}",
+            "{ab}": f"{a * b // 1000}[,.]?{a * b % 1000:03d}" if a * b >= 1000 else str(a * b), "{word}": random.choice(WORDS),
+            "{hour}": random.choice(["8 AM", "10 AM", "11 AM", "1 PM"])}
+    asked = re.search(r"\{n:(\d)-(\d)\}", task["prompt"])
+    if asked:
+        n = random.randint(int(asked.group(1)), int(asked.group(2)))
+        said |= {asked.group(0): str(n), "{n}": str(n), "{n-1}": str(n - 1)}
+
+    def filled(value):
+        for key, word in said.items() if isinstance(value, str) else ():
+            value = value.replace(key, word)
+        return value
+    return {key: filled(value) for key, value in task.items()}
+
+
+def brightness(look):
+    """The picture's mean gray, 0 to 255 (sips makes it one BMP pixel)."""
+    with tempfile.TemporaryDirectory() as folder:
+        Path(folder, "a.jpg").write_bytes(base64.b64decode(look["image"]))
+        subprocess.run(["sips", "-z", "1", "1", "-s", "format", "bmp", folder + "/a.jpg", "--out", folder + "/a.bmp"], capture_output=True, check=True)
+        return sum(Path(folder, "a.bmp").read_bytes()[-4:][:3]) / 3
+
+
 def by_cli(prompt, model, effort):
     """The task done as an agent does it today: the skill and the `carryseed` command."""
     with tempfile.TemporaryDirectory() as folder:
@@ -78,18 +106,23 @@ def main():
     p.add_argument("--model", default="gpt-6.1-terra")
     p.add_argument("--tier", default="priority")
     p.add_argument("--cli", action="store_true")
+    p.add_argument("--hard", action="store_true", help="the harder tasks of tasks.json here")
     o = p.parse_args()
     name = o.device.removeprefix("device=")
     device = Device(name)
-    tasks = [t for t in json.loads((REPO / "tests/agent/tasks.json").read_text()) if not o.t or t["name"] in o.t]
+    tasks = [t for t in json.loads((Path(__file__).with_name("tasks.json") if o.hard else REPO / "tests/agent/tasks.json").read_text()) if not o.t or t["name"] in o.t]
     runs, good, firsts, models, by_task = 0, 0, [], [], {}
     for task in tasks:
         for run in range(o.n):
-            now, token = vary(task), "".join(random.choices("0123456789", k=6))
+            now, token = fill(task) if o.hard else vary(task), "".join(random.choices("0123456789", k=6))
             device("kill", bundle=task["app"])  # (it opens afresh, not on the page an earlier run left)
             for _ in range(2):
                 device("key", name="home")
             prompt = now["prompt"].replace("{token}", token)
+            if os.environ.get("SKYDIVE_KEEP"):  # the Home Screen each run starts from
+                time.sleep(1)
+                Path(os.environ["SKYDIVE_KEEP"], f"home-{time.strftime('%H%M%S')}.jpg").write_bytes(
+                    base64.b64decode(device("screen", text=False)["image"]))
             print(f'{task["name"]} run {run + 1}: {prompt}', flush=True)
             runs += 1
             try:
@@ -106,7 +139,14 @@ def main():
                 print("  => FAIL:", repr(e)[:300], flush=True)
                 continue
             time.sleep(1)
-            problem = "gave up" if answer is None else judge(now, token, answer, device("screen", text=True))
+            look = device("screen", text=True)
+            problem = "gave up" if answer is None else judge(now, token, answer, look)
+            if not problem and task.get("dark") and brightness(look) > 90:
+                problem = "the screen is not dark"
+            if os.environ.get("SKYDIVE_KEEP"):  # how each run ended, to look over
+                Path(os.environ["SKYDIVE_KEEP"], f'{"fail" if problem else "end"}-{task["name"]}-{run + 1}.jpg').write_bytes(base64.b64decode(look["image"]))
+            if problem or "answer" in task:
+                print("  answer:", str(answer)[:200], flush=True)
             good += problem is None
             if s["first"]:
                 firsts.append(s["first"])

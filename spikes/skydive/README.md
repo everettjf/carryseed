@@ -48,6 +48,24 @@ session is open and has seen the screen; `codex exec`'s include its start.
 
 The model's first line came after 0.97 s (median), the first action after 1.17 s.
 
+The same day, after the fixes the harder tasks led to: the eight tasks again, 24 of 24 passed,
+median 5.8 s; and the fourteen of `tasks.json` here (`bench.py --hard`: Dark Mode, Auto-Lock, an
+alarm, a contact, an event, a sum put into a note, a checklist, a Wikipedia article, ...), three
+runs each, 41 of 42 passed, median 11.7 s. (The one that failed had done the task: the app in
+front could not be read at that moment.) The slowest are a contact (21 s) and the page of apps
+that asked for the microphone (17 s): long pages to scroll through.
+
+What those runs taught, and the prototype now does:
+
+- A planned `done ... if TEXT` counts only a TEXT that was not there before the last action. It
+  had passed on words just typed into a form, and once on an answer from the model's own memory.
+- Settings' floating search field takes the taps of the row just above it: where a tap low on the
+  screen changes nothing, the page is moved up and the row tapped again.
+- `find "TEXT"` scrolls to a row by itself. Swipes start where there is no text (one that began on
+  "Wallet & Apple Pay" made Carryseed ask the user), above the keyboard, and hold before letting
+  go; where nothing of the last screen is left, rows went by unseen, and it goes back.
+- What is typed while a keyboard still comes up is lost: it waits for it.
+
 ## Not done
 
 Voice, a window, Stop inside a plan (the device window's Stop refuses the next action), other

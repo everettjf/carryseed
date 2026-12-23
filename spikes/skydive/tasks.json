@@ -1,0 +1,16 @@
+[
+  {"name": "dark-mode", "prompt": "Turn on Dark Mode.", "app": "com.apple.Preferences", "before": "light", "dark": true},
+  {"name": "auto-lock-zh", "prompt": "在设置里把自动锁定改成 {n:2-5} 分钟，停在能看到这个设置的页面。", "app": "com.apple.Preferences", "screen": "{n} ?[Mm]in"},
+  {"name": "temperature-unit", "prompt": "Which temperature unit does Settings > General > Language & Region show? Leave that page open.", "app": "com.apple.Preferences", "screen": "(?i)temperature", "answer": "(?i)fahrenheit|°F|celsius|°C"},
+  {"name": "privacy-microphone", "prompt": "Open the page of Settings that lists the apps that asked for the microphone, and leave it open.", "app": "com.apple.Preferences", "screen": "Microphone"},
+  {"name": "bold-text", "prompt": "In Settings, turn Bold Text on, wait until the page is back, and then turn it off again. Leave the page open.", "app": "com.apple.Preferences", "screen": "Bold Text"},
+  {"name": "alarm", "prompt": "In Clock, make an alarm for 6:{mm} AM and leave the list of alarms open.", "app": "com.apple.mobiletimer", "screen": "6:{mm}"},
+  {"name": "timer", "prompt": "In Clock, start a timer of {n:3-9} minutes and leave it running on the screen.", "app": "com.apple.mobiletimer", "screen": "0?{n-1}:[0-5][0-9]"},
+  {"name": "contact", "prompt": "Add a contact called Ada Test{token} with the phone number 555 014 {token4}, and leave its card open.", "app": "com.apple.MobileAddressBook", "screen": "014.{0,2}{token4}"},
+  {"name": "calendar", "prompt": "In Calendar, add an event called Dentist {token} tomorrow at {hour}, and leave the day that shows it open.", "app": "com.apple.mobilecal", "screen": "{token}"},
+  {"name": "sum-to-note", "prompt": "Work out {a} times {b} in Calculator, then make a new note in Notes that says: sum {token} is RESULT, with the number in place of RESULT. Leave the note open.", "app": "com.apple.mobilenotes", "screen": "sum ?{token} is ?{ab}"},
+  {"name": "model-to-reminder", "prompt": "Look up this phone's Model Number in Settings > General > About, and add a reminder that says: {token} MODELNUMBER, with the number in its place. Leave the list that shows it open.", "app": "com.apple.reminders", "screen": "{token} ?MPUX3"},
+  {"name": "checklist", "prompt": "In Notes, make a new note with a checklist of three items: apples {token}, pears {token}, plums {token}. Leave the note open.", "app": "com.apple.mobilenotes", "screen": "apples ?{token}"},
+  {"name": "example-com", "prompt": "Open example.com in Safari and answer with the first sentence of the page. Leave the page open.", "app": "com.apple.mobilesafari", "screen": "(?i)documentation", "answer": "(?i)documentation examples"},
+  {"name": "wikipedia", "prompt": "In Safari, open the English Wikipedia article about the {word}, and answer with its first sentence.", "app": "com.apple.mobilesafari", "screen": "(?i){word}", "answer": "(?i){word}"}
+]

@@ -1548,7 +1548,9 @@ final class ControlService: @unchecked Sendable {
                 let t = Double(step) / Double(steps)
                 try finger(1, CGPoint(x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t))
             }
+            // (A swipe with "hold" too: the page stays where the finger left it.)
             if op == "drag" { Thread.sleep(forTimeInterval: 0.3) }
+            else if let hold = number(request, "hold") { Thread.sleep(forTimeInterval: min(1, max(0, hold))) }
             try finger(2, to)
         case "key":
             guard let name = request["name"] as? String, var (page, usage) = Self.keys[name] else {

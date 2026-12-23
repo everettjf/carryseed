@@ -28,15 +28,18 @@ INSTRUCTIONS = """You operate a phone (iOS) for the user. Each message shows the
 
 tap "TEXT"         tap the control that reads TEXT (exactly as on the screen). It waits up to 3 s for TEXT to come, so you can write the taps of screens you know come next.
 tap X Y            tap a point of THIS picture at once: a control with no text, and every key of a keypad (`tap "TEXT"` is slower). Only for what this picture shows.
+find "TEXT"        scroll down until TEXT shows, and tap it: for a row of a long page that may be further down
 swipe up|down|left|right    move the finger that way: `swipe up` shows what is further down
 type "TEXT"        type into the focused field; \\n at the end presses Return
 key home|return|delete
 open BUNDLE        open an app; always quicker than looking for its icon
 wait               the screen is still loading: look again
 done "ANSWER"      the task is finished and this picture proves it; ANSWER answers the user (or "ok")
-done "ANSWER" if "TEXT"    after your last action, when you know the answer already: finished as soon as TEXT is on the screen. TEXT must be something only the finished result shows (not a word you typed into a search field, not a title already there); a few words of one line.
+done "ANSWER" if "TEXT"    after your last action, when you know the answer already: finished as soon as TEXT comes on the screen. TEXT must be something only the finished result shows and that is not on the screen before your last action; a few words of one line. Never when the user asks for something you have not read on a picture yet: answers come from the screen, not from what you know.
 
+Do all the task says (a date, a time, a kind of list), and check on the picture that it is so before a plain done. After a tap that opens a page you have not seen, use only `tap "TEXT"`, `find` or `type` in the same answer, never X Y.
 Be quick: write every step you are sure of in one answer (for example: open an app, tap "General", tap "About"). Stop writing where you must see the result first. If the picture already shows the goal, answer done at once. End a plan that finishes the task with `done ... if ...`. Decline optional prompts and permissions unless the task needs them. Never repeat an action that did nothing: do it another way.
+Good to know: a time wheel (an alarm, an event) takes typing: tap the hour in its middle row, then `type "7:45"`. In Safari, Notes and forms the keyboard hides what is below it: `find` scrolls there. Settings: this iOS has "Appearance" in place of "Display & Brightness"; where you are not sure on which page a setting is, do not guess: `tap "Search"` on Settings' first page and type its name.
 Apps: """
 
 
@@ -187,9 +190,10 @@ class Hands:
         self.device, self.feed, self.say = Device(name), feed, say
         self.acted = 0.0  # when the last action was made
         self.proved = False  # the device showed what a planned `done` waited for
+        self.before = None  # the screen just before the last action
 
     def do(self, op, **more):
-        self.acted = time.monotonic()
+        self.before, self.acted = self.feed.now, time.monotonic()
         answer = self.device(op, settle=False, **more)
         if not answer.get("ok"):
             raise Lost(answer.get("error", "failed"))
@@ -217,13 +221,72 @@ class Hands:
                 last = spot
             else:
                 last = None
-            if time.monotonic() > end:
+            # (A page that has stood still a while brings nothing more.)
+            if time.monotonic() > end or (not found and time.monotonic() - max(self.feed.changed, self.acted) > 1.3):
                 raise Lost(f'no "{wanted}" came on the screen')
             look = self.feed.fresh(0)
         y = spot["y"]
         if look.get("app") == "" and spot["h"] < look["height"] * 0.03:
             y -= 3.2 * spot["h"]  # the Home Screen: the icon above its name takes the tap
-        self.do("tap", x=spot["x"], y=y, frame=look["frame"])
+        try:
+            self.do("tap", x=spot["x"], y=y, frame=look["frame"])
+        except Lost:  # it was still moving
+            if time.monotonic() > end:
+                raise
+            return self.tap_text(wanted, False)
+        # A floating bar at the bottom (Settings' search) takes the taps of the row that shows just
+        # above it: nothing happens. The page is moved up and the row tapped again.
+        if look.get("app") and 0.84 * look["height"] < y < 0.93 * look["height"]:
+            with self.feed.cond:
+                took = self.feed.cond.wait_for(lambda: self.feed.changed > self.acted, 0.7)
+            if not took:
+                self.scroll(look, "up", 0.2)
+                look = self.feed.rest(self.acted)
+                found = self.find(look, wanted)
+                if found:
+                    spot = max(found, key=lambda t: t["y"])
+                    self.do("tap", x=spot["x"], y=spot["y"], frame=look["frame"])
+
+    def scroll(self, look, way, far=0.42, **more):
+        """The page up or down: from a place with no text on it, and above the keyboard if it is out."""
+        w, h, texts = look["width"], look["height"], look.get("texts", [])
+        keys = any(t["y"] > 0.8 * h and t["text"] in ("123", "ABC", "space", "return") for t in texts)
+        low, high = (0.5, 0.18) if keys else (0.72, 0.72 - far)
+        start, end = (low * h, high * h) if way == "up" else (high * h, low * h)
+
+        def crowded(x, y):
+            return any(abs(t["x"] - x) < t["w"] / 2 + 12 and abs(t["y"] - y) < t["h"] / 2 + 12 for t in texts)
+        places = [(x * w, start + dy) for dy in (0, -30, 30, -60, 60) for x in (0.5, 0.7, 0.35, 0.85)]
+        x, y = next((p for p in places if not crowded(*p)), places[0])
+        self.do("swipe", x=x, y=y, x1=x, y1=y + end - start, **{"duration": 0.2, **more})
+
+    @staticmethod
+    def rows(look):
+        h = look["height"]
+        return {t["text"] for t in look.get("texts", []) if 0.13 * h < t["y"] < 0.88 * h and len(t["text"]) > 2}
+
+    def scroll_to(self, wanted):
+        look = self.feed.rest(self.acted, first=0.5)
+        for way in ("up", "down"):  # to the end of the page, and back up past where it began
+            for _ in range(8):
+                if any(t["y"] < 0.84 * look["height"] for t in self.find(look, wanted)):
+                    return self.tap_text(wanted, False)
+                frame = look["frame"]
+                rows = self.rows(look)
+                self.scroll(look, way, 0.4, duration=0.25, hold=0.12)  # (held: it does not run on past a row)
+                look = self.feed.rest(self.acted, first=0.5)
+                # A page can go further than the finger (a large header that folds away). With no row
+                # left of what was there, rows went by unseen: back until one shows.
+                for _ in range(3):
+                    if look["frame"] == frame or not rows or rows & self.rows(look) or self.find(look, wanted):
+                        break
+                    self.scroll(look, "down" if way == "up" else "up", 0.2, duration=0.2, hold=0.12)
+                    look = self.feed.rest(self.acted, first=0.5)
+                if look["frame"] == frame:
+                    break
+            if self.find(look, wanted):
+                return self.tap_text(wanted, False)
+        raise Lost(f'no "{wanted}" on the whole page')
 
     def make(self, line, seen, first):
         """One line of the model's. Returns the answer when it is `done`."""
@@ -244,14 +307,21 @@ class Hands:
                     self.do("tap", **spot)
             else:
                 self.tap_text(string, first)
+        elif verb == "find":
+            self.scroll_to(string)
         elif verb == "swipe":
             w, h = seen["width"], seen["height"]
-            (x, y, x1, y1) = {"up": (.5, .72, .5, .3), "down": (.5, .3, .5, .72),
-                              "left": (.85, .5, .15, .5), "right": (.15, .5, .85, .5)}[rest]
-            self.do("swipe", x=x * w, y=y * h, x1=x1 * w, y1=y1 * h, duration=0.2)
+            if rest in ("up", "down"):
+                self.scroll(self.feed.now, rest)
+            elif rest in ("left", "right"):
+                x, x1 = (.85, .15) if rest == "left" else (.15, .85)
+                self.do("swipe", x=x * w, y=.5 * h, x1=x1 * w, y1=.5 * h, duration=0.2)
+            else:
+                raise Lost(f"not a way to swipe: {rest[:20]}")
         elif verb == "type":
             if not first:
-                self.feed.rest(self.acted, first=0.5)  # the field the last tap opened
+                # The field the last tap opened: what is typed while its keyboard comes is lost.
+                self.feed.rest(self.acted, first=0.8, quiet=0.25)
             self.do("type", text=string)
         elif verb == "key":
             self.do("key", name=rest)
@@ -263,6 +333,8 @@ class Hands:
             planned = re.match(r'("(?:[^"\\]|\\.)*")\s+if\s+"(.*)"$', rest)
             if planned:
                 end, wanted = time.monotonic() + 3, planned.group(2)
+                if self.before and self.find(self.before, wanted):
+                    raise Lost(f'"{wanted}" was on the screen before the last action, so it proves nothing: check the picture')
                 while not self.find(self.feed.fresh(0), wanted):
                     if time.monotonic() > end:
                         raise Lost(f'not finished: no "{wanted}" came on the screen')
