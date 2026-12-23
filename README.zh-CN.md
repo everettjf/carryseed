@@ -61,7 +61,7 @@ Carryseed 只在 Apple Silicon 的 macOS 上运行。应用会启动自带的小
 - 软件包和插件（0.4）：[Irisin](https://github.com/Lakr233/Irisin) 包管理器（0.10 起；之前设置的设备保留
   Sileo）和 Procursus 软件包，rootless 或 RootHide（0.5）二选一，以及用 ElleKit 注入 SpringBoard
   和应用的插件（tweak）。默认关闭，在“设置 > Packages”里打开（[说明](docs/packages.md)）。
-- 说一句就做好（0.11）：设备窗口旁的助手能听你说话，自己看屏幕、点按和输入，做完开口告诉你；中途可以改口，
+- 说一句就做好（0.11，测试版，你同意后才启用）：设备窗口旁的助手能听你说话，自己看屏幕、点按和输入，做完开口告诉你；中途可以改口，
   说“停”就停。用的是你自己的 ChatGPT 账号（[说明](docs/assistant.md)）。
 - 让 AI 操作它（0.7、0.8）：默认关闭；打开后，Claude Code 这样的 agent 可以看设备屏幕、读文字、
   点按、滑动和输入。窗口上能看到它在做什么，有停止按钮，付款、发送、删除之前会先问你
@@ -139,7 +139,7 @@ brew install --cask everettjf/tap/carryseed
 | 0.8 | 第二部分，看得见、管得住：窗口显示 AI 在做什么并有停止按钮；付款、发送、删除之前先问你；可以不让它碰某些应用；能输入任何语言 |
 | 0.9 | 开发插件的地方，先在 iPhone Duo 上：Mac 上构建，`carryseed tweak install` 装进设备并告诉你 SpringBoard 是否加载；崩溃的插件自动取出；`carryseed log` 读日志（[docs/tweak-development.md](docs/tweak-development.md)）。0.9.11：崩溃报告（`carryseed crash`）。0.9.12：iOS 自己重启后设备会回来 |
 | 0.10 | 设备上的开发工具：新设置的设备用 Irisin 作包管理器（0.10.0）；设备上的 IDE Apelin 能构建插件（0.10.1）；`carryseed forward` 把 Mac 的端口接到设备里（0.10.2）；终端 iGhostVT、进程查看器 Inspector、文件管理器 Fila 可用（0.10.3、0.10.4），它们的扩展也能运行（0.10.5）；终端有自己的名字（0.10.6）；程序出错时会询问它自己的 Mach 异常处理者（0.10.7、0.10.9）；OpenSSH 包的服务在 22 端口应答（0.10.10）；set-user-ID 程序和 `sudo`（0.10.11）；程序自己的崩溃信号处理函数会被调用（0.10.16）；Apple Vision Pro（0.10.20，来自 PR #14）和 tvOS 27.3 的 Apple TV 4K（0.10.29）；`carryseed stacks` 显示进程卡在哪里（0.10.30）；Vision Pro 的 Environments 和数码表冠（0.10.36，[说明](docs/vision-environments.md)）；Apple HomeView（0.10.38） |
-| **0.11** | **说一句就做好**（当前）：设备窗口旁的助手，开口就能用。它用 GPT-Live 听和说，用 GPT-6.1 看屏幕和操作，走你自己的 ChatGPT 账号（[docs/assistant.md](docs/assistant.md)） |
+| **0.11** | **说一句就做好**（当前）：设备窗口旁的助手（测试版），开口就能用。它用 GPT-Live 听和说，用 GPT-6.1 看屏幕和操作，走你自己的 ChatGPT 账号（[docs/assistant.md](docs/assistant.md)） |
 | 1.0 | 稳定版：自动更新、可以回退的 iOS 数据快照，能修的已知问题都修掉 |
 
 详情见 [PLAN.md](PLAN.md) 第 8 节。
@@ -179,7 +179,7 @@ iPhone 和 Apple Silicon Mac 都是 arm64 架构，所以只需要替换内核�
 | [docs/packages.md](docs/packages.md) | 软件包和插件：Irisin（0.10 之前是 Sileo）、Procursus 和 ElleKit（0.4） |
 | [docs/tweak-development.md](docs/tweak-development.md) | 在设备上开发插件：安装、日志、崩溃报告、示例（0.9） |
 | [docs/device-tools.md](docs/device-tools.md) | 设备上的工具：Irisin、Apelin、iGhostVT、Inspector、Fila、Xrash、OpenSSH 是什么、项目链接、怎么装怎么用（0.10） |
-| [docs/assistant.md](docs/assistant.md) | 助手：说话或打字，让它在设备上做事（0.11） |
+| [docs/assistant.md](docs/assistant.md) | 助手（测试版）：说话或打字，让它在设备上做事（0.11） |
 | [docs/agents.md](docs/agents.md) | 让 AI 操作设备：`carryseed` 命令和 MCP 服务器（0.7） |
 | [docs/how-it-works.md](docs/how-it-works.md) | Carryseed 运行 iOS 的原理 |
 | [docs/mac-architecture.md](docs/mac-architecture.md) | Mac 上和虚拟机里的各个部件及其连接 |

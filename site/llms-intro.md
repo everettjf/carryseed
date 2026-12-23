@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Carryseed
 
-> Carryseed runs the user space of an unmodified iOS 27 on an Apple Silicon Mac (macOS 27 or later), with no CPU emulation: real iPhone and iPad models in windows, App Store-free app installs, packages and tweaks (Irisin), and a `carryseed` command and MCP server through which an AI agent on the Mac can see and operate a device. Install: `brew install --cask everettjf/tap/carryseed`.
+> Carryseed runs the user space of an unmodified iOS 27 on an Apple Silicon Mac (macOS 27 or later), with no CPU emulation: real iPhone, iPad, Apple Watch, Apple TV, Apple Vision Pro and HomeView models in windows, App Store-free app installs, packages and tweaks (Irisin), and a `carryseed` command and MCP server through which an AI agent on the Mac can see and operate a device; since 0.11 also a built-in assistant (beta, off until the user agrees) that does what the user says or types, on their own ChatGPT account. Install: `brew install --cask everettjf/tap/carryseed`.
 
 Every link below is the page as plain Markdown; drop `.md` for the web page. All docs in one file: https://carryseed.com/llms-full.txt
 

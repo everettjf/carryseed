@@ -58,7 +58,7 @@ function Videos() {
 
 const features = [
   {
-    title: 'The real iPhone firmware',
+    title: 'The real firmware',
     text: 'SpringBoard, the Lock Screen, system daemons and all 49 built-in apps, from Apple’s unmodified iOS 27.2.1, running natively on Apple Silicon. In an ordinary Mac app, signed and notarized: no SIP changes, no kernel extensions, no administrator password.',
   },
   {
@@ -67,23 +67,23 @@ const features = [
   },
   {
     title: 'Your own apps',
-    text: 'Drop an unencrypted .ipa on the window to install it. A Mac window with touch, pinch, keyboard, buttons, sound, and (new in 0.6) landscape.',
+    text: 'Drop an unencrypted .ipa on the window to install it. A Mac window with touch, pinch, keyboard, buttons, sound and landscape.',
   },
   {
     title: 'Packages and tweaks',
-    text: 'Off until you turn it on: the Irisin package manager (Sileo on devices set up before 0.10) with Procursus packages, rootless or (new in 0.5) RootHide, and tweaks loaded with ElleKit, with RootHide only into the apps you pick.',
+    text: 'Off until you turn it on: the Irisin package manager (Sileo on devices set up before 0.10) with Procursus packages, rootless or RootHide, and tweaks loaded with ElleKit, with RootHide only into the apps you pick.',
   },
   {
-    title: 'An AI can operate it',
-    text: 'Off until you turn it on: an agent such as Claude Code sees a device’s screen, reads its text, and taps, swipes and types in any language to do what you ask. You watch each action on the window, can stop it, and are asked before it pays, sends or deletes. One command, carryseed skill install, teaches your agent how.',
+    title: 'More than iPhones',
+    text: 'An iPhone 14, an iPhone 18 Pro, an iPhone Duo that folds, iPads, an Apple Watch, an Apple TV 4K, an Apple Vision Pro and an Apple HomeView, each in a window of its own and several at a time, as far as your Mac’s memory goes.',
   },
   {
     title: 'A place to develop tweaks',
-    text: 'New in 0.9: build a tweak on the Mac and one command puts it into iOS, restarts SpringBoard and tells you seven seconds later whether it loaded. A tweak that crashes SpringBoard is taken out again, and carryseed log reads what SpringBoard and apps print. By hand or by your agent: with the mtweak skill from Modern Tweaks (mtweak.dev), you open an app’s page and say what should change.',
+    text: 'Build a tweak on the Mac and one command puts it into iOS, restarts SpringBoard and tells you seven seconds later whether it loaded. A tweak that crashes SpringBoard is taken out again, and carryseed log reads what SpringBoard and apps print. By hand or by your agent: with the mtweak skill from Modern Tweaks (mtweak.dev), you open an app’s page and say what should change.',
   },
   {
     title: 'Developer tools on the device',
-    text: 'New in 0.10: the open-source IDE Apelin builds a tweak inside iOS, and a terminal, a process viewer and a file manager install from Irisin. carryseed forward joins a port of the Mac to one in the device, so ssh and scp reach it, carryseed crash says why a process died, and carryseed stacks where one hangs.',
+    text: 'The open-source IDE Apelin builds a tweak inside iOS, and a terminal, a process viewer and a file manager install from Irisin. carryseed forward joins a port of the Mac to one in the device, so ssh and scp reach it, carryseed crash says why a process died, and carryseed stacks where one hangs.',
   },
 ];
 
@@ -105,8 +105,8 @@ const roadmap = [
   ['0.7', 'An AI that works your iPhone for you: through a local MCP server, off until you turn it on, an agent such as Claude Code sees a device’s screen, reads its text, and taps, swipes, types and opens apps.'],
   ['0.8', 'Visible and safe: the device’s window shows what the AI does and has a Stop button, Carryseed asks you before the AI pays, sends or deletes, you can keep apps from it, and it types in any language.'],
   ['0.9', 'A place to develop tweaks, without a jailbroken phone: build one on the Mac, one command puts it into a device and says whether SpringBoard loaded it, a crashing tweak is taken out again, and the logs and crash reports come to the Mac.'],
-  ['0.10', 'Developer tools on the device itself (current): Irisin is the package manager for new setups, the on-device IDE Apelin builds a tweak, a terminal, a process viewer and a file manager work, carryseed forward joins a port of the Mac to one in the device, ssh reaches the OpenSSH package’s server, sudo works, the calls these tools make most are answered as XNU does, a program’s own crash-signal handler is called (0.10.16), carryseed stacks shows where a process hangs (0.10.30), and an Apple Vision Pro with its Environments, an Apple TV 4K and an Apple HomeView run beside the iPhones and iPads.', true],
-  ['0.11', 'Your own AI agent, better at a device: sharper screen reading, a record of every step, and push-to-talk that hands what you say to it, with the Mac’s own speech recognition.'],
+  ['0.10', 'Developer tools on the device itself: Irisin is the package manager for new setups, the on-device IDE Apelin builds a tweak, a terminal, a process viewer and a file manager work, carryseed forward joins a port of the Mac to one in the device, ssh reaches the OpenSSH package’s server, sudo works, the calls these tools make most are answered as XNU does, a program’s own crash-signal handler is called (0.10.16), carryseed stacks shows where a process hangs (0.10.30), and an Apple Vision Pro with its Environments, an Apple TV 4K and an Apple HomeView run beside the iPhones and iPads.'],
+  ['0.11', 'Say it, and it is done (current): a beta of an assistant beside the device’s window. You talk or type; it looks at the screen, taps and types, answers aloud, and can be corrected or stopped midway, on your own ChatGPT account.', true],
   ['1.0', 'Stable: updates itself, iOS snapshots to go back to, and the fixable known issues fixed.'],
 ];
 
@@ -147,7 +147,49 @@ export default function Home() {
       </header>
       <main className={styles.container}>
         <Videos />
+        <section className={styles.section} id="ai">
+          <h2>Let AI work the device</h2>
+          <p>Two ways, both off until you turn them on. Either way you see each action on the window, can stop it at any moment, and are asked before it pays, sends or deletes.</p>
+          <div className={styles.ways}>
+            <div className={styles.way}>
+              <h3>
+                Say it to the assistant <span className={styles.beta}>Beta</span>
+              </h3>
+              <p>
+                New in 0.11. Talk to the window beside your device, or type: “turn on Dark Mode, then set an alarm for
+                7:30”. It looks at the screen, taps and types, and tells you when it is done. Change your mind or say
+                “stop” while it works.
+              </p>
+              <p>
+                It runs on your own ChatGPT account, through OpenAI’s Codex. Nothing starts and nothing is sent until you
+                open it and agree; while it works, the device’s screen and your voice go to OpenAI. It is still being
+                tested, so check what it did.
+              </p>
+              <Link to="/docs/assistant/">Set up the assistant</Link>
+            </div>
+            <div className={styles.way}>
+              <h3>Bring your own agent, over MCP</h3>
+              <p>
+                Claude Code, Codex, Cursor or any MCP client sees the screen, reads its text, and taps, swipes, types,
+                opens apps, starts devices and installs .ipa files. Turn it on in Settings &gt; Agents, then:
+              </p>
+              <CodeBlock language="bash">claude mcp add carryseed -- /Applications/Carryseed.app/Contents/MacOS/carryseed mcp</CodeBlock>
+              <p>An agent with a shell needs no MCP: this teaches it the carryseed command.</p>
+              <CodeBlock language="bash">carryseed skill install</CodeBlock>
+              <Link to="/docs/agents/">Tools, settings and safeguards</Link>
+            </div>
+          </div>
+          <img
+            className={styles.shot}
+            src="/img/assistant.png"
+            width="1396"
+            height="1824"
+            loading="lazy"
+            alt="An iPhone 14 in Carryseed in Dark Mode, and beside it the assistant’s window: the request, each step it took, and its answer."
+          />
+        </section>
         <section className={styles.section}>
+          <h2>What it runs</h2>
           <div className={styles.features}>
             {features.map((f) => (
               <div key={f.title} className={styles.feature}>

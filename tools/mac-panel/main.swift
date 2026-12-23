@@ -2462,7 +2462,7 @@ private final class SettingsTabs: NSTabViewController {
     // until turned on here.
     func addAgents() {
         // The app's own assistant (Assistant.swift) first, then other programs.
-        let own = NSButton(checkboxWithTitle: "Assistant: do tasks on devices with ChatGPT", target: self, action: #selector(toggleAssistant(_:)))
+        let own = NSButton(checkboxWithTitle: "Assistant (beta): do tasks on devices with ChatGPT", target: self, action: #selector(toggleAssistant(_:)))
         own.identifier = NSUserInterfaceItemIdentifier(AssistantModel.consentKey)
         own.toolTip = "The sparkles button of a device\u{2019}s window. While a task runs, pictures of that device\u{2019}s screen and the text on them go to OpenAI"
         let fast = NSButton(checkboxWithTitle: "Answer faster (uses more of your ChatGPT plan)", target: self, action: #selector(toggleAssistant(_:)))
@@ -4869,7 +4869,7 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
             let item = NSToolbarItem(itemIdentifier: id)
             item.label = "Assistant"
             item.paletteLabel = "Assistant"
-            item.toolTip = "Tell the assistant what to do on this device"
+            item.toolTip = "Tell the assistant what to do on this device (beta)"
             item.image = NSImage(systemSymbolName: "sparkles", accessibilityDescription: "Assistant")
             item.target = self
             item.action = #selector(showAssistant(_:))
@@ -5515,7 +5515,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, HomeWindowDele
         device.addItem(withTitle: "Restart SpringBoard", action: #selector(DeviceController.restartSpringBoard),
                        keyEquivalent: "")
         device.addItem(.separator())
-        let assistant = device.addItem(withTitle: "Assistant", action: #selector(DeviceController.showAssistant(_:)), keyEquivalent: "k")
+        let assistant = device.addItem(withTitle: "Assistant (Beta)", action: #selector(DeviceController.showAssistant(_:)), keyEquivalent: "k")
         assistant.image = NSImage(systemSymbolName: "sparkles", accessibilityDescription: "Assistant")
         // Command-period, the Mac's "stop what you are doing".
         device.addItem(withTitle: "Stop Agents", action: #selector(DeviceController.toggleAgentsStopped(_:)), keyEquivalent: ".")

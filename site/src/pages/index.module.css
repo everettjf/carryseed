@@ -78,6 +78,8 @@
 }
 
 .section {
+  /* A link to a section leaves room for the bar at the top. */
+  scroll-margin-top: var(--ifm-navbar-height);
   padding: 2.5rem 0;
   border-top: 1px solid var(--ifm-color-emphasis-300);
 }
@@ -295,4 +297,39 @@
   .table td:first-of-type {
     color: var(--ifm-color-primary);
   }
+}
+
+/* The two ways to have an AI work a device. */
+.ways {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));
+  gap: 1.5rem 2.5rem;
+}
+
+.way {
+  min-width: 0;
+}
+
+.way pre,
+.way code {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.beta {
+  display: inline-block;
+  padding: 0.1em 0.55em;
+  border: 1px solid currentColor;
+  border-radius: 1em;
+  font-size: 0.7rem;
+  font-weight: 600;
+  vertical-align: middle;
+}
+
+.shot {
+  display: block;
+  width: 100%;
+  max-width: 30rem;
+  height: auto;
+  margin: 2rem auto 0;
 }

@@ -86,14 +86,16 @@ final class AssistantModel: ObservableObject {
         phase = name == "consent" ? .consent : name == "signin" ? .signedOut : .ready
         deviceUp = true
         switch name {
-        case "listening": voice = .on; level = 0.6; hearing = "打开深色模式，再定一个明早"
+        case "listening": voice = .on; level = 0.6; hearing = "Turn on Dark Mode, then set an"
         case "working":
             voice = .on; running = true; level = 0.3
-            add(.task, "打开深色模式，再定一个明早七点半的闹钟"); add(.voice, "好，我来处理。")
+            add(.task, "Turn on Dark Mode, then set an alarm for 7:30"); add(.voice, "Sure, on it.")
             add(.step, "Open Settings"); add(.step, "Tap \u{201C}Appearance\u{201D}"); add(.step, "Tap \u{201C}Dark\u{201D}")
         case "done":
-            add(.task, "打开深色模式，再定一个明早七点半的闹钟"); add(.step, "Open Clock"); add(.step, "Type \u{201C}7:30\u{201D}")
-            add(.answer, "深色模式已打开，明早 7:30 的闹钟也定好了。"); add(.problem, "OpenAI is busy. Try again in a moment.")
+            voice = .on; level = 0.3
+            add(.task, "Turn on Dark Mode, then set an alarm for 7:30"); add(.voice, "Sure, on it.")
+            for step in ["Open Settings", "Tap \u{201C}Appearance\u{201D}", "Tap \u{201C}Dark\u{201D}", "Open Clock", "Tap \u{201C}Alarms\u{201D}", "Tap \u{201C}+\u{201D}", "Type \u{201C}7:30\u{201D}"] { add(.step, step) }
+            add(.voice, "Dark Mode is on, and your alarm is set for 7:30.")
         default: break
         }
     }
@@ -334,6 +336,7 @@ private struct AssistantView: View {
         case .consent:
             VStack(alignment: .leading, spacing: 12) {
                 heading("Say it, and it is done", "Tell the assistant what you want on \(model.name). It looks at the screen, taps and types, and you see every step.")
+                fact("testtube.2", "This is a beta: it is still being tested, and off until you continue here.")
                 fact("arrow.up.forward.app", "While a task runs, pictures of this device\u{2019}s screen, the text on them and the names of its apps go to OpenAI, under your ChatGPT account. So does what you write.")
                 fact("mic", "While the microphone is on, your voice goes to OpenAI too, and it answers aloud. It is off until you turn it on.")
                 fact("gauge.with.dots.needle.50percent", "It works through Codex and uses your ChatGPT plan\u{2019}s allowance, for the time it listens as well.")
@@ -525,7 +528,7 @@ final class AssistantPanel: NSObject, NSWindowDelegate {
         panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 300, height: 480),
                         styleMask: [.titled, .closable, .resizable, .utilityWindow], backing: .buffered, defer: false)
         super.init()
-        panel.title = "Assistant"
+        panel.title = "Assistant (Beta)"
         panel.isFloatingPanel = false
         panel.hidesOnDeactivate = false
         panel.isReleasedWhenClosed = false

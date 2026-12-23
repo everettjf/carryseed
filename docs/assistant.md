@@ -1,8 +1,12 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
-# Assistant: say it, and it is done
+# Assistant (beta): say it, and it is done
+
+> **Beta.** The assistant is still being tested, and it is off: nothing of it runs, and nothing is
+> sent, until you open it and agree. Tell us how it goes on
+> [GitHub](https://github.com/everettjf/carryseed/issues).
 
 Since 0.11 you can tell a device what to do. Click the sparkles button at the top of its window
-(or **Device > Assistant**, Command-K), turn the microphone on and say "turn on Dark Mode, and set
+(or **Device > Assistant (Beta)**, Command-K), turn the microphone on and say "turn on Dark Mode, and set
 an alarm for half past seven". The assistant opens the apps, taps and types while you watch, and
 tells you aloud when it is done. You can type instead.
 
