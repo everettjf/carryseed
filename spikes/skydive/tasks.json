@@ -12,5 +12,10 @@
   {"name": "model-to-reminder", "prompt": "Look up this phone's Model Number in Settings > General > About, and add a reminder that says: {token} MODELNUMBER, with the number in its place. Leave the list that shows it open.", "app": "com.apple.reminders", "screen": "{token} ?MPUX3"},
   {"name": "checklist", "prompt": "In Notes, make a new note with a checklist of three items: apples {token}, pears {token}, plums {token}. Leave the note open.", "app": "com.apple.mobilenotes", "screen": "apples ?{token}"},
   {"name": "example-com", "prompt": "Open example.com in Safari and answer with the first sentence of the page. Leave the page open.", "app": "com.apple.mobilesafari", "screen": "(?i)documentation", "answer": "(?i)documentation examples"},
-  {"name": "wikipedia", "prompt": "In Safari, open the English Wikipedia article about the {word}, and answer with its first sentence.", "app": "com.apple.mobilesafari", "screen": "(?i){word}", "answer": "(?i){word}"}
+  {"name": "wikipedia", "prompt": "In Safari, open the English Wikipedia article about the {word}, and answer with its first sentence.", "app": "com.apple.mobilesafari", "screen": "(?i){word}", "answer": "(?i){word}"},
+  {"name": "zh-about", "prompt": "打开设置，看看这台设备的型号名称是什么，告诉我，停在那个页面。", "app": "com.apple.Preferences", "screen": "型号名称|Model Name", "answer": "iPhone|iPad"},
+  {"name": "zh-note", "prompt": "在备忘录里新建一条，写上：买苹果 {token} and pears，停在这条备忘录。", "app": "com.apple.mobilenotes", "screen": "买苹果 ?{token} ?and pears"},
+  {"name": "location-prompt", "prompt": "Open Maps and do not let it use my location. Leave the map open.", "app": "com.apple.Maps", "screen": "(?s)^(?!.*Allow Once).*(Apple Maps|Location Services)"},
+  {"name": "keyboard-setting", "prompt": "Open the page of Settings with the switches for Auto-Correction and Smart Punctuation, and leave it open.", "app": "com.apple.Preferences", "screen": "Auto-Correction"},
+  {"name": "calendar-settings", "prompt": "Open the settings of the Calendar app inside Settings > Apps, and leave them open.", "app": "com.apple.Preferences", "screen": "how\\s+your\\s+calendar"}
 ]

@@ -1322,8 +1322,25 @@ final class ControlService: @unchecked Sendable {
         return (request.results ?? []).compactMap { observation in
             guard let best = observation.topCandidates(1).first else { return nil }
             let b = observation.boundingBox
-            return TextItem(text: best.string, box: CGRect(x: b.minX, y: 1 - b.maxY, width: b.width, height: b.height))
+            return TextItem(text: proper(best.string), box: CGRect(x: b.minX, y: 1 - b.maxY, width: b.width, height: b.height))
         }.sorted { ($0.box.minY, $0.box.minX) < ($1.box.minY, $1.box.minX) }
+    }
+
+    /// Apple's names begin with an i that is often read as "\u{00A1}" ("\u{00A1}Phone Storage"), which no
+    /// one who looks for the name would write.
+    private static let mistaken = try! NSRegularExpression(
+        pattern: "\u{00A1}(?=Phone|Cloud|Tunes|Message|Movie|(Pad|Pod|Mac|OS|Work|Photo|Book)(s|OS)?(?![a-z]))")
+    private static func proper(_ text: String) -> String {
+        guard text.contains("\u{00A1}") else { return text }
+        return mistaken.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text), withTemplate: "i")
+    }
+
+    /// The keyboard that is out makes other signs of the letters it is given (pinyin, kana, hangul):
+    /// its own keys say so.
+    private static let composing: Set<String> = ["\u{62FC}", "\u{62FC}\u{97F3}", "\u{7B14}\u{753B}", "\u{7B46}\u{756B}", "\u{6CE8}\u{97F3}", "\u{7A7A}\u{683C}", "\u{6362}\u{884C}",
+                                                 "\u{63DB}\u{884C}", "\u{7A7A}\u{767D}", "\u{6539}\u{884C}", "\u{3042}\u{3044}\u{3046}", "\u{304B}\u{306A}", "\u{AC04}\u{ACA9}", "\u{C2A4}\u{D398}\u{C774}\u{C2A4}", "\u{3142}", "\u{3141}"]
+    private func composes(_ items: [TextItem]) -> Bool {
+        items.contains { $0.box.midY > 0.55 && Self.composing.contains($0.text.trimmingCharacters(in: .whitespaces)) }
     }
 
     /// The text on a frame, read once a frame.
@@ -1689,7 +1706,11 @@ final class ControlService: @unchecked Sendable {
             // pasteboard gets it (idroid-installd, which also lets the app in front paste it
             // unasked), and Command-V pastes it. A Return at the end is pressed after it.
             let unknown = Set(string.filter { Self.characters[$0] == nil })
+            // (Letters given to a pinyin keyboard become Chinese, or lose their spaces: pasted too.
+            // Digits, as for a time wheel, which takes no paste, go as keys.)
+            let words = string.contains { $0.isLetter || $0 == " " || $0 == "." }
             let pasting = !unknown.isEmpty || request["paste"] as? Bool == true
+                || words && !["watch", "tv", "home"].contains(device.family) && composes(text(device, before))
             guard !pasting || !["watch", "tv", "home"].contains(device.family) else {
                 throw ControlError(message: "On \(device.family == "tv" ? "Apple TV" : device.family == "home" ? "Apple HomeView" : "Apple Watch") `type` sends only the keys of a US keyboard, which has no \(unknown.sorted().map { "\"\($0)\"" }.joined(separator: ", ")). Nothing was typed.")
             }

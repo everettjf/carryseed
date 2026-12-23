@@ -171,8 +171,8 @@ file. Making tweaks is taught at [mtweak.dev/llms.txt](https://mtweak.dev/llms.t
 - **`type` types any text.** Plain English text goes key by key, as from a connected keyboard.
   Anything else (Chinese, accents, emoji) is pasted in whole: Carryseed's helper in iOS puts it
   on iOS's pasteboard, replacing what was there, and lets the app in front paste that one text
-  without iOS asking you. If the device has several keyboard languages, typed plain text can
-  come out in another script; `paste=true` pastes it instead. On Apple Watch only plain English
+  without iOS asking you. Where a Chinese, Japanese or Korean keyboard is out, letters are pasted
+  as well (since 0.11.6), as it would turn them into its own script; `paste=true` always pastes. On Apple Watch only plain English
   text can be typed.
 - **On the Home Screen** the name under an icon does not take a tap in iOS. When an agent taps
   one, Carryseed taps the icon above it instead and says so.

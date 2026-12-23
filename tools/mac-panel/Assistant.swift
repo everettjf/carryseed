@@ -685,7 +685,10 @@ struct ScreenLook {
         guard !want.isEmpty else { return items.filter { $0.text.contains(wanted) } }
         let same = items.filter { Self.plain($0.text) == want }
         if !same.isEmpty { return same }
-        return items.filter { let text = Self.plain($0.text); return text.contains(want) && text.count < 2 * want.count + 4 }
+        let longer = items.filter { let text = Self.plain($0.text); return text.contains(want) && text.count < 2 * want.count + 4 }
+        if !longer.isEmpty || want.count < 4 { return longer }
+        // The name as another version of the system has it, a sign or two longer than this one's.
+        return items.filter { let text = Self.plain($0.text); return want.hasPrefix(text) && 4 * text.count >= 3 * want.count }
     }
 
     /// The rows of the page, without what floats at its top and bottom.
@@ -802,6 +805,7 @@ private final class AssistantHands {
     private(set) var proved = false  // the device showed what a planned `done` waited for
     private var before: ScreenLook?  // the screen just before the last action
     private var risk: String?        // what the model says of the next action
+    private var tapped: Double?      // where across the screen the last tap was, in the app that is open
     private let record: AssistantRecord?
 
     init(device: String, feed: ScreenFeed, record: AssistantRecord?, cancelled: @escaping () -> Bool) {
@@ -823,6 +827,8 @@ private final class AssistantHands {
         record?.touch(op, x: (values["x"] as? NSNumber)?.doubleValue, y: (values["y"] as? NSNumber)?.doubleValue)
         let asked = uptime()
         acted = asked
+        if op == "tap", let x = values["x"] as? Double, let width = feed.now?.width { tapped = x / max(1, width) }
+        if op == "open" { tapped = nil }
         do { _ = try ControlService.shared.assist(request) } catch let error as ControlError { throw Lost(why: error.message) }
         // (Where the user was asked first, the action came after their answer.)
         if uptime() - asked > 2 { acted = uptime() - 0.2 }
@@ -873,12 +879,14 @@ private final class AssistantHands {
     }
 
     /// The page up or down, from a place with no text on it, and above the keyboard where it is out.
-    private func scroll(_ look: ScreenLook, up: Bool, far: Double = 0.42, duration: Double = 0.2, hold: Double? = nil) throws {
+    /// `across`: where the finger goes, as shares of the width, the first that is free.
+    private func scroll(_ look: ScreenLook, up: Bool, far: Double = 0.42, duration: Double = 0.2, hold: Double? = nil,
+                        across: [Double] = [0.5, 0.7, 0.35, 0.85]) throws {
         let (low, high) = look.hasKeyboard ? (0.5, 0.18) : (0.72, 0.72 - far)
         let start = (up ? low : high) * look.height, end = (up ? high : low) * look.height
-        var place = (x: look.width / 2, y: start)
+        var place = (x: across[0] * look.width, y: start)
         search: for dy in [0.0, -30, 30, -60, 60] {
-            for x in [0.5, 0.7, 0.35, 0.85] {
+            for x in across {
                 let p = (x: x * look.width, y: start + dy)
                 if !look.items.contains(where: { abs($0.x - p.x) < $0.w / 2 + 12 && abs($0.y - p.y) < $0.h / 2 + 12 }) { place = p; break search }
             }
@@ -891,17 +899,33 @@ private final class AssistantHands {
     /// Down the page, and then up it, until the text shows.
     private func find(_ wanted: String) throws {
         var look = try rest(first: 0.5)
-        for up in [true, false] {
-            for _ in 0..<10 {
-                if look.find(wanted).contains(where: { $0.y < 0.84 * look.height }) { return try tap(wanted, atOnce: false) }
+        // A wide screen (an iPad, a Duo unfolded) often has a list at its left and a page at its
+        // right, which scroll each for itself: first the page a tap in the list has just opened, else
+        // the list, and then the other.
+        let list = [0.2, 0.12, 0.28], page = [0.7, 0.6, 0.85], fromList = tapped.map { $0 < 0.4 } ?? false
+        let columns = look.width > 0.6 * look.height ? (fromList ? [page, list] : [list, page]) : [[0.5, 0.7, 0.35, 0.85]]
+        let end = uptime() + 40
+        for (across, up) in columns.map({ ($0, true) }) + columns.map({ ($0, false) }) {
+            for _ in 0..<10 where uptime() < end {
+                if look.find(wanted).contains(where: { $0.y < 0.84 * look.height }) {
+                    do { return try tap(wanted, atOnce: false) } catch let lost as Lost {
+                        // Seen while the page still ran on, and gone by: back to it.
+                        guard lost.why.hasSuffix("came on the screen"), uptime() < end else { throw lost }
+                        for _ in 0..<3 {
+                            try scroll(look, up: !up, far: 0.2, duration: 0.2, hold: 0.12, across: across)
+                            look = try rest(first: 0.5)
+                            if !look.find(wanted).isEmpty { return try tap(wanted, atOnce: false) }
+                        }
+                    }
+                }
                 let frame = look.frame, rows = look.rows
-                try scroll(look, up: up, far: 0.4, duration: 0.25, hold: 0.12)
+                try scroll(look, up: up, far: 0.4, duration: 0.25, hold: 0.12, across: across)
                 look = try rest(first: 0.5)
                 if look.frame == frame { break }
                 // A page can go further than the finger (a large header that folds away). With no row
                 // left of what was there, rows went by unseen: back until one shows.
                 for _ in 0..<3 where !rows.isEmpty && rows.isDisjoint(with: look.rows) && look.find(wanted).isEmpty {
-                    try scroll(look, up: !up, far: 0.2, duration: 0.2, hold: 0.12)
+                    try scroll(look, up: !up, far: 0.2, duration: 0.2, hold: 0.12, across: across)
                     look = try rest(first: 0.5)
                 }
             }
@@ -939,10 +963,14 @@ private final class AssistantHands {
         case "find": try find(Self.string(rest))
         case "swipe":
             let look = feed.now ?? seen
-            switch rest {
-            case "up", "down": try scroll(look, up: rest == "up")
+            let words = rest.split { " ,".contains($0) }.map(String.init)
+            switch words.first ?? "" {
+            case "up", "down":
+                // (With a point: in that column of a wide screen.)
+                let x = words.count > 1 ? Double(words[1]).map { min(max($0 / max(1, look.width), 0.04), 0.96) } : nil
+                try scroll(look, up: words[0] == "up", across: x.map { [$0, max(0.04, $0 - 0.06), min(0.96, $0 + 0.06)] } ?? [0.5, 0.7, 0.35, 0.85])
             case "left", "right":
-                let from = rest == "left" ? 0.85 : 0.15
+                let from = words[0] == "left" ? 0.85 : 0.15
                 try act("swipe", ["x": from * look.width, "y": look.height / 2, "x1": (1 - from) * look.width, "y1": look.height / 2, "duration": 0.2])
             default: throw Lost(why: "`swipe` takes up, down, left or right")
             }
@@ -950,8 +978,23 @@ private final class AssistantHands {
             // The field the last tap opened: what is typed while its keyboard comes is lost.
             if !first { _ = try self.rest(first: 0.8, quiet: 0.25) }
             try act("type", ["text": Self.string(rest)])
-        case "key": try act("key", ["name": rest])
-        case "open": try act("open", ["bundle": Self.string(rest)])
+        case "key":
+            try act("key", ["name": rest])
+            // (An `open` of the same app would else be told it is still in front, while it leaves.)
+            if rest == "home" {
+                let end = uptime() + 2
+                while uptime() < end, let front = try feed.fresh().app, !front.isEmpty {}
+            }
+        case "open":
+            let bundle = Self.string(rest)
+            // What comes next is meant for that app, not for what is still in front. (One that was just
+            // ending does not come: asked again.)
+            opening: for _ in 0..<2 {
+                try act("open", ["bundle": bundle])
+                let end = uptime() + 4
+                while uptime() < end { if try feed.fresh().app ?? bundle == bundle { break opening } }
+            }
+            guard try feed.fresh().app ?? bundle == bundle else { throw Lost(why: "\(bundle) did not come to the front") }
         case "risk": risk = Self.string(rest)
         case "wait": Thread.sleep(forTimeInterval: 0.4)
         case "done":
@@ -1061,7 +1104,7 @@ final class AssistantRunner: @unchecked Sendable {
 
     """
 
-    private static func instructions(_ family: String) -> String {
+    private static func instructions(_ family: String, twoColumns: Bool) -> String {
         let look = "Each message shows the screen now: a picture, and the text on it as `text @ x,y` in the picture's pixels. "
         let end = """
         wait               the screen is still loading: look again
@@ -1084,6 +1127,8 @@ final class AssistantRunner: @unchecked Sendable {
 
             """ + end + "Be quick: write the steps you are sure of in one answer, four at most, then look where the focus is.\nApps: "
         }
+        // Two columns side by side: an iPad, and an iPhone Duo while it is open.
+        let wide = "A wide screen may show a list at its left and a page at its right, which scroll apart: `swipe up X Y` scrolls what is at X Y, and `find` looks in both. In Settings the search field is at the top or bottom of the left list: where another \"Search\" shows, tap the field by X Y.\n"
         let what = ["watch": "an Apple Watch", "vision": "an Apple Vision Pro (a tap is a look and a pinch; apps are windows that float)",
                     "home": "an Apple HomeView (a square touch screen)", "pad": "an iPad"][family] ?? "a phone (iOS)"
         return "You operate \(what) for the user. " + look + common + """
@@ -1100,8 +1145,8 @@ final class AssistantRunner: @unchecked Sendable {
         After a tap that opens a page you have not seen, use only `tap "TEXT"`, `find` or `type` in the same answer, never X Y.
         Be quick: write every step you are sure of in one answer (for example: open an app, tap "General", tap "About"). Stop writing where you must see the result first. If the picture already shows the goal, answer done at once. End a plan that finishes the task with `done ... if ...`.
         Good to know: a time wheel (an alarm, an event) takes typing: tap the hour in its middle row, then `type "7:45"`. The keyboard hides what is below it: `find` scrolls there. Settings: this iOS has "Appearance" in place of "Display & Brightness"; where you are not sure on which page a setting is, do not guess: `tap "Search"` on Settings' first page and type its name.
-        Apps:
-        """ + " "
+
+        """ + (twoColumns ? wide : "") + "Apps: "
     }
 
     /// A thread for the conversation, warm: its first turn, the slow one, is had before a task
@@ -1116,7 +1161,8 @@ final class AssistantRunner: @unchecked Sendable {
         var names: [String: String] = [:]
         for app in apps { if let bundle = app["bundle"] as? String, let name = app["name"] as? String { names[bundle] = name } }
         let list = names.sorted { $0.value < $1.value }.map { "\($0.value)=\($0.key)" }.joined(separator: ", ")
-        var instructions = Self.instructions(family) + list
+        let model = (try? ControlService.shared.assist(["op": "about", "device": device]))?["model"] as? String ?? ""
+        var instructions = Self.instructions(family, twoColumns: family == "pad" || model.contains("Duo")) + list
         // An Apple Watch takes no `open` (it has no helper of ours to do it).
         if family == "watch" {
             instructions = instructions.components(separatedBy: "\n").filter { !$0.hasPrefix("open BUNDLE") && !$0.hasPrefix("Apps:") }.joined(separator: "\n")

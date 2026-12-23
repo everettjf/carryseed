@@ -111,6 +111,8 @@ what failed.
 - A short task takes 5 to 10 seconds, one through several apps or long pages 10 to 30 (measured on an
   iPhone 14 with an M6; it depends on OpenAI's service). Games and anything that needs quick reactions
   are too fast for it.
+- A device in Chinese works too, and so do the two columns of an iPad and an unfolded iPhone Duo
+  (since 0.11.6).
 - It gets things wrong at times. Look at the screen before you rely on what it says.
 - It uses your ChatGPT plan's allowance, for the time the microphone is on as well. Once that is used
   up it asks before it uses credits of your OpenAI account.

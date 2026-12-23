@@ -5227,6 +5227,10 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, HomeWindowDele
             return "\(device.name)'s storage is not connected: \(device.storage.path). Connect the disk it is on."
         }
         guard device.installed else { return "\(device.name) is not set up yet: finish its setup in Carryseed." }
+        // (A question on the Mac would hold up every agent until someone answers it.)
+        if controllers[id]?.vm.active != true, let (needed, total) = crowded(by: device) {
+            return "Starting \(device.name) as well would take \(needed / 1024) of this Mac's \(total / 1024) GiB of memory and leave less than 6 for macOS. Stop another device first, or ask the user to start this one in Carryseed."
+        }
         open(device, start: true)
         return nil
     }
@@ -5282,14 +5286,19 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, HomeWindowDele
         return true
     }
 
-    func allowStart(_ vm: GuestVM) -> Bool {
-        guard !quitting else { return false }
-        if vm.device.legacy { return true }
+    /// The memory all would take with this device too, and the Mac's (MiB), where that leaves macOS little.
+    private func crowded(by device: Device) -> (needed: Int, total: Int)? {
+        if device.legacy { return nil }
         let total = Int(ProcessInfo.processInfo.physicalMemory / GuestVM.mib)
-        let needed = controllers.values.reduce(vm.device.memory + 2048) { sum, controller in
+        let needed = controllers.values.reduce(device.memory + 2048) { sum, controller in
             sum + (controller.vm.active ? controller.vm.memory + 2048 : 0)
         }
-        guard needed > total - 6144 else { return true }
+        return needed > total - 6144 ? (needed, total) : nil
+    }
+
+    func allowStart(_ vm: GuestVM) -> Bool {
+        guard !quitting else { return false }
+        guard let (needed, total) = crowded(by: vm.device) else { return true }
         let alert = NSAlert()
         alert.messageText = "Running these together may make your Mac slow: \(needed / 1024) GiB of \(total / 1024) GiB"
         alert.informativeText = "Starting \(vm.device.name) would leave less than 6 GiB for macOS and other apps."

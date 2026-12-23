@@ -722,7 +722,7 @@ M1–M4 的成果：Mac 上以 CPU 渲染运行，原生窗口、触控、键盘
 **接下来的两个大版本（2026-12-18 用户定；同日晚对调：先 tweak 开发平台，后 Skydive）**
 
 - [ ] **0.9：iOS tweak 开发平台**。出发点是在 Carryseed 里验证 tweak 很容易：不用真机、不用越狱，装上就能看效果，崩了有安全模式，设备可以 Duplicate 出一份随便折腾。现有的基础是 0.4/0.5 的 Sileo、ElleKit 注入、安全模式和 `--log trap` 的日志。要做的方向（未细化）：从 Mac 一条命令把编好的 tweak（.deb 或 dylib）装进设备并重载 SpringBoard 或目标 App；把 tweak 的日志和崩溃直接送回 Mac；和 Theos 之类现成工具链接上；让 agent 也能走这条路（改、装、看屏幕验证）。不做：绕过 App 的越狱检测、FairPlay、任何保护的绕过。
-- [ ] **0.11：Skydive**（2026-12-19 由 0.10 改为 0.11，0.10 给了设备上的开发工具）。0.7 方案里还没做的那一半：Carryseed 自己的内置助手，说一句话或给一个任务，AI 看着 iOS 的屏幕把它做完（0.7/0.8 做的是给外部 agent 用的 `carryseed` 命令和 MCP，以及看得见、能停、会问的那一层）。沿用上面已定的取舍：不接 Skydive 的非公开接口，普通视觉模型加 macOS 自带语音识别，入口建在现有的设备控制服务上。动手前要先定：用哪家模型、密钥放哪、按住说话的交互。
+- [x] **0.11：Skydive**（2026-12-19 由 0.10 改为 0.11，0.10 给了设备上的开发工具）。0.7 方案里还没做的那一半：Carryseed 自己的内置助手，说一句话或给一个任务，AI 看着 iOS 的屏幕把它做完（0.7/0.8 做的是给外部 agent 用的 `carryseed` 命令和 MCP，以及看得见、能停、会问的那一层）。沿用上面已定的取舍：不接 Skydive 的非公开接口，普通视觉模型加 macOS 自带语音识别，入口建在现有的设备控制服务上。动手前要先定：用哪家模型、密钥放哪、按住说话的交互。 **（2026-12-22 起已做，做法见下面 0.11.0 到 0.11.6）**
 
 - [x] **0.8.15（2026-12-18）** 收尾的一版。(1) Mac 复制、iOS 粘贴（PR #8，PoomSmart 的想法和 Mac 端入口；传输改走主线已有的后台通路）：文字和图片（PNG，`idroid-installd` 的 `-paste-image`，面板 `/api/paste {"image"}`），Command-V 或工具栏 Paste；Command-V 只在 Mac 剪贴板比上次新时才带上 Mac 的内容，在 iOS 里按过 Command-C/X 之后就是 iOS 自己的粘贴；手表没有。原 PR 的助手应用（切到前台、用户自己切回去粘贴）没有采用。(2) 芯片提示写明"需要 M5 或更新"和缺的指令名。(3) 退出后马上重开或磁盘还被上一个虚拟机占着时，启动等它（最多 30 秒）而不是失败。(4) 本地通知：iPhone 14 上 Clock 的计时器到点弹出提醒，正常；远程推送没测。测试：在 iPhone 14 测试设备上，文字（含中文）和图片粘进备忘录都成功；"重复按不重复传""iOS 里复制后不被覆盖""工具栏总是取 Mac 的"几种情形通过；用的是开发用的通知触发口（`CARRYSEED_TEST_PASTE`）和私有剪贴板（`-PasteboardName`），**真实的键盘 Command-V 和工具栏点击没有点过**（当时没拿到屏幕操作权限）。没在 iPad、Duo、18 Pro 上测。
 
@@ -804,7 +804,7 @@ M1–M4 的成果：Mac 上以 CPU 渲染运行，原生窗口、触控、键盘
    - 剩下的缺口（codex 起草，审过并在设备上验证）：`map_with_linking_np` 在 dyld 宣布结束（DYLD_VM_END_MWL）前答 ENOSYS（dyld 自己做修正；答 EINVAL 会让每个进程启动时在 libmalloc 中止），之后答 EINVAL 同 XNU；`EVFILT_MEMORYSTATUS` 照 XNU 接受注册、不会自己触发，kevent 回执保留原来的 flags；`fcntl` 的 `F_GETLKPID`（66）、`F_OFD_GETLKPID`（94）、`F_RECYCLE`（84，EPERM），`F_GETLK` 没有冲突时只改 `l_type`；`fchmod_extended`；`proc_info` 的 `LISTCOALITIONS`。测试 maplink、memorystatus、fcntlpid、fchmodext、listcoalitions。Test 14 上 41 个 ABI 测试都与 XNU 一致，十个 App 走一遍没有故障，日志里不再有这几个缺口。
 - [x] （原定 0.10.16 的内容）故障信号交给程序自己的处理函数（2026-12-19 用户定：放进 0.10 最后的补丁）：Mach 异常没人接时，照 XNU 转成 BSD 信号（SIGSEGV、SIGBUS、SIGILL、SIGTRAP、SIGFPE），程序装了处理函数就调用它，能 `siglongjmp` 回去或改上下文继续；没装或是默认动作才写崩溃报告结束。崩溃收集 SDK（Sentry、Crashlytics）、Mono 一类运行时靠它。对照这台 Mac 的 XNU 写 ABI 测试。
 - [x] （原定 0.10.17，并入 0.10.16）0.10.14 扫描剩下的缺口：`map_with_linking_np`、`EVFILT_MEMORYSTATUS`（-14）、`fcntl` 94（还有 66、84）、`fchmod_extended`、`LISTCOALITIONS`，每个一个 XNU 对照测试。
-- [ ] 0.11 Skydive，走 B（2026-12-19 用户定）：不在 App 里接模型，先让用户自己的 agent（Claude Code、Codex 等，经 MCP 和 `carryseed` skill）用得更好，语音只做一层薄前端。见下面"0.11 Skydive（B）"。
+- [x] 0.11 Skydive：2026-12-19 定的 B（App 里不接模型）2026-12-22 作废，改为 App 内助手，走用户自己的 ChatGPT 账号，见 0.11.0 起各版。
 - [x] ~~0.12（候选）Vision Pro（#14），#9 里真正有用的性能项~~：都在 0.10.x 里做了（见下面的重审）。
 - [ ] 1.0 数据盘快照与回滚、自动更新、KNOWN-ISSUES 里能修的修完。
 
@@ -868,13 +868,14 @@ GitHub 现状（2026-12-20）：没有开着的 issue、PR 和讨论；最近 12
      0.11.3（build 125）：下载固件时读取文件目录的小请求被网络中途切断，也会接着读，不再让设置整个失败。
      0.11.4（build 126）：助手出故障时说清楚怎么了、怎么办：连不上 OpenAI（25 秒后放弃，给“Try Again”）、额度用完、登录失效、Codex 太旧或中途退出、麦克风没授权、语音连不上。套餐额度用完、OpenAI 改扣账号点数时，先问用户，同意之前不发任何请求。`tests/assistant/` 用假的 Codex、假的语音对端和 `say` 生成的声音把这些故障跑一遍，不用模型和账号。
      0.11.5（build 127）：助手的操作记录，默认关（Settings > Agents）。每个任务一个文件夹：`record.html`（每步、动手前的画面、点在哪里，图都在页面里，可以直接发给别人）和 `record.json`；只存本机，留最近 50 个，可以全部删除；不让 agent 看的 App 没有画面。`carryseed records` 列出。
+     0.11.6（build 128）：助手的“手”更可靠，用脚本化的动作查出来的（`tests/assistant/hands.py`，不用模型）：拼音键盘会吃掉英文里的空格，改为粘贴；`open` 之后等 App 真的到前台；iPad 和展开的 Duo 左右两栏分开滚动查找；名称差一两个字也能找到；识别文字把 iPhone 读成 ¡Phone；内存不够时 agent 启动设备直接得到原因，不再弹窗把所有 agent 卡住。真模型的成功率这一版没有重测（额度用完）。
      安全：Codex 用 Carryseed 自己的 CODEX_HOME。实测用户自己的 Codex 里的 MCP 服务器（node_repl、rea）能读文件、跑命令，逐个关不可靠；启动前查 MCP 列表为空，模型一用工具就中断。
      实测（iPhone 14，M6，普通档）：8 个简单任务中位 7.3 秒，14 个较难的 15.2 秒，44 遍都做成（一遍判定误报）；中途改口、喊停、朗读结果用合成语音测过。
    - 同版 Apple TV：`open`、粘贴和开发命令能用了（idroid-installd、idroid-dns 的 tvOS 版），Home 回主屏幕（TV 按钮设置默认 Home Screen），遥控器加 App Switcher、Control Center（`key count=2` / `duration=1`），13 个 App 都点过。
-2. **0.11 Skydive（B）**，内容不变（见下面"0.11 Skydive（B）"）。Environments 卡在需要很长时间的 GPU 工作上时，先做 0.11，不让它挡住。
+2. **0.11 Skydive**：已做（App 内助手，见 0.11.0 起各版）。
 3. 穿插：上面已知问题里的小修照旧攒几项发一版；有新 issue 先处理。
 4. **1.0**：数据盘快照与回滚、自动更新、KNOWN-ISSUES 里能修的修完。
-5. **0.11 Skydive**（2026-12-19 用户定：由 0.10 改为 0.11.0；本文件里更早写的"0.10 Skydive""0.10 内置助手"指的都是它）。同日 0.10.15 之后重新审视，用户定走 B：不做 App 内的模型和 key，原来要定的三件事（哪家模型、key 存哪、语音怎么开始）随之不用定。计划见下面"0.11 Skydive（B）"。
+5. **0.11 Skydive**（本文件里更早写的"0.10 Skydive""0.10 内置助手"指的都是它）：已做，见 0.11.0 起各版。
 6. **1.0**：自动安装更新、数据盘快照、打磨。不提前。
 
 挂着的小事：carryseed.com 路线图里 0.9 的文字过时（还写着 "on an iPhone Duo first"，没列 0.9.5 之后）；Tumble 还没在真实越狱设备上跑过，等社区反馈。
@@ -922,22 +923,12 @@ GitHub 现状（2026-12-20）：没有开着的 issue、PR 和讨论；最近 12
 
 - [ ] 自动安装更新（原排在 1.0；2026-12-18 用户定：先不做，不提前，留在 1.0）：现在只有提示（启动时每天查一次 GitHub 最新发布，Carryseed > Check for Updates…），安装还得 `brew upgrade` 或手动替换；一天发几个补丁版时比较麻烦。
 
-0.11 Skydive（B）（2026-12-19 用户定；取代原来的"0.11 内置助手"：App 里接模型、填 key、快慢两个模型）：
+0.11 之后（2026-12-23 用户同意的顺序；原来的"0.11 Skydive（B）"已作废，其中的操作记录和加任务两项已在 0.11.5、0.11.6 做了）：
 
-为什么是 B：0.7、0.8 已经让外部 agent 能操作设备，Carryseed 的用户多是开发者和做 tweak 的，自己有 agent；App 里再接一套模型和 key 是重复的，还要另说一遍画面发给第三方。B 真正新增的只有语音和"更好用"。
-
-外部 agent 更好用（验收用 `tests/agent`：先在 0.10.15 上跑出基线，每项改动后再跑，看成功率和用时）：
-- [ ] 读屏：`carryseed screen` 的文字和坐标更准更快（中文、小字、低对比度、列表滚动后的位置），给出可点元素而不只是文字。
-- [ ] skill：把 agent 常见的失败写进 `skills/carryseed/SKILL.md`（系统弹窗挡住、键盘挡住、页面还在动画、坐标点偏），每条有对应的命令或返回字段。
-- [ ] 操作记录：每一步的动作、前后截图和结果存下来，`carryseed` 能列出和导出，出错时用户和 agent 都能回看。
-- [ ] tasks.json 加任务：中文界面、iPad、Duo 展开、带系统弹窗的流程。
-
-语音前端（薄的一层）：
-- [ ] Mac App 里按住说话，macOS 自带语音识别在本机转文字，语音不离开 Mac。
-- [ ] 文字交给用户自己装的 agent（先 Claude Code 的命令行，再看 Codex 等）：App 启动它，带上 skill 和当前设备；怎么把一轮一轮的对话接上，做的时候定。
-- [ ] "停""回主屏""截图"这类指令不经 agent，App 直接执行；"停"同时停下正在跑的 agent。
-
-不做：App 内接模型、存 key、快慢模型、Stardive 的 AgentLoop（原计划借用，B 不需要）。
+- [ ] 0.11 余项，要用真模型，等额度恢复或用户同意花 credits：跑完整基准（`spikes/skydive/bench.py`，含 0.11.6 新加的中文、系统弹窗、分栏任务），按失败项改提示词；按结果决定 Apple Watch 上要不要开助手；真麦克风和真实登录由用户试。
+- [ ] 上游的几个内核修正按需挑：系统调用遇到坏指针返回 EFAULT、fdatasync/msync、拒绝运行仍加密的程序。
+- [ ] 0.12：让 AI 写 tweak（说出想改什么，AI 写、装、看效果、再改）；动手前先存设备快照，能退回（APFS 克隆）。
+- 不做：Apple 账号登录。上游也没有做成，缺的是硬件认证，伪造它属于绕过保护。
 
 **风险和怎么先排除**
 

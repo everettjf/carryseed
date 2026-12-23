@@ -5,6 +5,7 @@
 What it does is told by files in the folder FAKE_CODEX names, read anew for each request:
   mode    how it fails (see `turn` and `voice`), or "ok"
   plan    the lines it answers a task with
+  once    the same for one answer alone, `done "over"` after it
   heard   what its voice says it heard, once sound has come (fake-voice.swift is the other end)
 It answers what Carryseed asks (tools/mac-panel/Assistant.swift), as Codex 0.177 was seen to.
 """
@@ -77,6 +78,12 @@ def turn(thread, number, text):
     if mode == "tool" and "Task:" in text:
         return event("item/started", item={"type": "commandExecution", "id": "x"}, **ids)
     answer = told("plan", 'done "ok"') if "Task:" in text else "wait"
+    if "Task:" in text and (FOLDER / "once").exists():  # a plan for one answer; what is left of the task is over
+        answer = told("once") or 'done "over"'
+        if answer == 'done "over"':
+            (FOLDER / "once").unlink()
+        else:
+            (FOLDER / "once").write_text("")
     for line in answer.splitlines():
         if number in interrupted:
             break
