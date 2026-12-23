@@ -4761,9 +4761,10 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
             if item.representedObject as? String == LocationSync.Mode.custom.rawValue, let c = location.custom {
                 item.title = String(format: "Custom Location (%.4f, %.4f)…", c.latitude, c.longitude)
             }
+        case #selector(showAssistant(_:)): return vm.device.model.family != .watch
         case #selector(toggleAgentsStopped(_:)):
             item.title = assistant?.model.running == true ? "Stop" : ControlService.shared.stopped ? "Let Agents Continue" : "Stop Agents"
-            return ControlService.actions
+            return assistant?.model.running == true || ControlService.actions
         case #selector(rotateDevice(_:)): return vm.device.model.supportsRotation
         case #selector(toggleFold(_:)):
             item.title = unfolded ? "Fold" : "Unfold"
@@ -4842,7 +4843,9 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
         let nonIOS = [.watch, .vision, .tv, .home].contains(vm.device.model.family)
         return [.flexibleSpace] + (vm.device.model.hasHinge ? [Self.foldItem, Self.hingeItem] : [])
             + (nonIOS ? [] : [Self.tiltItem]) + toolbarCommands.map(\.id)
-            + [.space] + ([.watch, .tv, .home].contains(vm.device.model.family) ? [] : [Self.pasteItem]) + [Self.assistantItem, Self.settingsItem]
+            + [.space] + ([.watch, .tv, .home].contains(vm.device.model.family) ? [] : [Self.pasteItem])
+            // (On an Apple Watch the assistant seldom gets a task done: not offered there yet.)
+            + (vm.device.model.family == .watch ? [] : [Self.assistantItem]) + [Self.settingsItem]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {

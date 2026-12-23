@@ -53,7 +53,7 @@ final class CodexServer: @unchecked Sendable {
     /// Where Codex may be: the command's usual places, and inside the ChatGPT app.
     private static func candidates() -> [String] {
         let home = NSHomeDirectory(), environment = ProcessInfo.processInfo.environment
-        if let set = environment["CARRYSEED_CODEX"], !set.isEmpty { return [set] }
+        if let set = environment["CARRYSEED_CODEX"], !set.isEmpty { return FileManager.default.isExecutableFile(atPath: set) ? [set] : [] }
         var places = [home + "/.local/bin/codex", "/opt/homebrew/bin/codex", "/usr/local/bin/codex",
                       home + "/.codex/packages/standalone/current/bin/codex", home + "/.npm-global/bin/codex",
                       home + "/.bun/bin/codex", home + "/.volta/bin/codex"]
@@ -159,7 +159,11 @@ final class CodexServer: @unchecked Sendable {
         let answers = waiting.values, open = turns.values
         waiting = [:]
         turns = [:]
+        let voice = voiceTold
+        voiceTold = nil
+        voiceThread = nil
         lock.unlock()
+        voice?("thread/realtime/error", ["message": "Codex ended, and the voice with it. Try again."])
         for answer in answers {
             answer.message = ["error": ["message": "Codex ended."]]
             answer.done.signal()
@@ -188,7 +192,7 @@ final class CodexServer: @unchecked Sendable {
     fileprivate func ask(_ method: String, _ params: [String: Any], limit: Double = 30) throws -> [String: Any] {
         let answer = Answer()
         lock.lock()
-        guard input != nil else { lock.unlock(); throw AssistantError(message: "Codex is not running.") }
+        guard input != nil else { lock.unlock(); throw AssistantError(message: "Codex ended. Try again.") }
         next += 1
         let id = next
         waiting[id] = answer
@@ -968,7 +972,16 @@ final class AssistantRunner: @unchecked Sendable {
         var names: [String: String] = [:]
         for app in apps { if let bundle = app["bundle"] as? String, let name = app["name"] as? String { names[bundle] = name } }
         let list = names.sorted { $0.value < $1.value }.map { "\($0.value)=\($0.key)" }.joined(separator: ", ")
-        let made = try CodexServer.shared.thread(Self.instructions(family) + list)
+        var instructions = Self.instructions(family) + list
+        // An Apple Watch takes no `open` (it has no helper of ours to do it).
+        if family == "watch" {
+            instructions = instructions.components(separatedBy: "\n").filter { !$0.hasPrefix("open BUNDLE") && !$0.hasPrefix("Apps:") }.joined(separator: "\n")
+            instructions += """
+
+            There is no `open` here. `key home` goes from an app to the watch face, and from the face to the apps: round icons without names, or a list with names; swipe up and down for more of them. Tap an icon by its place (Settings is a grey gear, Timers and Alarms are orange). A small screen: look after each step, and scroll with swipes. `type` takes plain English only.
+            """
+        }
+        let made = try CodexServer.shared.thread(instructions)
         let first = try CodexServer.shared.turn(made, "No task yet."
             + (known.isEmpty ? "" : " Before, in this conversation:\n" + known.joined(separator: "\n")) + "\nAnswer: wait", picture: nil)
         while try first.next(stopped: { false }) != nil {}
@@ -1088,7 +1101,9 @@ final class AssistantRunner: @unchecked Sendable {
                     if problem.why.contains("The user did not allow") || problem.why.contains("did not answer in two minutes") {
                         turn.stop()
                         refused = true
-                        return "I did not do it: you did not allow \u{201C}\(words(line) ?? line)\u{201D}."
+                        let what = words(line) ?? line
+                        return problem.why.contains("did not answer") ? "Not done: nobody answered whether I may do this: \(what)."
+                            : "Not done, as you did not allow it: \(what)."
                     }
                 }
             }

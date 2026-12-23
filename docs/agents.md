@@ -5,6 +5,9 @@ Since 0.7 a program you run on your Mac, such as Claude Code, Codex or Cursor, c
 device's screen in Carryseed and operate it: tap, swipe, type, press buttons, open apps. You
 say what you want done in iOS, and the agent does it while you watch the device's window.
 
+(To just say what you want done, with no agent of your own, there is the
+[Assistant](assistant.md) since 0.11.)
+
 This is off until you turn it on, and it reaches only the devices in Carryseed, never the Mac
 itself.
 

@@ -17,6 +17,7 @@ const github = 'https://github.com/everettjf/carryseed';
 export const pages = [
   { src: 'docs/user-guide.md', id: 'user-guide', label: 'User guide', slug: '/', about: 'Install Carryseed, make a device, and use it: models, windows, apps, files, the clipboard, and what the first start downloads.' },
   { src: 'docs/packages.md', id: 'packages', label: 'Packages & tweaks (Irisin)', about: 'Irisin and Sileo on Carryseed: rootless and RootHide packages, sources, and tweaks only in the apps you choose.' },
+  { src: 'docs/assistant.md', id: 'assistant', label: 'Assistant', about: 'Say or type what to do on a device, and OpenAI\'s models do it there with your ChatGPT account: setup, voice, what is sent, and the limits.' },
   { src: 'docs/agents.md', id: 'agents', label: 'Agents (MCP)', about: 'Let an AI agent on your Mac (Claude Code, Codex, Cursor) see and operate a device: the settings, the carryseed command, the MCP server and the skill.' },
   { src: 'docs/tweak-development.md', id: 'tweak-development', label: 'Developing tweaks', about: 'Develop tweaks on a device in Carryseed: build on the Mac, install in seconds, check that the tweak loaded, read logs and crash reports.' },
   { src: 'docs/device-tools.md', id: 'device-tools', label: 'Tools on the device', about: 'Developer tools that run on the device itself in Carryseed: an IDE, a terminal over SSH, a process inspector, a file manager, a crash viewer.' },

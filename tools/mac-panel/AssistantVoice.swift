@@ -225,7 +225,7 @@ final class AssistantVoice: NSObject, WKScriptMessageHandler, WKUIDelegate {
     }
     function stop() {
       clearInterval(meter);
-      if (taken) taken.getTracks().forEach(t => t.stop());
+      for (const s of [taken, window.mic]) if (s) s.getTracks().forEach(t => t.stop());
       if (link) link.close();
       if (sound) sound.close();
     }

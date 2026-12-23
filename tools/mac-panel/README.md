@@ -67,6 +67,23 @@ and the checkbox in **Settings > Device** control the same gesture mode.
 shows the app version and the same links as **Help**, including the website, issue tracker,
 Telegram, Discord and upstream iDroid.
 
+## The assistant
+
+`Assistant.swift` does a task on a device with OpenAI's model, through `codex app-server` (the user's
+side: [docs/assistant.md](../../docs/assistant.md)). `CodexServer` runs one Codex for the app, in a home of its
+own (`~/Library/Application Support/Carryseed/Codex`), so that the user's plugins, MCP servers and hooks
+are out of the model's reach; `thread` turns off what tools can be turned off and refuses to go on
+with an MCP server, and `CodexTurn` ends a turn that starts any tool. **Keep all three**: what a
+device's screen shows can try to lead the model. `AssistantRunner` is the loop, a look and an answer
+at a time, `AssistantHands` makes the actions, through `ControlService.assist` with its safeguards.
+`AssistantVoice.swift` is GPT-Live over WebRTC (`thread/realtime/start`), in a web view of one page of
+ours; what it hands over is a task, or a change to the one that runs. `AssistantPanel.swift` is the window.
+
+With `CARRYSEED_AGENT` set (tests) the control service also takes `ask` (a task) and `talk` (a sound
+file in place of the microphone), and `CARRYSEED_ASSISTANT_DEMO=idle|listening|working|done|consent|signin`
+shows a state of the window with no Codex; `CARRYSEED_CODEX=PATH` names the Codex.
+`spikes/skydive/bench.py device=NAME --app [--hard]` measures tasks and their times.
+
 ## Agents
 
 **Settings > Agents** turns on the device control service (`ControlService.swift`), through

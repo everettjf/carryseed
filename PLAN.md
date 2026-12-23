@@ -861,6 +861,10 @@ GitHub 现状（2026-12-20）：没有开着的 issue、PR 和讨论；最近 12
      我们补的：gpu-host 回程的发送缓冲也改 256 KiB；去掉只对会休眠的宿主（Android）有用的 1 秒上限；`build-libkrun.sh` 重建分支前把旧分支留作 `idroid-before`。
      实测（M6，对 0.10.50）：10 万次 `getppid` 1.52 → 0.32 ms；1 MiB 消息往返 401 → 52 µs；其余 rtbench 各项基本不变。
    - **0.10.52**（2026-12-22）：设备用久了小组件变黑。进程退出（包括被内存清理杀掉）时，它持有的 IOSurface 没人归还，1 GiB 的 surface RAM 逐渐占满，之后的画面落到单独的文件、走复制的退路，小组件就是黑的，重启才恢复。现在每个 surface 按进程记引用，父进程回收子进程时替它归还（`iosurface::process_gone`）。内存紧张时轮流开地图和 Safari，以前 4 到 7 轮变黑，现在四十多轮正常。
+   - **0.11.0**（2026-12-22，做法改了：2026-12-19 定的 B“App 里不接模型”作废，用户定改为 App 内助手，走用户自己的 ChatGPT 账号）：设备窗口旁的助手，说话或打字。
+     分工：GPT-Live 听和说（Codex app-server 的 `thread/realtime`，v3，WebRTC），GPT-6.1 Terra 看屏幕和操作（一次回答多行动作，写完一行做一行，`tap "文字"` 在画面流里等文字出现）。官方 Skydive 的模型没有公开接口，不接它的内部接口。
+     安全：Codex 用 Carryseed 自己的 CODEX_HOME，单独登录。实测用户自己的 Codex 里的 MCP 服务器（node_repl、rea）能读文件、跑命令，逐个关不可靠；启动前查 MCP 列表为空，模型一用工具就中断。
+     实测（iPhone 14，M6，普通档）：8 个简单任务中位 7.3 秒，14 个较难的 15.2 秒，44 遍都做成（一遍判定误报）；中途改口、喊停、朗读结果用合成语音测过。
    - 同版 Apple TV：`open`、粘贴和开发命令能用了（idroid-installd、idroid-dns 的 tvOS 版），Home 回主屏幕（TV 按钮设置默认 Home Screen），遥控器加 App Switcher、Control Center（`key count=2` / `duration=1`），13 个 App 都点过。
 2. **0.11 Skydive（B）**，内容不变（见下面"0.11 Skydive（B）"）。Environments 卡在需要很长时间的 GPU 工作上时，先做 0.11，不让它挡住。
 3. 穿插：上面已知问题里的小修照旧攒几项发一版；有新 issue 先处理。

@@ -348,7 +348,12 @@ install into SpringBoard and every app; **RootHide** installs RootHide's, with t
 apps you pick with **Choose Apps…**. One kind at a time: to change, remove the packages first. Each
 asks before it turns on, and a change applies when iOS restarts. How to set them up and use them is in [Packages and tweaks](packages.md).
 
-## Let an AI operate it
+## Tell it what to do
+
+The sparkles button at the top of a device's window (0.11) opens the assistant: talk to it or type, and
+it does what you ask on the device, with your own ChatGPT account. See [Assistant](assistant.md).
+
+## Let your own agent operate it
 
 A program you run on the Mac, such as Claude Code, can look at a device's screen and operate
 it for you. Turn it on in **Settings > Agents**, run `carryseed skill install` to teach your

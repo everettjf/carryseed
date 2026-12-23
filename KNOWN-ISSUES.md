@@ -199,6 +199,11 @@ Also known:
   iGhostVT, which stayed at "Connecting…", opens a shell since 0.10.3 (and `tty` in it names
   the terminal since 0.10.6). The extensions of apps from packages (widgets, Live Activities) run since 0.10.5:
   before, each ended as it started ("Invalid bundle record for current process").
+- The assistant (since 0.11, [docs/assistant.md](docs/assistant.md)) needs a ChatGPT plan with Codex and
+  gets things wrong at times. On an iPhone 14 all 22 kinds of task tried were done, in 44 runs, half
+  of them within 13 seconds; long pages are slow to search. Its voice goes through an interface of
+  Codex that OpenAI calls experimental. It was tried with synthesized speech, English and Mandarin. An Apple Watch
+  does not have it yet.
 - An agent (since 0.7, [docs/agents.md](docs/agents.md)): what it types in a language other than
   plain English is pasted, which replaces what was on iOS's pasteboard (since 0.8; before, such
   text could not be typed), and on Apple Watch only plain English text can be typed. Carryseed
