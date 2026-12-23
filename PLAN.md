@@ -860,6 +860,7 @@ GitHub 现状（2026-12-20）：没有开着的 issue、PR 和讨论；最近 12
      内容：`lseek` 的 SEEK_HOLE/SEEK_DATA 编号；libkrun 补丁 0005、0006（不给没要数据报的客户系统发数据报，连接被拒就复位，发送缓冲 256 KiB）；`getpid`、`getppid`、身份、`task_self` 等在 svc trampoline 里直接回答；定时器 knote 的修改按 XNU 重新起算，定时线程没事就睡；代码签名解析的边界检查（`kernel/codesign_parse.h`）；fork 前先拿住签名缓存、IOSurface 映射、VM 分配器三把锁，信号处理保留 errno；显示链路发包不等 App。
      我们补的：gpu-host 回程的发送缓冲也改 256 KiB；去掉只对会休眠的宿主（Android）有用的 1 秒上限；`build-libkrun.sh` 重建分支前把旧分支留作 `idroid-before`。
      实测（M6，对 0.10.50）：10 万次 `getppid` 1.52 → 0.32 ms；1 MiB 消息往返 401 → 52 µs；其余 rtbench 各项基本不变。
+   - **0.10.52**（2026-12-22）：设备用久了小组件变黑。进程退出（包括被内存清理杀掉）时，它持有的 IOSurface 没人归还，1 GiB 的 surface RAM 逐渐占满，之后的画面落到单独的文件、走复制的退路，小组件就是黑的，重启才恢复。现在每个 surface 按进程记引用，父进程回收子进程时替它归还（`iosurface::process_gone`）。内存紧张时轮流开地图和 Safari，以前 4 到 7 轮变黑，现在四十多轮正常。
    - 同版 Apple TV：`open`、粘贴和开发命令能用了（idroid-installd、idroid-dns 的 tvOS 版），Home 回主屏幕（TV 按钮设置默认 Home Screen），遥控器加 App Switcher、Control Center（`key count=2` / `duration=1`），13 个 App 都点过。
 2. **0.11 Skydive（B）**，内容不变（见下面"0.11 Skydive（B）"）。Environments 卡在需要很长时间的 GPU 工作上时，先做 0.11，不让它挡住。
 3. 穿插：上面已知问题里的小修照旧攒几项发一版；有新 issue 先处理。

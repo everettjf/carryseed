@@ -36,8 +36,7 @@ mapped could read back as zeros near the file's old end. Fixed in 0.10.50.
 **Widgets went black on a device used for a while**, and stayed so until it was restarted. A
 program that ended did not give back the memory of the pictures it had shown (1 GB is set aside
 for them), and once that was full a widget's new picture was black. Several opens and closes of
-Maps or Safari with little memory free were enough. Up to 0.10.51; fixed in the source, for the
-next release.
+Maps or Safari with little memory free were enough. Fixed in 0.10.52.
 
 **Safari's page in Settings was blank** on an iPhone or iPad. Fixed in 0.10.40: the page is in a
 small part of the firmware (the App cryptex) Carryseed did not install. A device made before gets
@@ -300,8 +299,8 @@ Also known:
   slower than on an M6: it checks its own code, so its instructions are done one at a time. Their cameras work since 0.8.6 (this generation's iOS has
   Apple's capture plug-in inside its shared cache, which was loaded in place of Carryseed's;
   one set up before gets the camera the next time it starts). They have no packages: Sileo opened on the iPhone
-  18 Pro, but loading a tweak there is not verified. On these models the search service crashes
-  repeatedly during the first start (not on later ones), which does not get in the way.
+  18 Pro, but loading a tweak there is not verified. Until 0.10.50 the search service crashed
+  repeatedly during their first start.
 - Since 0.8.12 New Device has a Location for the device's disk, and since 0.8.13 **Move…**
   takes a device you have to another place. Only APFS volumes are taken. A device's settings
   (name, memory, CPUs, packages) and its logs stay on this Mac. Moving to the Trash a device
