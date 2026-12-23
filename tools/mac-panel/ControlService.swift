@@ -59,6 +59,8 @@ protocol ControlHost: AnyObject {
     func controlShow(_ id: String, _ mark: ControlMark)
     /// Agents were stopped, or may go on: the windows say so.
     func controlStoppedChanged()
+    /// Turns the assistant's voice on for a while (tests), and gives what was said and done.
+    func controlTalk(_ id: String, sound: String?, seconds: Double, done: @escaping ([[String: Any]]) -> Void) -> Bool
     /// Gives the app's own assistant a task (tests). false: it has one.
     func controlAssist(_ id: String, task: String, show: Bool,
                        done: @escaping (AssistantRunner.Event, AssistantRunner.Stats) -> Void) -> Bool
@@ -716,6 +718,18 @@ final class ControlService: @unchecked Sendable {
             let answer = try ["start", "stop", "install"].contains(op) ? manage(op, request) : act(op, request)
             log(op, request, answer)
             return answer
+        case "talk" where Self.forced != nil:  // tests: the assistant's voice
+            let device = try device(request)
+            final class Box: @unchecked Sendable { var record: [[String: Any]] = [] }
+            let box = Box(), done = DispatchSemaphore(value: 0)
+            let began = DispatchQueue.main.sync {
+                MainActor.assumeIsolated {
+                    host?.controlTalk(device.id, sound: request["file"] as? String, seconds: number(request, "seconds") ?? 20) { box.record = $0; done.signal() } ?? false
+                }
+            }
+            guard began else { throw ControlError(message: "The voice is on already, or the assistant is not ready.") }
+            done.wait()
+            return ["record": box.record]
         case "ask" where Self.forced != nil:  // tests: a task for the app's own assistant
             return try ask(request)
         case "forward":

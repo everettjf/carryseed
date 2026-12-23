@@ -3747,6 +3747,21 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
 
     @objc func showAssistant(_ sender: Any?) { assistantPanel.toggle() }
 
+    /// For tests (ControlService's `talk`): the voice with a sound file for a microphone.
+    func talk(sound: String?, seconds: Double, done: @escaping ([[String: Any]]) -> Void) -> Bool {
+        let panel = assistantPanel
+        if !panel.isVisible { panel.open() }
+        guard panel.model.voice == .off else { return false }
+        AssistantVoice.testSound = sound
+        let began = ProcessInfo.processInfo.systemUptime
+        panel.model.toggleVoice()
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) {
+            done(panel.model.record(since: began) + [["kind": "state", "text": "voice \(panel.model.voice), running \(panel.model.running)"]])
+            panel.model.endVoice()
+        }
+        return true
+    }
+
     /// For tests (ControlService's `ask`).
     func ask(_ task: String, show: Bool, done: @escaping (AssistantRunner.Event, AssistantRunner.Stats) -> Void) -> Bool {
         let panel = assistantPanel
@@ -5138,6 +5153,10 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, HomeWindowDele
     }
 
     func controlShow(_ id: String, _ mark: ControlMark) { controllers[id]?.showAgent(mark) }
+
+    func controlTalk(_ id: String, sound: String?, seconds: Double, done: @escaping ([[String: Any]]) -> Void) -> Bool {
+        controllers[id]?.talk(sound: sound, seconds: seconds, done: done) ?? false
+    }
 
     func controlAssist(_ id: String, task: String, show: Bool,
                        done: @escaping (AssistantRunner.Event, AssistantRunner.Stats) -> Void) -> Bool {

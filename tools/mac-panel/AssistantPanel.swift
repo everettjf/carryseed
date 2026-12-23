@@ -25,6 +25,7 @@ final class AssistantModel: ObservableObject {
         let id: Int
         let kind: Kind
         var text: String
+        let at = ProcessInfo.processInfo.systemUptime
     }
 
     @Published var phase: Phase
@@ -79,7 +80,8 @@ final class AssistantModel: ObservableObject {
         }
     }
 
-    /// CARRYSEED_ASSISTANT_DEMO=NAME: a state to look at while designing, with no Codex behind it.
+    /// CARRYSEED_ASSISTANT_DEMO=NAME: a state to look at while designing, with no Codex behind it
+    /// ("open": the window as it is, opened with the device's).
     func demo(_ name: String) {
         phase = name == "consent" ? .consent : name == "signin" ? .signedOut : .ready
         deviceUp = true
@@ -217,6 +219,11 @@ final class AssistantModel: ObservableObject {
 
     func endVoice() { talk?.stop() }
 
+    /// Tests: what was said and done since `since`, with the seconds from it.
+    func record(since: Double) -> [[String: Any]] {
+        entries.filter { $0.at >= since }.map { ["at": (($0.at - since) * 100).rounded() / 100, "kind": "\($0.kind)", "text": $0.text] }
+    }
+
     private func voiced(_ event: AssistantVoice.Event) {
         switch event {
         case .connected: voice = .on
@@ -227,7 +234,8 @@ final class AssistantModel: ObservableObject {
             spoken = nil
             // (Not left to the round trip of a handover.)
             if running, !stopping, Self.isStop(words) { add(.task, words); hearing = ""; stop() }
-        case .said(let words):
+        case .said(let words, let new):
+            if new { spoken = nil }
             lastSound = ProcessInfo.processInfo.systemUptime
             guard !words.isEmpty else { return }
             if let spoken, let at = entries.firstIndex(where: { $0.id == spoken }) { entries[at].text = words }
@@ -549,7 +557,7 @@ final class AssistantPanel: NSObject, NSWindowDelegate {
             parent.addChildWindow(panel, ordered: .above)
         }
         panel.makeKeyAndOrderFront(nil)
-        if let demo = ProcessInfo.processInfo.environment["CARRYSEED_ASSISTANT_DEMO"] { model.demo(demo) } else { model.check() }
+        if let demo = ProcessInfo.processInfo.environment["CARRYSEED_ASSISTANT_DEMO"], demo != "open" { model.demo(demo) } else { model.check() }
     }
 
     func close() {

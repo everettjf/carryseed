@@ -17,11 +17,14 @@ final class AssistantVoice: NSObject, WKScriptMessageHandler, WKUIDelegate {
     enum Event {
         case connected
         case heard(String)               // what the user says, so far
-        case said(String)                // what the voice says, so far
+        case said(String, new: Bool)     // what the voice says, so far; `new`: it begins
         case task(String)                // something to do on the device
         case level(Double)               // of the microphone, 0 to 1
         case ended(String?)              // over; why, where it failed
     }
+
+    /// A sound file in place of the microphone, for tests (ControlService's `talk`).
+    static var testSound: String?
 
     private var web: WKWebView?
     private var thread: String?
@@ -38,6 +41,10 @@ final class AssistantVoice: NSObject, WKScriptMessageHandler, WKUIDelegate {
         configuration.websiteDataStore = .nonPersistent()
         configuration.mediaTypesRequiringUserActionForPlayback = []
         configuration.userContentController.add(Relay(self), name: "voice")
+        // A test's sound file: WebKit's own mock microphone in place of the Mac's, which is not asked for.
+        if Self.testSound != nil, configuration.preferences.responds(to: NSSelectorFromString("_setMockCaptureDevicesEnabled:")) {
+            configuration.preferences.setValue(true, forKey: "mockCaptureDevicesEnabled")
+        }
         let web = WKWebView(frame: NSRect(x: 0, y: 0, width: 1, height: 1), configuration: configuration)
         web.uiDelegate = self
         web.alphaValue = 0.01
@@ -67,8 +74,7 @@ final class AssistantVoice: NSObject, WKScriptMessageHandler, WKUIDelegate {
         guard !over, let body = message.body as? [String: Any], let kind = body["kind"] as? String else { return }
         switch kind {
         case "loaded":
-            // CARRYSEED_VOICE_FILE: a sound file in place of the microphone, for tests.
-            let file = ProcessInfo.processInfo.environment["CARRYSEED_VOICE_FILE"].flatMap { FileManager.default.contents(atPath: $0) }
+            let file = Self.testSound.flatMap { FileManager.default.contents(atPath: $0) }
             run("start(\(file.map { "\"\($0.base64EncodedString())\"" } ?? "null"))")
         case "offer":
             guard let sdp = body["sdp"] as? String else { return }
@@ -91,9 +97,9 @@ final class AssistantVoice: NSObject, WKScriptMessageHandler, WKUIDelegate {
             if let turn = event["turn"] as? [String: Any] {
                 let words = (turn["transcript"] as? String ?? "").trimmingCharacters(in: .whitespaces), id = turn["id"] as? String
                 if turn["role"] as? String == "user" { heard = words; hearing = id; tell(.heard(words)) }
-                else { said = words; saying = id; tell(.said(words)) }
+                else { let new = saying != id; said = words; saying = id; tell(.said(words, new: new)) }
             } else if let id = event["turn_id"] as? String, let more = event["delta"] as? String {
-                if id == hearing { heard += more; tell(.heard(heard)) } else if id == saying { said += more; tell(.said(said)) }
+                if id == hearing { heard += more; tell(.heard(heard)) } else if id == saying { said += more; tell(.said(said, new: false)) }
             }
         case "delegation.created":
             guard let item = event["item"] as? [String: Any] else { return }
@@ -169,7 +175,9 @@ final class AssistantVoice: NSObject, WKScriptMessageHandler, WKUIDelegate {
         sound = new AudioContext();
         await sound.resume();
         let stream;
+        const mic = await navigator.mediaDevices.getUserMedia({audio: {echoCancellation: true, noiseSuppression: true, autoGainControl: true}});
         if (file) {
+          window.mic = mic;
           const bytes = Uint8Array.from(atob(file), c => c.charCodeAt(0));
           const source = sound.createBufferSource(), out = sound.createMediaStreamDestination();
           source.buffer = await sound.decodeAudioData(bytes.buffer);
@@ -177,7 +185,7 @@ final class AssistantVoice: NSObject, WKScriptMessageHandler, WKUIDelegate {
           stream = out.stream;
           window.speak = () => source.start();
         } else {
-          stream = await navigator.mediaDevices.getUserMedia({audio: {echoCancellation: true, noiseSuppression: true, autoGainControl: true}});
+          stream = mic;
         }
         taken = stream;
         const look = sound.createAnalyser(), samples = new Float32Array(look.fftSize);
@@ -211,7 +219,9 @@ final class AssistantVoice: NSObject, WKScriptMessageHandler, WKUIDelegate {
       }
     }
     async function answer(sdp) {
-      try { await link.setRemoteDescription({type: 'answer', sdp}); } catch (e) { tell('failed', {why: 'The voice connection was refused.'}); }
+      try {
+        await link.setRemoteDescription({type: 'answer', sdp});
+      } catch (e) { tell('failed', {why: 'The voice connection was refused.'}); }
     }
     function stop() {
       clearInterval(meter);
