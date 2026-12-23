@@ -7,6 +7,7 @@
 //   scripts/test-host.sh
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <pthread.h>
 #include <unistd.h>
 
@@ -644,6 +645,43 @@ int main() {
       const uint64_t a[6] = {id};
       iosurface::trap(5, a);  // its last reference, and its file
       check(gpu::g_last_gone == id, "shared texture token notifies gpu::surface_gone on final release");
+    }
+    // A process that is gone gives back what it had: a surface no one else has goes, one with a
+    // port stays, and a fork's child, which has none of its parent's references, drops none.
+    {
+      auto make = [&] {
+        iosurface::Props p{};
+        p.width = p.height = 16;
+        p.pixel_format = 0x42475241;
+        std::vector<uint64_t> none;
+        std::vector<uint8_t> reply;
+        check(iosurface::method(0, {0}, {}, &p, none, reply) == 0, "surface made");
+        uint32_t id;
+        memcpy(&id, reply.data() + 0x18, 4);
+        return id;
+      };
+      std::vector<uint64_t> none;
+      std::vector<uint8_t> reply;
+      const uint32_t alone = make(), ported = make(), twice = make();
+      std::vector<uint64_t> port;
+      check(iosurface::method(35, {ported, 0}, {}, nullptr, port, reply) == 0, "a port for one");
+      check(iosurface::method(4, {twice}, {}, nullptr, none, reply) == 0, "another looked up again");
+      const pid_t child = fork();
+      if (child == 0) {
+        uint64_t p[1] = {alone};
+        iosurface::trap(5, p);
+        _exit(0);
+      }
+      waitpid(child, nullptr, 0);
+      iosurface::process_gone(child);
+      check(iosurface::method(4, {alone}, {}, nullptr, none, reply) == 0, "a fork's child dropped nothing");
+      iosurface::process_gone(getpid());
+      check(iosurface::method(4, {alone}, {}, nullptr, none, reply) != 0, "its own surface is gone with it");
+      check(iosurface::method(4, {twice}, {}, nullptr, none, reply) != 0, "and one it had two references to");
+      check(iosurface::method(4, {ported}, {}, nullptr, none, reply) == 0, "one with a port stays");
+      iosurface::process_gone(getpid());
+      iosurface::port_gone(ported);
+      check(iosurface::method(4, {ported}, {}, nullptr, none, reply) != 0, "until the port is gone too");
     }
     rmdir(path::g_shm_dir);
   }

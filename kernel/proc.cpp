@@ -725,6 +725,7 @@ void exec_image(const char* path_in, const char* const* argv_in, const char* con
   ILOG(kLoad, "exec %s: fd0 %s", path_buf, fcntl(0, F_GETFD) >= 0 ? "open" : "closed");
   iosurface::reset();
   gpu::reset();
+  iosurface::process_gone(getpid());  // (the old image's)
   loader::reset_and_map_shared_cache(loader::shared_cache_dir());
   commpage::install();
   loader::Image exe;
@@ -1103,6 +1104,7 @@ bool poll_children() {
     }
     if (task >= 0) ipc::task_destroy(task, kids[i].pid);
     torch::release_process(static_cast<int32_t>(kids[i].host));
+    iosurface::process_gone(static_cast<int32_t>(kids[i].host));
     shm::wake_all(&g->events);
   }
   if (self().pid == 1) shed_under_pressure();
@@ -1933,7 +1935,10 @@ void reap_auto_reaped_children() {
       }
     }
     if (reap_task >= 0) ipc::task_destroy(reap_task, out_pid);
-    if (WIFEXITED(st) || WIFSIGNALED(st)) torch::release_process(static_cast<int32_t>(r));
+    if (WIFEXITED(st) || WIFSIGNALED(st)) {
+      torch::release_process(static_cast<int32_t>(r));
+      iosurface::process_gone(static_cast<int32_t>(r));
+    }
   }
 }
 
@@ -1975,7 +1980,10 @@ trap::Sys wait4(trap::Ctx& c, const uint64_t* a) {
       }
     }
     if (reap_task >= 0) ipc::task_destroy(reap_task, out_pid);  // when the child could not (killed)
-    if (WIFEXITED(st) || WIFSIGNALED(st)) torch::release_process(static_cast<int32_t>(r));
+    if (WIFEXITED(st) || WIFSIGNALED(st)) {
+      torch::release_process(static_cast<int32_t>(r));
+      iosurface::process_gone(static_cast<int32_t>(r));
+    }
     if (autoreap && (WIFEXITED(st) || WIFSIGNALED(st))) continue;
     int dst = wait_status_to_darwin(st);
     if (a[1]) memcpy(reinterpret_cast<void*>(a[1]), &dst, 4);

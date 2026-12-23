@@ -205,12 +205,25 @@ struct Surface {
   bool on_gpu;          // the GPU was asked to work on it in place
   bool shared_texture;  // token IOSurface naming a GPU shared texture
   uint64_t ram_at, ram_len;
+  uint32_t holders;  // the processes whose references `refs` has (an index in Table::h; 0: none)
+  bool uncounted;    // a process has references that found no room there
 };
+
+// What of a surface's references is a process's: given back for it when it is gone without having
+// done so (killed, or ended with surfaces open, as programs do), as XNU closes its clients.
+struct Holder {
+  int32_t pid;  // the host's
+  int32_t refs;
+  uint32_t next;
+};
+constexpr uint32_t kMaxHolders = 65536;
 
 struct Table {
   shm::Lock lock;
   uint32_t next_id;
+  uint32_t holders_made, holders_free;  // of h: how many were ever used, and the first given back
   Surface s[kMaxSurfaces];
+  Holder h[kMaxHolders];  // (0 is none)
 };
 
 Table* g;
@@ -235,6 +248,39 @@ Surface* find(uint32_t id) {
   for (auto& s : g->s)
     if (s.used && !s.dying && s.id == id) return &s;
   return nullptr;
+}
+
+// One more reference of this process's (g->lock held).
+void take_ref(Surface& s) {
+  const int32_t pid = getpid();
+  s.refs++;
+  for (uint32_t i = s.holders; i; i = g->h[i].next)
+    if (g->h[i].pid == pid) { g->h[i].refs++; return; }
+  uint32_t i = g->holders_free;
+  if (i) g->holders_free = g->h[i].next;
+  else if (g->holders_made + 1 < kMaxHolders) i = ++g->holders_made;
+  else { s.uncounted = true; return; }
+  g->h[i] = {pid, 1, s.holders};
+  s.holders = i;
+}
+
+// Takes `refs` of the references of process `pid` out of the surface's (all of them: 0), and tells
+// how many those were (g->lock held).
+int32_t give_refs(Surface& s, int32_t pid, int32_t refs) {
+  for (uint32_t* at = &s.holders; *at; at = &g->h[*at].next) {
+    Holder& h = g->h[*at];
+    if (h.pid != pid) continue;
+    const int32_t given = refs && refs < h.refs ? refs : h.refs;
+    if ((h.refs -= given) == 0) {
+      const uint32_t i = *at;
+      *at = h.next;
+      h = {0, 0, g->holders_free};
+      g->holders_free = i;
+    }
+    s.refs -= given;
+    return given;
+  }
+  return 0;
 }
 
 // Room for `len` bytes in the surface RAM of `size` bytes, among the surfaces there (g->lock
@@ -362,21 +408,44 @@ void detach(uint32_t id) {
   }
 }
 
-void drop_global(uint32_t id) {
-  bool gone = false, in_ram = false, on_gpu = false, shared_texture = false;
-  uint64_t ram_at = 0, ram_len = 0;
+// A surface with no reference left, and what is still to do for it once g->lock is let go.
+struct Gone {
+  uint32_t id;
+  bool in_ram, on_gpu, shared_texture;
+  uint64_t ram_at, ram_len;
+};
+
+// g->lock held.
+Gone end_surface(Surface& s) {
+  while (s.holders) give_refs(s, g->h[s.holders].pid, 0);
+  if (s.in_ram) s.dying = true;  // its part of the surface RAM stays its own for now
+  else s.used = false;
+  return {s.id, s.in_ram, s.on_gpu, s.shared_texture, s.ram_at, s.ram_len};
+}
+
+void clean_up(const Gone& gone);
+
+// Lets go of a reference: one of this process's, or (not `mine`) a port's or the host's.
+void drop_global(uint32_t id, bool mine = true) {
+  Gone gone;
   {
     shm::Hold h(g->lock);
     Surface* s = find(id);
-    if (s && --s->refs <= 0) {
-      gone = true;
-      in_ram = s->in_ram, on_gpu = s->on_gpu, shared_texture = s->shared_texture;
-      ram_at = s->ram_at, ram_len = s->ram_len;
-      if (in_ram) s->dying = true;  // its part of the surface RAM stays its own for now
-      else s->used = false;
+    if (!s) return;
+    if (!mine) s->refs--;
+    else if (!give_refs(*s, getpid(), 1)) {
+      // (A fork's child has its parent's mappings, and none of its references.)
+      if (!s->uncounted) return;
+      s->refs--;
     }
+    if (s->refs > 0) return;
+    gone = end_surface(*s);
   }
-  if (!gone) return;
+  clean_up(gone);
+}
+
+void clean_up(const Gone& gone) {
+  const auto [id, in_ram, on_gpu, shared_texture, ram_at, ram_len] = gone;
   if (!in_ram) {
     char f[path::kMax + 64];
     file_of(id, f, sizeof f);
@@ -465,7 +534,7 @@ int32_t lookup(uint32_t id, std::vector<uint8_t>& out) {
     shm::Hold h(g->lock);
     Surface* s = find(id);
     if (!s) return kIOReturnNotFound;
-    s->refs++;
+    take_ref(*s);
     p = s->p;
     in_ram = s->in_ram, ram_at = s->ram_at;
   }
@@ -655,7 +724,35 @@ bool layout(Props& p) {
   return layout_at(p, kRowAlign) && !planes_overlap(p);
 }
 
-void port_gone(uint32_t id) { drop_global(id); }
+void port_gone(uint32_t id) { drop_global(id, false); }
+
+void process_gone(int32_t pid) {
+  if (!g || pid <= 0) return;
+  auto* gone = new std::vector<Gone>;
+  uint64_t bytes = 0;
+  {
+    shm::Hold h(g->lock);
+    for (auto& s : g->s) {
+      if (!s.used || s.dying || !give_refs(s, pid, 0) || s.refs > 0) continue;
+      gone->push_back(end_surface(s));
+      bytes += s.ram_len;
+    }
+  }
+  if (gone->empty()) { delete gone; return; }
+  ILOG(kMissing, "IOSurface: host pid %d ended with %zu surfaces of its own (%llu KiB)", pid, gone->size(),
+       (unsigned long long)(bytes >> 10));
+  // On a thread: the GPU's host is asked for each, and may take a moment to be done with it, while
+  // the caller (launchd's wait4) has other children to see to.
+  auto clean = [](void* arg) -> void* {
+    auto* gone = static_cast<std::vector<Gone>*>(arg);
+    for (const Gone& one : *gone) clean_up(one);
+    delete gone;
+    return nullptr;
+  };
+  pthread_t thread;
+  if (create_host_thread(&thread, nullptr, clean, gone) == 0) pthread_detach(thread);
+  else clean(gone);
+}
 
 void event_port_gone(uint64_t name) {
   if (!g_events || !name) return;
@@ -840,7 +937,8 @@ int32_t method(uint32_t selector, const std::vector<uint64_t>& in, const std::st
         for (auto& s : g->s)
           if (!s.used) {
             id = g->next_id++;
-            s = {true, id, 1, p, in_ram, false, false, false, ram_at, ram_len};
+            s = {true, id, 0, p, in_ram, false, false, false, ram_at, ram_len, 0, false};
+            take_ref(s);
             break;
           }
       }
@@ -1062,7 +1160,7 @@ bool hold(uint32_t id, Props* layout_out, void** base) {
     Surface* s = find(id);
     if (!s) return false;
     p = s->p;
-    s->refs++;
+    take_ref(*s);
     in_ram = s->in_ram, ram_at = s->ram_at;
   }
   Local l;
@@ -1121,7 +1219,8 @@ bool ram_block(uint64_t len, uint32_t* id, uint64_t* addr, uint64_t* ram_at) {
     for (auto& s : g->s)
       if (!s.used) {
         made = g->next_id++;
-        s = {true, made, 1, p, true, false, false, false, at, ram_len};
+        s = {true, made, 0, p, true, false, false, false, at, ram_len, 0, false};
+        take_ref(s);
         break;
       }
   }
@@ -1171,7 +1270,7 @@ bool lend(uint32_t id, gpulink::VtSurface* out) {
   return true;
 }
 
-void unlend(uint32_t id) { drop_global(id); }
+void unlend(uint32_t id) { drop_global(id, false); }
 
 void cpu_reads(uint32_t id) {
   Local l;

@@ -33,6 +33,12 @@ on the Home Screen draw their maps.
 and again on an iPhone or iPad's first start, and what a program wrote to a file it also had
 mapped could read back as zeros near the file's old end. Fixed in 0.10.50.
 
+**Widgets went black on a device used for a while**, and stayed so until it was restarted. A
+program that ended did not give back the memory of the pictures it had shown (1 GB is set aside
+for them), and once that was full a widget's new picture was black. Several opens and closes of
+Maps or Safari with little memory free were enough. Up to 0.10.51; fixed in the source, for the
+next release.
+
 **Safari's page in Settings was blank** on an iPhone or iPad. Fixed in 0.10.40: the page is in a
 small part of the firmware (the App cryptex) Carryseed did not install. A device made before gets
 it, 9 MB from Apple, the next time it starts with a network.

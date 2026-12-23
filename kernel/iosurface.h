@@ -57,6 +57,9 @@ void reset_after_fork();
 void before_fork();
 void after_fork();
 void port_gone(uint32_t id);
+// The process of the host's `pid` has ended (its parent finds out: proc.cpp): the references to
+// surfaces it had are given back. Not before it is gone, as the GPU's host holds what it uses.
+void process_gone(int32_t pid);
 void event_port_gone(uint64_t name);
 
 // Reads, writes, or atomically updates the surface's serialized OSSerializeBinary values dictionary
