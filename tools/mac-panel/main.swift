@@ -823,7 +823,10 @@ private final class SetupView: NSView {
     private let amount = NSTextField(labelWithString: "")
     private var state: State?
     private var polling: Task<Void, Never>?
+    private var pollingURL: URL?
     private var content: NSStackView?
+    private weak var liveFade: CALayer?
+    private let startingLight = CAGradientLayer()
     /// Where the ready page's top lies, from this view's top: every later page puts its seed and
     /// name there too, so they stay put as Start iOS turns the page into the progress.
     private var headerTop: CGFloat?
@@ -834,6 +837,15 @@ private final class SetupView: NSView {
 
     private let vm: GuestVM
     private let seed = SeedView(size: 128)
+
+    var usesStartupTransition: Bool {
+        let model = vm.device.model
+        return !model.hasHinge && (model.family == .phone || model.family == .pad)
+    }
+
+    private var animatesStartup: Bool {
+        usesStartupTransition && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    }
 
     init(vm: GuestVM) {
         self.vm = vm
@@ -846,11 +858,31 @@ private final class SetupView: NSView {
         progress.setAccessibilityLabel("Firmware download")
         amount.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
         amount.textColor = .secondaryLabelColor
+        if usesStartupTransition {
+            wantsLayer = true
+            startingLight.type = .radial
+            startingLight.colors = [NSColor(red: 0.38, green: 0.43, blue: 0.69, alpha: 0.28).cgColor,
+                                    NSColor.clear.cgColor]
+            startingLight.startPoint = CGPoint(x: 0.84, y: 0.31)
+            startingLight.endPoint = CGPoint(x: 1.31, y: 0.88)
+            startingLight.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
+            startingLight.isHidden = true
+            layer?.insertSublayer(startingLight, at: 0)
+        }
     }
 
     required init?(coder: NSCoder) { nil }
 
     override func draw(_ dirtyRect: NSRect) {
+        if usesStartupTransition && state == .starting {
+            let colors = [
+                NSColor(red: 0.11, green: 0.12, blue: 0.20, alpha: 1),
+                NSColor(red: 0.07, green: 0.075, blue: 0.13, alpha: 1),
+                NSColor(red: 0.15, green: 0.17, blue: 0.29, alpha: 1),
+            ]
+            NSGradient(colors: colors)?.draw(in: bounds, angle: -48)
+            return
+        }
         NSColor.windowBackgroundColor.setFill()
         dirtyRect.fill()
     }
@@ -868,29 +900,43 @@ private final class SetupView: NSView {
         self.start = start
         polling?.cancel()
         polling = nil
+        pollingURL = nil
+        cancelLiveFade()
         isHidden = false
         render(.ready)
     }
 
     @objc private func pressedStart() { start?() }
 
-    func show(_ visible: Bool) {
-        let hidden = !visible
-        guard isHidden != hidden || (visible && state == .ready) else { return }
-        isHidden = hidden
-        polling?.cancel()
-        polling = nil
-        guard visible else {
+    func show(_ visible: Bool, fadeAbove liveLayer: CALayer? = nil) {
+        if !visible {
+            guard !isHidden else {
+                if liveLayer == nil { cancelLiveFade() }
+                return
+            }
+            if let liveLayer { fadeToLive(above: liveLayer) }
+            isHidden = true
+            polling?.cancel()
+            polling = nil
+            pollingURL = nil
+            startingLight.removeAllAnimations()
             content?.removeFromSuperview()
             content = nil
             state = nil
             return
         }
-
-        // Until Linux answers it is not known whether this is the first start: the page says
-        // only that iOS is starting, and shows the setup's steps once it is (or Linux failed).
-        render(vm.failure == nil ? .starting : .setup(-1))
-        guard let url = vm.webPanelURL?.appendingPathComponent("api/setup") else { return }
+        cancelLiveFade()
+        if isHidden || state == .ready || state == .stopping || vm.state == "Stopping" || vm.failure != nil {
+            isHidden = false
+            // Until Linux answers, show what is known about this start.
+            render(vm.failure == nil ? .starting : .setup(-1))
+        }
+        let url = vm.webPanelURL?.appendingPathComponent("api/setup")
+        guard url != pollingURL else { return }
+        polling?.cancel()
+        polling = nil
+        pollingURL = url
+        guard let url else { return }
         let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 1)
         polling = Task { [weak self] in
             let clock = ContinuousClock()
@@ -911,6 +957,40 @@ private final class SetupView: NSView {
                 try? await clock.sleep(until: next)
             }
         }
+    }
+
+    private func cancelLiveFade() {
+        liveFade?.removeFromSuperlayer()
+        liveFade = nil
+    }
+
+    private func fadeToLive(above liveLayer: CALayer) {
+        guard animatesStartup, state != .ready, state != .stopping, window?.inLiveResize == false,
+              let parent = liveLayer.superlayer, let superview, !bounds.isEmpty,
+              let bitmap = bitmapImageRepForCachingDisplay(in: bounds) else { return }
+        cacheDisplay(in: bounds, to: bitmap)
+        guard let image = bitmap.cgImage else { return }
+        cancelLiveFade()
+        // Only this image fades. The real setup view is hidden immediately so the display
+        // already takes clicks, key equivalents and accessibility focus.
+        let overlay = CALayer()
+        overlay.frame = convert(bounds, to: superview)
+        overlay.contents = image
+        overlay.cornerRadius = layer?.cornerRadius ?? 0
+        overlay.cornerCurve = .continuous
+        overlay.masksToBounds = true
+        overlay.opacity = 0
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 1
+        fade.toValue = 0
+        fade.duration = 0.27
+        fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        CATransaction.begin()
+        CATransaction.setCompletionBlock { [weak overlay] in overlay?.removeFromSuperlayer() }
+        parent.insertSublayer(overlay, above: liveLayer)
+        overlay.add(fade, forKey: "setupFade")
+        liveFade = overlay
+        CATransaction.commit()
     }
 
     private func update(_ status: Status) {
@@ -935,21 +1015,50 @@ private final class SetupView: NSView {
         }
     }
 
-    // One page that changes in place. Every state has the same head: the seed, the name and a
-    // line under it. Before iOS is started the line says what Carryseed is, and the devices
-    // and the Start iOS button follow. Once started the devices give way to the one chosen, on
-    // the line, and the button to the progress: "Starting iOS…", and the setup's steps where
-    // this is the first start (or Linux failed).
+    // Keep setup progress and errors in place. A regular boot has its own brief title page.
     private func render(_ newState: State) {
         // While Linux shuts down (quitting, or Restart iOS) the screen goes too: say so, not
         // "Starting iOS…".
         let newState = newState != .ready && vm.state == "Stopping" ? .stopping : newState
         guard state != newState else { return }
+        let startingPage = usesStartupTransition && newState == .starting
+        let transitionFromReady = startingPage && state == .ready && animatesStartup
+        if transitionFromReady {
+            let fade = CATransition()
+            fade.type = .fade
+            fade.duration = 0.22
+            fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            layer?.add(fade, forKey: "startPage")
+        } else {
+            layer?.removeAnimation(forKey: "startPage")
+        }
         state = newState
+        if usesStartupTransition {
+            needsDisplay = true
+            startingLight.removeAllAnimations()
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            startingLight.frame = bounds
+            startingLight.isHidden = !startingPage
+            startingLight.opacity = animatesStartup ? 0 : 0.5
+            CATransaction.commit()
+            if startingPage && animatesStartup {
+                let light = CAKeyframeAnimation(keyPath: "opacity")
+                light.values = [0, 0.75, 0]
+                light.keyTimes = [0, 0.45, 1]
+                light.duration = 2.2
+                light.calculationMode = .cubic
+                startingLight.add(light, forKey: "startupLight")
+            }
+        }
         if newState != .ready { seed.plant() }  // Start iOS: the seed sprouts
+        let focusMovesToDisplay = startingPage && (window?.firstResponder as? NSView).map {
+            content.map($0.isDescendant(of:)) ?? false
+        } == true
         content?.removeFromSuperview()
+        if focusMovesToDisplay { window?.makeFirstResponder(superview) }
         let watch = vm.device.model.family == .watch
-        let stack = column(watch ? [] : [seed], spacing: watch ? 10 : 16)
+        let stack = column(watch || startingPage ? [] : [seed], spacing: startingPage ? 6 : watch ? 10 : 16)
         content = stack
         addSubview(stack)
         let preferred = stack.widthAnchor.constraint(equalTo: widthAnchor, constant: -40)
@@ -957,7 +1066,7 @@ private final class SetupView: NSView {
         // the column's most while this page shows (an iPhone Duo starting unfolded) is not
         // pulled back to it.
         preferred.priority = .defaultLow
-        let place = !watch && newState != .ready && headerTop != nil
+        let place = !watch && !startingPage && newState != .ready && headerTop != nil
             ? stack.topAnchor.constraint(equalTo: topAnchor, constant: headerTop!)
             : stack.centerYAnchor.constraint(equalTo: centerYAnchor)
         place.priority = .defaultHigh
@@ -981,6 +1090,13 @@ private final class SetupView: NSView {
             label.textColor = color
             label.alignment = .center
             return label
+        }
+
+        if startingPage {
+            add(label("Starting \(vm.device.model.os)…", size: 15, weight: .medium,
+                      color: NSColor(red: 0.72, green: 0.75, blue: 0.85, alpha: 1)))
+            add(label(vm.device.name, size: 30, weight: .bold, color: .white))
+            return
         }
 
         if watch {
@@ -1588,9 +1704,14 @@ private final class PanelView: NSView {
         DispatchQueue.main.asyncAfter(deadline: .now() + flight + landing + 0.1) { box.removeFromSuperlayer() }
     }
 
-    func showSetup(_ visible: Bool) {
-        if !visible && !setup.isHidden { window?.makeFirstResponder(self) }
-        setup.show(visible)
+    func showSetup(_ visible: Bool, revealingLiveFrame: Bool = false) {
+        if !visible && !setup.isHidden, let window {
+            let responder = window.firstResponder as? NSView
+            if !setup.usesStartupTransition || responder == nil || responder?.isDescendant(of: setup) == true {
+                window.makeFirstResponder(self)
+            }
+        }
+        setup.show(visible, fadeAbove: revealingLiveFrame && setup.usesStartupTransition ? screenLayer : nil)
     }
 
     // Before iOS is started: the setup page, with its Start iOS button.
@@ -1630,8 +1751,15 @@ private final class PanelView: NSView {
                 screenLayer.mask = nil
             }
         } else {
-            // A television's picture is square-cornered.
-            screenLayer.cornerRadius = vm.device.model.family == .tv ? 0 : min(rect.width, rect.height) * 0.12
+            let model = vm.device.model
+            if let radius = model.panel.cornerRadius {
+                // The guest already lays out its status bar for this display. Use one mask
+                // for setup, the remote GPU layer and still frames, at the picture's scale.
+                let scale = min(rect.width, rect.height) / min(model.pixels.width, model.pixels.height)
+                layer?.cornerRadius = CGFloat(radius) * scale
+            } else {
+                screenLayer.cornerRadius = model.family == .tv ? 0 : min(rect.width, rect.height) * 0.12
+            }
         }
         placeHostLayer()
         layoutLeaves(in: rect)
@@ -3645,6 +3773,7 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
     let vm: GuestVM
     private var audio: AudioLink?
     private let view: PanelView
+    private var chrome: DeviceChrome?
     let window: NSWindow
     private var timer: Timer?
     private var latestImage: CGImage?
@@ -3733,17 +3862,36 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
         window.isReleasedWhenClosed = false
         window.title = Self.title(device.name)
         window.collectionBehavior.insert(.fullScreenPrimary)
-        // The title says which device the window is. A phone's or a watch's window is too
-        // narrow for it beside the device buttons: there it has a row of its own above them.
-        window.titleVisibility = .visible
-        window.toolbarStyle = device.model.family == .phone || device.model.family == .watch ? .expanded : .unifiedCompact
         let toolbar = NSToolbar(identifier: "Device")
-        toolbar.delegate = self
-        toolbar.displayMode = .iconOnly
-        toolbar.sizeMode = .small
-        window.toolbar = toolbar
-        window.contentAspectRatio = initialSize
-        window.contentMinSize = minimumSize(for: initialSize)
+        if [.phone, .pad].contains(device.model.family), !device.model.hasHinge {
+            let menu = NSMenu()
+            var primary: [NSToolbarItem] = []
+            for id in toolbarDefaultItemIdentifiers(toolbar) {
+                guard let item = self.toolbar(toolbar, itemForItemIdentifier: id, willBeInsertedIntoToolbar: false) else { continue }
+                if id == Self.home.id || id == Self.assistantItem {
+                    primary.append(item)
+                    continue
+                }
+                if id == Self.lock.id || id == Self.pasteItem || id == Self.settingsItem { menu.addItem(.separator()) }
+                // Toolbar overflow representations can depend on the original toolbar
+                // item. Bind each command directly to the same target as its button.
+                let button = item.view as? NSButton
+                let entry = NSMenuItem(title: item.label, action: button?.action ?? item.action, keyEquivalent: "")
+                entry.target = button?.target ?? item.target
+                entry.tag = item.tag
+                entry.image = button?.image ?? item.image
+                menu.addItem(entry)
+            }
+            chrome = DeviceChrome(window: window, panel: view, shape: initialSize, primary: primary, menu: menu)
+        } else {
+            window.titleVisibility = .visible
+            window.toolbarStyle = device.model.family == .phone || device.model.family == .watch ? .expanded : .unifiedCompact
+            toolbar.delegate = self
+            toolbar.displayMode = .iconOnly
+            toolbar.sizeMode = .small
+            window.toolbar = toolbar
+        }
+        setPanelShape(initialSize)
         let frame = device.legacy ? "CarryseedMain" : "CarryseedDevice-" + device.id
         let restored = window.setFrameUsingName(frame)
         if !restored {
@@ -3762,9 +3910,11 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
             // A saved frame keeps neither the shape nor the minimum (one saved turned to
             // landscape, or by an older build), and the setup page does not fit a short one:
             // keep its width and top, take the device's shape.
-            let content = window.contentRect(forFrameRect: window.frame).size
+            var content = window.contentRect(forFrameRect: window.frame).size
+            content.width -= padding.width
+            content.height -= padding.height
             let height = content.width * initialSize.height / initialSize.width
-            if abs(content.height - height) > 1 || content.width < window.contentMinSize.width {
+            if abs(content.height - height) > 1 || content.width < window.contentMinSize.width - padding.width {
                 let top = window.frame.maxY
                 resizeWindow(width: content.width)
                 window.setFrameTopLeftPoint(NSPoint(x: window.frame.minX, y: top))
@@ -3961,8 +4111,11 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
         guard !closing else { return }
         started = vm.state != "Stopped"
         assistant?.model.deviceChanged(up: controlDevice.panelPort != nil)
-        if started { view.showSetup(false) }
-        else { view.showStart { [weak self] in self?.startVM() } }
+        if !started {
+            view.showStart { [weak self] in self?.startVM() }
+        } else if chrome == nil {
+            view.showSetup(false)
+        }
         if vm.running, vm.ports.count == 5 {
             connect(panelPort: vm.ports[0], audioPort: vm.ports[1], volumePort: vm.ports[3],
                     cameraPort: vm.ports[4])
@@ -4169,7 +4322,10 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
             connection = state
             settings?.connection.stringValue = state
         }
-        if started { view.showSetup(latestImage == nil && visible) }  // before: the page with Start iOS
+        if started {
+            view.showSetup(latestImage == nil && visible,
+                           revealingLiveFrame: latestImage != nil && visible && snapshot.powered && vm.running)
+        }
         if showHUD, let image = latestImage {
             let text = "\(image.width) × \(image.height)   \(fps) fps"
             if view.hud.label.stringValue != text { view.hud.label.stringValue = text }
@@ -4178,15 +4334,33 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
         if view.hud.isHidden != hideHUD { view.hud.isHidden = hideHUD }
     }
 
+    private var padding: CGSize { chrome == nil ? .zero : DeviceChrome.extra }
+
+    private func setPanelShape(_ size: CGSize) {
+        if let chrome { chrome.shape = size } else { window.contentAspectRatio = size }
+        let minimum = minimumSize(for: size)
+        window.contentMinSize = CGSize(width: minimum.width + padding.width, height: minimum.height + padding.height)
+    }
+
+    // The rim is a fixed number of points. Keep the aspect ratio of the display inside it.
+    func windowWillResize(_ sender: NSWindow, to proposed: NSSize) -> NSSize {
+        guard let chrome, sender.inLiveResize, !sender.styleMask.contains(.fullScreen) else { return proposed }
+        let ratio = chrome.shape.width / chrome.shape.height
+        let delta = sender.frame.size
+        let vertical = abs(proposed.height - delta.height) * ratio > abs(proposed.width - delta.width)
+        let width = vertical ? (proposed.height - padding.height) * ratio : proposed.width - padding.width
+        return CGSize(width: width + padding.width, height: width / ratio + padding.height)
+    }
+
     private func resizeWindow(width: CGFloat) {
         guard !window.styleMask.contains(.fullScreen) else { return }
         let screen = window.screen ?? NSScreen.main
         let available = screen?.visibleFrame ?? CGRect(x: 0, y: 0, width: 800, height: 800)
-        let ratio = window.contentAspectRatio
+        let ratio = chrome?.shape ?? window.contentAspectRatio
         let chrome = window.frameRect(forContentRect: .zero).height
-        let limit = (available.height - chrome) * ratio.width / ratio.height
-        let w = max(window.contentMinSize.width, min(width, limit, available.width))
-        let size = CGSize(width: w, height: w * ratio.height / ratio.width)
+        let limit = (available.height - chrome - padding.height) * ratio.width / ratio.height
+        let w = max(window.contentMinSize.width - padding.width, min(width, limit, available.width - padding.width))
+        let size = CGSize(width: w + padding.width, height: w * ratio.height / ratio.width + padding.height)
         window.setContentSize(size)
         window.setFrame(window.constrainFrameRect(window.frame, to: screen), display: true)
     }
@@ -4284,8 +4458,7 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
     private func fitWindowToPicture(width: CGFloat) {
         let size = view.shapeSize
         guard size.width > 0, size.height > 0 else { return }
-        window.contentAspectRatio = size
-        window.contentMinSize = minimumSize(for: size)
+        setPanelShape(size)
         resizeWindow(width: width)
     }
 
@@ -5132,7 +5305,7 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
     }
 
     @objc private func pressButton(_ sender: Any) {
-        let tag = (sender as? NSMenuItem)?.tag ?? (sender as? NSToolbarItem)?.tag ?? 0
+        let tag = (sender as? NSMenuItem)?.tag ?? (sender as? NSToolbarItem)?.tag ?? (sender as? NSButton)?.tag ?? 0
         // A hidden menu item's shortcut still fires: a Vision Pro's has no Lock (toolbarCommands).
         // An Apple TV and a HomeView have no Lock either.
         if tag == 0x30 && [.vision, .tv, .home].contains(vm.device.model.family) { return }
