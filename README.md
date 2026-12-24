@@ -64,6 +64,10 @@ app's window.
 - Say what you want done (0.11, beta, off until you agree to it): an assistant beside the device's window hears you, looks at the
   screen, taps and types, and answers aloud; change your mind or say "stop" while it works. It uses
   the ChatGPT sign-in that the ChatGPT app or Codex has on your Mac. Click the sparkles button, then Continue ([guide](docs/assistant.md)).
+- Go back (0.12): save a device as it is, its apps, files, settings and tweaks, in about a second
+  while iOS runs, as many times as you like. Go back to any of them and save again, and the
+  snapshots grow into a tree; each takes only the space of what changed
+  ([guide](docs/user-guide.md#snapshots)).
 - Packages and tweaks (0.4): the [Irisin](https://github.com/Lakr233/Irisin) package manager
   (since 0.10; a device set up before keeps Sileo) with rootless
   Procursus packages, and tweaks loaded into SpringBoard and apps with ElleKit. Both are off until
@@ -82,6 +86,10 @@ app's window.
   port in the device, so `ssh`, `scp` and `sftp` reach the OpenSSH package's server on port 22.
 - Crash reports (0.9.11): when a process of iOS dies, `carryseed crash list` and
   `carryseed crash show` say why, with the crashed thread's frames.
+
+<p align="center">
+  <img src="site/static/img/snapshots.png" width="640" alt="The Snapshots window: four snapshots of an iPhone Duo as a tree with two branches, and Now at the end of the second">
+</p>
 
 Graphics go through the Mac's own Metal, and video playback and recording through the Mac's
 media engines. See [KNOWN-ISSUES.md](KNOWN-ISSUES.md) for what does not work yet.
@@ -153,8 +161,9 @@ it helps others find the project.
 | 0.8 | Part two, visible and safe: the device's window shows what the AI does and has a Stop button; Carryseed asks you before the AI pays, sends or deletes; you can keep apps from it; it types in any language |
 | 0.9 | A place to develop tweaks: build one on the Mac, `carryseed tweak install` puts it into a device and says whether SpringBoard loaded it, a tweak that crashes SpringBoard is taken out again, and `carryseed log` reads what SpringBoard and apps print ([docs/tweak-development.md](docs/tweak-development.md)). 0.9.11: crash reports (`carryseed crash`). 0.9.12: a device comes back when iOS restarts itself |
 | 0.10 | Developer tools on the device itself: Irisin is the package manager for new setups (0.10.0); the on-device IDE Apelin builds a tweak (0.10.1); `carryseed forward` joins a port of the Mac to one in the device (0.10.2); the terminal iGhostVT, the process viewer Inspector and the file manager Fila work (0.10.3, 0.10.4), their extensions too (0.10.5); terminals have their names (0.10.6); a program's own Mach exception handlers are asked when it faults (0.10.7, 0.10.9); the OpenSSH package's server answers on port 22 (0.10.10); set-user-ID programs and `sudo` (0.10.11); Inspector's loaded modules (0.10.12), threads and open files (0.10.14); the calls apps and these tools make most, answered as XNU does and each checked against it (0.10.13 to 0.10.16); and a program's own handler for a crash signal is called, as on a phone (0.10.16); an Apple Vision Pro (0.10.20, from pull request #14) and an Apple TV 4K with tvOS 27.3 (0.10.29) beside the other devices; `carryseed stacks` shows where a process hangs (0.10.30); the Vision Pro's Environments and Digital Crown (0.10.36, [how](docs/vision-environments.md)); an Apple HomeView (0.10.38) |
-| **0.11** | **Say it, and it is done** (current): a beta of an assistant in the device's window that you talk to. It hears and speaks through GPT-Live, looks at the screen and operates it with GPT-6.1, on your own ChatGPT account ([docs/assistant.md](docs/assistant.md)) |
-| 1.0 | Stable: updates itself, snapshots of the iOS data you can go back to, and the known issues that can be fixed, fixed |
+| 0.11 | Say it, and it is done: a beta of an assistant in the device's window that you talk to. It hears and speaks through GPT-Live, looks at the screen and operates it with GPT-6.1, on your own ChatGPT account ([docs/assistant.md](docs/assistant.md)) |
+| **0.12** | **Go back** (current): snapshots of a device as a tree. Save it while it runs, go back to any moment, branch off from there, or make a new device of it; agents save one before they try something ([guide](docs/user-guide.md#snapshots)) |
+| 1.0 | Stable: updates itself, and the known issues that can be fixed, fixed |
 
 Details are in section 8 of [PLAN.md](PLAN.md).
 

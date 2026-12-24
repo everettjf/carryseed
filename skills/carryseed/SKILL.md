@@ -82,6 +82,21 @@ carryseed stop                        # shut it down (what is on it is kept)
 carryseed install file=/path/App.ipa  # install an app; answers with its bundle identifier
 ```
 
+Snapshots (Carryseed 0.12): the whole device, its apps, files, settings and tweaks, as it is now.
+
+```sh
+carryseed snapshot save name="before the tweak"      # about a second, iOS keeps running
+carryseed snapshot list                              # a tree: each has its `parent`; `current` is where the device is
+carryseed snapshot restore name="before the tweak"   # go back; iOS restarts (what is there now is saved first)
+carryseed snapshot delete name="before the tweak"    # only one that an agent saved
+```
+
+Save one before you do something that may break the device or is hard to undo (a tweak or
+package you do not know, a change of many settings), and go back if it goes wrong. Going back
+undoes everything done on the device since, the user's own changes too: do it when the user asked
+for it or when what you broke cannot be put right otherwise, and say so. Delete the ones you no
+longer need.
+
 Where several devices are running, add `device=NAME` (or the id) to every command.
 
 ## What works well

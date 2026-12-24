@@ -35,6 +35,38 @@ def ipa(files):
     return data
 
 
+class HoldTests(unittest.TestCase):
+    def setUp(self):
+        self.asked = []
+        self.hold = panel.Hold(path="/", control=self.asked.append)
+
+    def test_holds_and_lets_go_once(self):
+        self.assertFalse(self.hold.release())
+        self.hold.take()
+        with self.assertRaises(ValueError):
+            self.hold.take()
+        self.assertTrue(self.hold.release())
+        self.assertFalse(self.hold.release())
+        self.assertEqual(self.asked, [panel.Hold.FIFREEZE, panel.Hold.FITHAW])
+
+    def test_lets_go_by_itself(self):
+        self.hold.LIMIT = 0.05
+        self.hold.take()
+        time.sleep(0.3)
+        self.assertEqual(self.asked, [panel.Hold.FIFREEZE, panel.Hold.FITHAW])
+        self.assertFalse(self.hold.release())  # the clone was not whole
+        self.hold.take()
+        self.assertTrue(self.hold.release())
+
+    def test_a_refused_freeze_leaves_nothing_held(self):
+        def refuse(request):
+            raise OSError("busy")
+        hold = panel.Hold(path="/", control=refuse)
+        with self.assertRaises(OSError):
+            hold.take()
+        self.assertFalse(hold.release())
+
+
 class DevelopTests(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
@@ -525,6 +557,7 @@ class SetupTests(unittest.TestCase):
             "iPad_Fall_2021_27.2.1_24B156_Restore.ipsw",
             {
                 "Firmware/all_flash/DeviceTree.j310ap.im4p": 40094,
+                "141-08824-252.dmg": 8965061,
                 "141-09336-234.dmg.aea": 2415919104,
                 "141-10472-224.dmg.aea": 8053063680,
             },

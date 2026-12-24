@@ -301,3 +301,12 @@
 .more {
   margin-top: 1rem;
 }
+
+/* A picture of one of the app's windows, corners and all. */
+.window {
+  display: block;
+  width: 100%;
+  max-width: 45rem;
+  height: auto;
+  margin: 1.5rem auto;
+}

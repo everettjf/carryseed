@@ -288,6 +288,39 @@ up to 16 MB (as PNG) go across; files and other kinds do not, and nothing goes f
 Mac. Copying by touch inside iOS (Copy in a menu) is not noticed, so after that use iOS's own
 Paste menu rather than Command-V if the Mac's clipboard has changed too. Not on Apple Watch.
 
+## Snapshots
+
+Since 0.12.0 a device can be saved as it is and gone back to later: its apps, files, settings
+and tweaks. You can save as many times as you like, and go back to any of them.
+
+![The Snapshots window: four snapshots of an iPhone Duo as a tree, two branches from "Fresh install", and "Now" at the end of the second](../site/static/img/snapshots.png)
+
+Choose **Device > Snapshots…** (Shift-Command-S) in a device's window, or select the device in the
+Carryseed window and click **Snapshots…**.
+
+- **Save Snapshot…** asks for a name and saves the device. It takes about a second, and iOS goes
+  on running. Each snapshot has its name, its time and a picture of the screen.
+- **Go Back…** makes the device what it was at the chosen snapshot. If you used the device since
+  the last snapshot, Carryseed offers to save it as it is now first (**Save and Go Back**), so you
+  can come back to that too. A running device restarts; a stopped one stays stopped.
+- Go back and save again, and a second branch grows from that snapshot. The blue line shows the way
+  to where the device is now.
+- **New Device** makes another device from a snapshot, so that you can run both side by side.
+- **Delete…** removes one snapshot. What was saved after it stays, and hangs from the one before.
+
+A snapshot takes almost no space at first: it shares its disk with the device, and grows only by
+what changes afterwards. The window shows how much is a snapshot's own. The states saved on the
+way back are named "Autosave": the last five are kept. What you saved yourself stays until you
+delete it.
+
+Snapshots lie beside the device's disk, on the same volume, and go with the device when you move
+it. They are no backup: if that volume is lost, so are they, and **Move to Trash** takes them
+with the device. The device's name, model, memory and CPUs do not go back with a snapshot.
+
+An agent can use them too, before it tries something: `carryseed snapshot save`, `list`,
+`restore` and `delete` ([Let an agent operate a device](agents.md)). An agent cannot delete the
+snapshots you saved.
+
 ## Location
 
 iOS has no GPS here; the Mac app gives it a position. Choose it in Settings > Device > Location
@@ -397,7 +430,10 @@ needed up to 64 GiB. Resource changes apply at the next start.
 
 **Reset iOS… permanently deletes all apps, files and settings on the built-in
 disk.** After confirmation, Carryseed stops Linux, removes the disk and starts
-setup again. Back up anything you need first.
+setup again. Back up anything you need first. The device's [snapshots](#snapshots) stay, and
+you can go back to them.
+
+To undo less than everything, go back to a [snapshot](#snapshots) instead.
 
 ## What works
 

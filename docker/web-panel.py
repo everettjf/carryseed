@@ -6,6 +6,7 @@ import argparse
 import base64
 import binascii
 import errno
+import fcntl
 import io
 import json
 import os
@@ -2094,6 +2095,64 @@ def _host_matches(url_header: str, host_header: str) -> bool:
     return parsed.netloc.lower() == host_header.strip().lower()
 
 
+class Hold:
+    """Holds the data volume still for a moment (the Mac app's snapshots): the Mac clones the disk
+    image under a running iOS. The filesystem writes out all it has and ends its journal, and
+    whatever writes to it waits. Let go after LIMIT seconds whatever happens to the Mac's side; a
+    clone that took longer is not whole, which `release` says."""
+
+    FIFREEZE, FITHAW = 0xC0045877, 0xC0045878  # linux/fs.h: _IOWR('X', 119, int), _IOWR('X', 120, int)
+    LIMIT = 10.0
+
+    def __init__(self, path=None, control=None):
+        self.path = path or DATA
+        self.control = control or self._ioctl
+        self.lock = threading.Lock()
+        self.timer = None
+
+    def _ioctl(self, request):
+        fd = os.open(self.path, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            fcntl.ioctl(fd, request, 0)
+        finally:
+            os.close(fd)
+
+    def take(self):
+        with self.lock:
+            if self.timer is not None:
+                raise ValueError("the disk is held already")
+            # Most of what is waiting to be written goes before anything has to wait for it.
+            os.sync()
+            timer = threading.Timer(self.LIMIT, self._late)
+            timer.daemon = True
+            timer.start()
+            try:
+                self.control(self.FIFREEZE)
+            except BaseException:
+                timer.cancel()
+                raise
+            self.timer = timer
+
+    def _late(self):
+        with self.lock:
+            if self.timer is not None:
+                self.control(self.FITHAW)
+                self.timer = None
+
+    def release(self):
+        """Whether it was held until now."""
+        with self.lock:
+            if self.timer is None:
+                return False
+            self.timer.cancel()
+            self.control(self.FITHAW)
+            self.timer = None
+            return True
+
+
+HOLD = Hold()
+
+
 def make_handler(bridge: PanelBridge, battery: Battery, location: "Location" = None):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -2378,6 +2437,19 @@ def make_handler(bridge: PanelBridge, battery: Battery, location: "Location" = N
                     self.send_error(HTTPStatus.BAD_REQUEST, str(e))
                 except OSError as e:
                     self.send_error(HTTPStatus.INTERNAL_SERVER_ERROR, e.strerror or "could not do it")
+                return
+            if self.path == "/api/hold":
+                try:
+                    HOLD.take()
+                    self._json({"held": True})
+                except (ValueError, OSError) as e:
+                    self.send_error(HTTPStatus.CONFLICT, str(e))
+                return
+            if self.path == "/api/release":
+                try:
+                    self._json({"held": HOLD.release()})
+                except OSError as e:
+                    self.send_error(HTTPStatus.INTERNAL_SERVER_ERROR, str(e))
                 return
             if self.path == "/api/respring":
                 self._json({"restarted": restart_springboard()})

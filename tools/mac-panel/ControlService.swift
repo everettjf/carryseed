@@ -55,6 +55,8 @@ protocol ControlHost: AnyObject {
     func controlStart(_ id: String) -> String?
     /// Shuts a device down; its window stays. false: it was not running.
     func controlStop(_ id: String) -> Bool
+    /// A device's snapshots: list, save, restore or delete.
+    func controlSnapshot(_ id: String, action: String, snapshot: String?, done: @escaping (Result<[String: Any], Error>) -> Void)
     /// Shows on a device's window what an agent does there.
     func controlShow(_ id: String, _ mark: ControlMark)
     /// Agents were stopped, or may go on: the windows say so.
@@ -756,6 +758,19 @@ final class ControlService: @unchecked Sendable {
             return ["record": box.record]
         case "ask" where Self.forced != nil:  // tests: a task for the app's own assistant
             return try ask(request)
+        case "snapshot":
+            let action = request["action"] as? String ?? "list"
+            var request = request
+            // A device need not run for it: the one named, the one in front, or the only one there is.
+            if (try? device(request)) == nil, (request["device"] as? String ?? "").isEmpty, devices().count == 1 { request["device"] = devices()[0].id }
+            if action == "list" { return try snapshot(action, request) }
+            guard Self.actions else {
+                throw ControlError(message: "Agents may look but not act: turn on \"Let agents control devices\" in Carryseed's Settings > Agents.")
+            }
+            guard !stopped else { throw ControlError(message: Self.stoppedMessage) }
+            let answer = try alone(request) { try snapshot(action, $0) }
+            log(op, request, ["state": action + " done"])
+            return answer
         case "forward":
             guard Self.actions else {
                 throw ControlError(message: "Agents may look but not act: turn on \"Let agents control devices\" in Carryseed's Settings > Agents.")
@@ -919,6 +934,37 @@ final class ControlService: @unchecked Sendable {
     }
 
     // MARK: Devices and their apps
+
+    private func snapshot(_ action: String, _ request: [String: Any]) throws -> [String: Any] {
+        let device = try device(request)
+        if action != "list" { show(device, ControlMark(text: action == "save" ? "Save a Snapshot" : action == "restore" ? "Go Back to a Snapshot" : "Delete a Snapshot", from: nil, to: nil)) }
+        final class Box: @unchecked Sendable { var result: Result<[String: Any], Error>? }
+        let box = Box(), done = DispatchSemaphore(value: 0)
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated {
+                guard let host = self.host else { done.signal(); return }
+                host.controlSnapshot(device.id, action: action, snapshot: request["name"] as? String) { box.result = $0; done.signal() }
+            }
+        }
+        done.wait()
+        var answer: [String: Any]
+        switch box.result {
+        case .success(let said)?: answer = said
+        case .failure(let error as ControlError)?: throw error
+        case .failure(let error)?:
+            throw ControlError(message: [error.localizedDescription, (error as NSError).localizedRecoverySuggestion].compactMap { $0 }.joined(separator: " "))
+        case nil: throw ControlError(message: "Carryseed is not ready.")
+        }
+        answer["device"] = device.id
+        // Gone back to while running: up again, as `start` waits for it.
+        if action == "restore", answer["running"] as? Bool == true {
+            lock.lock()
+            links.removeValue(forKey: device.id)?.close()
+            lock.unlock()
+            _ = try manage("start", ["device": device.id, "timeout": number(request, "timeout") ?? 300])
+        }
+        return answer
+    }
 
     private func manage(_ op: String, _ request: [String: Any]) throws -> [String: Any] {
         func uptime() -> Double { ProcessInfo.processInfo.systemUptime }

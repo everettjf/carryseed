@@ -42,6 +42,12 @@ Maps or Safari with little memory free were enough. Fixed in 0.10.52.
 small part of the firmware (the App cryptex) Carryseed did not install. A device made before gets
 it, 9 MB from Apple, the next time it starts with a network.
 
+**After some thousands of programs started in one run, new ones crash** ("Unable to make memory
+port"), until the device is restarted. Seen with shell loops run through `carryseed exec`, about
+4000 programs; ordinary use is far from it. iOS's log service keeps 256 KB for every program that
+has ended, because it is not told that the program is gone: a port that has received a message
+never reports that nobody can send to it any more.
+
 **Weather shows no forecasts.** It opens and draws its sky, but the app and its widget say
 "Weather Unavailable": every request to Apple's weather service is signed with FairPlay ("Mescal"),
 which needs the phone's own hardware, and Carryseed does not imitate it. (Before 0.2.2, opening it

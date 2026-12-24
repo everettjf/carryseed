@@ -96,6 +96,7 @@ earlier) and without it (2026-07-28).
 | `tilt`, `shake` | Hold the device at another pitch and roll, or shake it, for what reads the motion sensors |
 | `hinge` | Fold or unfold an iPhone Duo, or hold its hinge at an angle (`carryseed fold`, `unfold`, `hinge to=half`, `hinge angle=120`) |
 | `wait` | Wait until some text is on the screen, or gone from it |
+| `snapshot` | Save the whole device as it is, list what was saved, go back to it ([Snapshots](user-guide.md#snapshots)); since 0.12 |
 | `forward` | Join a port of this Mac (127.0.0.1) to a TCP port of the device, to reach what listens in iOS ([Packages](packages.md#reach-a-port-of-the-device-from-the-mac)) |
 
 Where several devices run, each tool takes the device's name or id; without one it means the
@@ -133,6 +134,9 @@ Text is read on the Mac by macOS's own text recognition.
 - **You can keep apps from agents.** Settings > Agents lists the apps (by bundle identifier)
   agents may not see or use: Passwords and Wallet to begin with. While one of them is in front
   an agent gets neither its picture nor its text, and can only press Home.
+- **You can go back.** Save a [snapshot](user-guide.md#snapshots) before you let an agent loose, or
+  tell it to save one. When an agent goes back to a snapshot, what was on the device is always
+  saved first, and an agent can delete only snapshots that agents saved.
 - **Your touch comes first.** While you click, scroll or type in the device's window, an
   agent's action waits.
 
@@ -151,6 +155,8 @@ carryseed install file=~/Downloads/MyApp.ipa
 carryseed screen out=/tmp/screen.jpg
 carryseed tap text=General
 carryseed type text="hello"
+carryseed snapshot save name="before the test"
+carryseed snapshot restore name="before the test"
 carryseed help
 ```
 

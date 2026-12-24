@@ -12,6 +12,7 @@ import AppKit
 protocol HomeWindowDelegate: AnyObject {
     func openDevice(_ device: Device)
     func stopDevice(_ device: Device)
+    func showSnapshots(of device: Device)
     func state(of device: Device) -> String
     func devicesChanged()
     func devicesFocused()
@@ -40,6 +41,7 @@ final class HomeWindow: NSObject, NSWindowDelegate, NSTableViewDelegate, NSTable
     private let place = NSTextField(labelWithString: "")
     private lazy var primary = button("Start", #selector(primaryPressed))
     private lazy var stop = button("Stop", #selector(stopSelected))
+    private lazy var snapshots = button("Snapshots…", #selector(snapshotsSelected))
     private let firstStart = NSTextField(wrappingLabelWithString: "")
     private let cpu = NSStepper()
     private let memory = NSStepper()
@@ -189,7 +191,8 @@ final class HomeWindow: NSObject, NSWindowDelegate, NSTableViewDelegate, NSTable
         primary.keyEquivalent = "\r"
         primary.imagePosition = .imageLeading
         stop.controlSize = .large
-        let actions = NSStackView(views: [primary, stop])
+        snapshots.controlSize = .large
+        let actions = NSStackView(views: [primary, stop, snapshots])
         actions.spacing = 10
         actions.setHuggingPriority(.required, for: .horizontal)
 
@@ -330,7 +333,7 @@ final class HomeWindow: NSObject, NSWindowDelegate, NSTableViewDelegate, NSTable
         switch state {
         case "Running": return ("Running", .systemGreen)
         case "Stopped":
-            if device.moving { return ("Moving…", .systemOrange) }
+            if let working = device.working { return (working, .systemOrange) }
             guard device.connected else { return ("Storage not connected", .systemOrange) }
             return device.installed ? ("Stopped", .secondaryLabelColor) : ("Not set up", .tertiaryLabelColor)
         default: return (state, .systemOrange)
@@ -390,6 +393,7 @@ final class HomeWindow: NSObject, NSWindowDelegate, NSTableViewDelegate, NSTable
         stop.isHidden = stopped || state == "Stopping"
         firstStart.stringValue = unavailable ?? device.firstStart
         firstStart.isHidden = unavailable == nil && (device.installed || !device.connected)
+        snapshots.isHidden = !device.installed || !device.connected
         duplicate.isEnabled = stopped && device.installed && !device.moving
         move.isEnabled = stopped && device.connected && !device.moving
         delete.isEnabled = stopped && !device.moving
@@ -434,6 +438,8 @@ final class HomeWindow: NSObject, NSWindowDelegate, NSTableViewDelegate, NSTable
         if !stopped && state != "Stopping" {
             addItem("Stop", symbol: "stop.fill", action: #selector(contextStop(_:)))
         }
+        addItem("Snapshots…", symbol: "clock.arrow.trianglehead.counterclockwise.rotate.90", action: #selector(contextSnapshots(_:)),
+            enabled: device.installed && device.connected)
         menu.addItem(.separator())
         addItem("Rename…", symbol: "pencil", action: #selector(contextRename(_:)))
         addItem("Duplicate", symbol: "plus.square.on.square", action: #selector(contextDuplicate(_:)),
@@ -448,6 +454,7 @@ final class HomeWindow: NSObject, NSWindowDelegate, NSTableViewDelegate, NSTable
 
     @objc private func contextPrimary(_ sender: NSMenuItem) { if let d = sender.representedObject as? Device { performPrimary(d) } }
     @objc private func contextStop(_ sender: NSMenuItem) { if let d = sender.representedObject as? Device { performStop(d) } }
+    @objc private func contextSnapshots(_ sender: NSMenuItem) { if let d = sender.representedObject as? Device { delegate.showSnapshots(of: d) } }
     @objc private func contextRename(_ sender: NSMenuItem) { if let d = sender.representedObject as? Device { performRename(d) } }
     @objc private func contextDuplicate(_ sender: NSMenuItem) { if let d = sender.representedObject as? Device { performDuplicate(d) } }
     @objc private func contextMove(_ sender: NSMenuItem) { if let d = sender.representedObject as? Device { performMove(d) } }
@@ -476,6 +483,10 @@ final class HomeWindow: NSObject, NSWindowDelegate, NSTableViewDelegate, NSTable
 
     @objc private func stopSelected() {
         if let selected { performStop(selected) }
+    }
+
+    @objc private func snapshotsSelected() {
+        if let selected { delegate.showSnapshots(of: selected) }
     }
 
     private func performStop(_ device: Device) {
@@ -583,7 +594,7 @@ final class HomeWindow: NSObject, NSWindowDelegate, NSTableViewDelegate, NSTable
         guard delegate.state(of: device) == "Stopped", !device.moving else { return }
         let alert = NSAlert()
         alert.messageText = "Move \(device.name) to the Trash?"
-        alert.informativeText = device.connected ? "This removes its apps, files and settings."
+        alert.informativeText = device.connected ? "This removes its apps, files, settings and snapshots."
             : "Its storage is not connected, so its disk stays there: \(device.storage.path). Only its entry here is removed."
         alert.addButton(withTitle: "Cancel")
         alert.addButton(withTitle: "Move to Trash").hasDestructiveAction = true

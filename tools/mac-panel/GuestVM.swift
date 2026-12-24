@@ -331,6 +331,20 @@ final class GuestVM: NSObject {
         return NSScreen.screens.contains { $0.maximumFramesPerSecond >= 120 } ? 120 : 60
     }
 
+    /// What iOS's panel service answers to a request; nil where it does not.
+    func answers(_ path: String, post: Bool = false) async -> [String: Any]? {
+        guard let base = webPanelURL else { return nil }
+        var request = URLRequest(url: base.appendingPathComponent(path), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+        if post {
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = Data("{}".utf8)
+        }
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+        return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+    }
+
     private func report(_ status: String, _ error: String? = nil) {
         state = status
         failure = error
@@ -341,7 +355,7 @@ final class GuestVM: NSObject {
         let directory = disk.deletingLastPathComponent()
         guard !device.moving else {
             throw NSError(domain: "Carryseed", code: 10, userInfo: [
-                NSLocalizedDescriptionKey: "\(device.name) is being moved to another place. Start it when that is done."])
+                NSLocalizedDescriptionKey: "Carryseed is busy with \(device.name)’s disk. Start it when that is done."])
         }
         guard device.connected else {
             throw NSError(domain: "Carryseed", code: 7, userInfo: [
@@ -353,6 +367,8 @@ final class GuestVM: NSObject {
         let probe = try Device.lockDisk(directory)
         defer { try? probe?.close() }
         if reset && files.fileExists(atPath: disk.path) { try files.removeItem(at: disk) }
+        // From here on the disk is no longer as its snapshot has it.
+        device.setSnapshot(reset ? nil : device.snapshot, changed: device.snapshot != nil && !reset)
         let fd = open(disk.path, O_CREAT | O_EXCL | O_RDWR, 0o600)
         if fd < 0 && errno == EEXIST { return }
         guard fd >= 0 else { throw systemError() }

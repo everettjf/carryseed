@@ -30,8 +30,10 @@ final class Device {
         hasFirmwareFile ? "Installs from the firmware file you chose on its first start and needs about \(model.download.diskGB) GB of disk."
             : model.firstStart
     }
-    /// While DeviceStore.move() is taking its disk to another place: it cannot start.
-    fileprivate(set) var moving = false
+    /// What is being done with its disk ("Moving…", a snapshot's "Going back…"), nil for nothing:
+    /// it cannot start meanwhile.
+    var working: String?
+    var moving: Bool { working != nil }
     var name: String { values["name"] as? String ?? model.name }
     var created: Date { values["created"] as? Date ?? .distantPast }
     fileprivate var values: [String: Any]
@@ -84,7 +86,7 @@ final class Device {
     var cpu: Int { setting("vmCPU", GuestVM.defaultCPU, GuestVM.cpuRange) }
     var memory: Int { (setting("vmMemory", model.defaultMemory, GuestVM.memoryRange) + 1023) / 1024 * 1024 }
 
-    static func lock(_ folder: URL) throws -> FileHandle {
+    nonisolated static func lock(_ folder: URL) throws -> FileHandle {
         let fd = open(folder.appendingPathComponent("vm.lock").path,
                       O_CREAT | O_RDWR | O_EXLOCK | O_NONBLOCK | O_CLOEXEC, 0o600)
         if fd < 0 && errno == EWOULDBLOCK {
@@ -96,7 +98,7 @@ final class Device {
     }
 
     // After a crash, krun-vm can still hold its flock on data.img while it flushes the disk.
-    static func lockDisk(_ folder: URL) throws -> FileHandle? {
+    nonisolated static func lockDisk(_ folder: URL) throws -> FileHandle? {
         let fd = open(folder.appendingPathComponent("data.img").path, O_RDONLY | O_EXLOCK | O_NONBLOCK | O_CLOEXEC)
         if fd < 0 && errno == ENOENT { return nil }
         if fd < 0 && errno == EWOULDBLOCK {
@@ -248,7 +250,11 @@ final class DeviceStore {
         }
     }
 
-    func duplicate(_ source: Device) throws -> Device {
+    /// A new device with a copy of the disk of `source`, or of its `snapshot`. The copy has no snapshots.
+    func duplicate(_ source: Device, snapshot: Snapshot? = nil) throws -> Device {
+        if let snapshot {
+            return try add(name: "\(source.name) – \(snapshot.name)", model: source.model, source: source, location: nil, snapshot: snapshot)
+        }
         let lock = try Device.lock(source.storage)
         defer { try? lock.close() }
         let diskLock = try Device.lockDisk(source.storage)
@@ -256,7 +262,8 @@ final class DeviceStore {
         return try add(name: source.name + " copy", model: source.model, source: source, location: nil)
     }
 
-    private func add(name: String, model: DeviceModel, source: Device?, location: URL?, firmware: URL? = nil) throws -> Device {
+    private func add(name: String, model: DeviceModel, source: Device?, location: URL?, firmware: URL? = nil,
+                     snapshot: Snapshot? = nil) throws -> Device {
         let folder = directory.appendingPathComponent(UUID().uuidString)
         let stage = directory.appendingPathComponent("." + folder.lastPathComponent)
         try files.createDirectory(at: stage, withIntermediateDirectories: false)
@@ -264,6 +271,8 @@ final class DeviceStore {
         var values = source?.values ?? ["model": model.identifier]
         values["name"] = name
         values["created"] = Date()
+        for key in [Device.snapshotKey, Device.snapshotChangedKey] { values[key] = nil }
+        if let snapshot { for (key, value) in Device.diskSettings(snapshot.settings) { values[key] = value } }
         // A chosen folder gets "Carryseed/<id>" in it; a copy of a device kept in one goes
         // beside it (a clone cannot cross volumes).
         var storage: URL?
@@ -280,8 +289,8 @@ final class DeviceStore {
             try files.createDirectory(at: storage, withIntermediateDirectories: true)
         }
         defer { if !done, let storage { try? files.removeItem(at: storage) } }
-        if let source, files.fileExists(atPath: source.disk.path),
-           clonefile(source.disk.path, (storage ?? stage).appendingPathComponent("data.img").path, 0) != 0 {
+        if let source, case let disk = snapshot?.disk ?? source.disk, files.fileExists(atPath: disk.path),
+           clonefile(disk.path, (storage ?? stage).appendingPathComponent("data.img").path, 0) != 0 {
             let reason = NSError(domain: NSPOSIXErrorDomain, code: Int(errno)).localizedDescription
             throw NSError(domain: "Carryseed", code: 2, userInfo: [
                 NSLocalizedDescriptionKey: "Could not clone the disk for \(source.name). \(reason)"])
@@ -318,6 +327,7 @@ final class DeviceStore {
             var here = stat(), there = stat()
             if stat(old.path, &here) == 0, stat(parent.path, &there) == 0, here.st_dev != there.st_dev {
                 let used = ["data.img", "gpu", "firmware.img"].reduce(Int64(0)) { $0 + Self.allocated(old.appendingPathComponent($1)) }
+                    + device.snapshots.reduce(Int64(0)) { $0 + $1.own }
                 // The larger of the two counts: the one for important uses is 0 on some volumes
                 // (a disk image's), the plain one leaves out what macOS can clear.
                 let room = try? parent.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey,
@@ -333,7 +343,7 @@ final class DeviceStore {
                         NSLocalizedRecoverySuggestionErrorKey: "Its disk holds \(need); \(have) is free."])
                 }
             }
-            device.moving = true
+            device.working = "Moving…"
             let own = location == nil, wasOwn = !device.external
             let values = device.values
             DispatchQueue.global(qos: .userInitiated).async {
@@ -348,7 +358,7 @@ final class DeviceStore {
                         }
                         // The old place goes only once the device names the new one.
                         if failure == nil { work.leave(old, wholeFolder: !wasOwn) }
-                        device.moving = false
+                        device.working = nil
                         release()
                         completion(failure)
                     }
@@ -393,7 +403,7 @@ final class DeviceStore {
 /// a staging folder beside the new place (renamed where that is the same volume, else copied,
 /// the disk as the sparse file it is), and one rename makes the new place. Cancel stops a copy.
 final class DiskMove: @unchecked Sendable {
-    private static let items = ["data.img", "gpu", "firmware.img"]
+    private static let items = ["data.img", "gpu", "firmware.img", "snapshots"]
     private let lock = NSLock()
     private var stop = false
     private var copying: (from: URL, to: URL)?
@@ -433,6 +443,9 @@ final class DiskMove: @unchecked Sendable {
                 if item == "data.img" {
                     lock.withLock { copying = (from, to) }
                     try copySparse(from, to)
+                    lock.withLock { copying = nil }
+                } else if item == "snapshots" {
+                    try copySnapshots(from, to, disk: (old.appendingPathComponent("data.img"), stage.appendingPathComponent("data.img")))
                 } else {
                     try files.copyItem(at: from, to: to)
                 }
@@ -480,6 +493,74 @@ final class DiskMove: @unchecked Sendable {
                 try? files.removeItem(at: old.appendingPathComponent(item))
             }
         }
+    }
+
+    // Copies the snapshots to another volume. There each starts as a clone of the disk copied before
+    // it, and only the blocks that differ are written, so that they go on sharing the rest.
+    private func copySnapshots(_ from: URL, _ to: URL, disk: (old: URL, new: URL)) throws {
+        let files = FileManager.default
+        try files.createDirectory(at: to, withIntermediateDirectories: true)
+        var base = disk
+        for snapshot in Snapshot.all(in: from).reversed() {
+            let folder = to.appendingPathComponent(snapshot.id)
+            try files.createDirectory(at: folder, withIntermediateDirectories: true)
+            for name in ["snapshot.plist", "screen.jpg"] {
+                let file = snapshot.folder.appendingPathComponent(name)
+                if files.fileExists(atPath: file.path) { try files.copyItem(at: file, to: folder.appendingPathComponent(name)) }
+            }
+            let new = folder.appendingPathComponent("data.img")
+            guard clonefile(base.new.path, new.path, 0) == 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+            try copyChanges(of: snapshot.disk, since: base.old, to: new)
+            base = (snapshot.disk, new)
+        }
+    }
+
+    /// Makes `target`, which holds what `base` does, hold what `source` does.
+    private func copyChanges(of source: URL, since base: URL, to target: URL) throws {
+        func failure() -> Error { NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+        let source = try FileHandle(forReadingFrom: source), base = try FileHandle(forReadingFrom: base)
+        let target = try FileHandle(forUpdating: target)
+        defer { for file in [source, base, target] { try? file.close() } }
+        let new = source.fileDescriptor, old = base.fileDescriptor, out = target.fileDescriptor
+        var info = stat()
+        guard fstat(new, &info) == 0, ftruncate(out, info.st_size) == 0 else { throw failure() }
+        // Where a file has data at or after `offset`: past its end for none.
+        func data(_ fd: Int32, _ offset: off_t) throws -> off_t {
+            let found = lseek(fd, offset, SEEK_DATA)
+            if found >= 0 { return found }
+            if errno == ENXIO { return info.st_size }
+            throw failure()
+        }
+        let block = 1 << 20, page = 16384
+        let a = UnsafeMutableRawPointer.allocate(byteCount: block, alignment: page)
+        let b = UnsafeMutableRawPointer.allocate(byteCount: block, alignment: page)
+        defer { a.deallocate(); b.deallocate() }
+        // Past the end, or in a hole, a file reads as zeros.
+        func read(_ fd: Int32, _ into: UnsafeMutableRawPointer, _ offset: off_t, _ size: Int) throws {
+            var have = 0
+            while have < size {
+                let count = pread(fd, into + have, size - have, offset + off_t(have))
+                if count < 0 { throw failure() }
+                if count == 0 { memset(into + have, 0, size - have); break }
+                have += count
+            }
+        }
+        var offset = off_t(0)
+        while true {
+            if cancelled { throw CocoaError(.userCancelled) }
+            offset = min(try data(new, offset), try data(old, offset)) / off_t(block) * off_t(block)
+            guard offset < info.st_size else { break }
+            let size = min(block, Int(info.st_size - offset))
+            try read(new, a, offset, size)
+            try read(old, b, offset, size)
+            for at in stride(from: 0, to: size, by: page) {
+                let length = min(page, size - at)
+                if memcmp(a + at, b + at, length) == 0 { continue }
+                guard pwrite(out, a + at, length, offset + off_t(at)) == length else { throw failure() }
+            }
+            offset += off_t(block)
+        }
+        guard fsync(out) == 0 else { throw failure() }
     }
 
     // Copies the disk as the sparse file it is: 64 GiB long, holding a part of that. Each

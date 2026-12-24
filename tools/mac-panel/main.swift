@@ -2901,7 +2901,8 @@ private final class Settings: NSObject {
         let alert = NSAlert()
         alert.alertStyle = .critical
         alert.messageText = "Permanently delete all \(vm.device.model.os) data?"
-        alert.informativeText = "Carryseed will stop Linux, delete data.img including all apps, files and settings, then restart and download \(vm.device.model.os) again. This cannot be undone."
+        alert.informativeText = "Carryseed will stop Linux, delete data.img including all apps, files and settings, then restart and download \(vm.device.model.os) again. "
+            + (vm.device.snapshots.isEmpty ? "This cannot be undone." : "Its snapshots stay, and you can go back to them.")
         alert.addButton(withTitle: "Cancel")
         alert.addButton(withTitle: "Delete All \(vm.device.model.os) Data").hasDestructiveAction = true
         guard alert.runModal() == .alertSecondButtonReturn else { return }
@@ -3586,7 +3587,8 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
     private var hostLive = false  // gpu-host's layer has iOS's picture
     private var hostFPS = (value: 0, at: 0.0)
     private var everyPicture = true  // what the panel link was last asked for (takePictures)
-    private var screenshotDue = false  // Screenshot waits for the picture on the screen now
+    private var screenshotDue = false  // somebody waits for the picture on the screen now:
+    private var whenDue: [(CGImage) -> Void] = []  // Screenshot, or a snapshot
     private var visible = false
     private var wasDark = false
     private var presented = 0
@@ -4069,8 +4071,7 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
             if !hostSized { panelSized(size) }
             latestImage = image
             if screenshotDue {
-                screenshotDue = false
-                saveScreenshot(image)
+                takeDue(image)
             }
         }
         choosePictures()
@@ -4513,7 +4514,26 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
             confirm("No frame available")
             return
         }
-        guard !everyPicture else { return saveScreenshot(latest) }
+        whenDue.append { [weak self] in self?.saveScreenshot($0) }
+        nextPicture(or: latest)
+    }
+
+    /// The screen now, turned as the device is; nil where there is none.
+    func look(_ done: @escaping (CGImage?) -> Void) {
+        guard let latest = latestImage, !wasDark, !closing else { return done(nil) }
+        whenDue.append { [weak self] in done(self?.turnedImage($0) ?? $0) }
+        nextPicture(or: latest)
+    }
+
+    private func takeDue(_ image: CGImage) {
+        screenshotDue = false
+        let waiting = whenDue
+        whenDue = []
+        waiting.forEach { $0(image) }
+    }
+
+    private func nextPicture(or latest: CGImage) {
+        guard !everyPicture else { return takeDue(latest) }
         // The panel link sends the picture that is on the screen now (present() saves it); the last
         // one it sent may be long gone from there, and serves only if none comes.
         screenshotDue = true
@@ -4521,9 +4541,8 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
         Task {
             try? await Task.sleep(for: .seconds(1))
             guard screenshotDue else { return }
-            screenshotDue = false
+            takeDue(latestImage ?? latest)
             choosePictures()
-            if let latestImage { saveScreenshot(latestImage) }
         }
     }
 
@@ -4825,11 +4844,14 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
             item.isHidden = vm.device.model.family != .tv
             return vm.device.model.family == .tv
         case #selector(chooseApp): return vm.device.model.supportsAppInstall
+        case #selector(showSnapshots(_:)): return vm.device.installed
         case #selector(restartSpringBoard): return vm.device.model.supportsAppInstall && vm.webPanelURL != nil
         default: break
         }
         return true
     }
+
+    @objc func showSnapshots(_ sender: Any?) { app.showSnapshots(of: vm.device) }
 
     @objc func restartSpringBoard() {
         guard let base = vm.webPanelURL else { NSSound.beep(); return }
@@ -5229,7 +5251,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, HomeWindowDele
     func controlStart(_ id: String) -> String? {
         guard !quitting, let device = store?.devices.first(where: { $0.id == id }) else { return "There is no such device." }
         if let why = device.model.unavailable { return why }
-        guard !device.moving else { return "\(device.name) is being moved to another place: start it when that is done." }
+        guard !device.moving else { return "Carryseed is busy with \(device.name)'s disk: start it when that is done." }
         guard device.connected else {
             return "\(device.name)'s storage is not connected: \(device.storage.path). Connect the disk it is on."
         }
@@ -5257,6 +5279,78 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, HomeWindowDele
         controller.open(start: start)
     }
 
+    private lazy var keeper: SnapshotKeeper = {
+        let keeper = SnapshotKeeper(vm: { [weak self] in self?.controllers[$0.id]?.vm }, screen: { [weak self] device, done in
+            guard let controller = self?.controllers[device.id] else { return done(nil) }
+            controller.look(done)
+        })
+        keeper.changed = { [weak self] in
+            self?.refreshDevices()
+        }
+        return keeper
+    }()
+    private var snapshotWindows = [String: SnapshotsWindow]()
+
+    func showSnapshots(of device: Device) {
+        let window = snapshotWindows[device.id] ?? SnapshotsWindow(device: device, keeper: keeper, store: store,
+            state: { [weak self] in self?.state(of: device) ?? "Stopped" }, devicesChanged: { [weak self] in self?.showDevices(); self?.devicesChanged() })
+        snapshotWindows[device.id] = window
+        window.show()
+    }
+
+    /// `carryseed snapshot`: the device's snapshots, or one saved, gone back to or deleted.
+    func controlSnapshot(_ id: String, action: String, snapshot wanted: String?, done: @escaping (Result<[String: Any], Error>) -> Void) {
+        guard let device = controllers[id]?.vm.device ?? store?.devices.first(where: { $0.id == id }) else {
+            return done(.failure(ControlError(message: "There is no such device.")))
+        }
+        func entry(_ snapshot: Snapshot) -> [String: Any] {
+            var entry: [String: Any] = ["id": snapshot.id, "name": snapshot.name, "created": ISO8601DateFormatter().string(from: snapshot.created),
+                                        "size": snapshot.own, "current": snapshot.id == device.snapshot]
+            entry["parent"] = snapshot.parent
+            if snapshot.automatic { entry["automatic"] = true }
+            if snapshot.agent { entry["agent"] = true }
+            if FileManager.default.fileExists(atPath: snapshot.picture.path) { entry["picture"] = snapshot.picture.path }
+            return entry
+        }
+        func named() throws -> Snapshot {
+            guard let wanted, !wanted.isEmpty else { throw ControlError(message: "`snapshot \(action)` needs \"name\": the snapshot's name or id (`snapshot list`).") }
+            let all = device.snapshots
+            let matches = all.filter { $0.id == wanted }.isEmpty ? all.filter { $0.name.caseInsensitiveCompare(wanted) == .orderedSame } : all.filter { $0.id == wanted }
+            guard let found = matches.first else { throw ControlError(message: "\(device.name) has no snapshot \"\(wanted)\": `snapshot list` lists them.") }
+            guard matches.count == 1 else { throw ControlError(message: "Several snapshots are named \"\(wanted)\": give the id.") }
+            return found
+        }
+        Task {
+            do {
+                switch action {
+                case "list":
+                    var answer: [String: Any] = ["snapshots": device.snapshots.map(entry), "changed": device.snapshotChanged]
+                    answer["current"] = device.snapshot
+                    done(.success(answer))
+                case "save":
+                    let name = wanted?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    let made = try await keeper.save(device, name: name.isEmpty ? device.freeSnapshotName() : String(name.prefix(80)), agent: true)
+                    done(.success(["saved": entry(made)]))
+                case "restore":
+                    let target = try named()
+                    let ran = controllers[id]?.vm.active == true
+                    let kept = try await keeper.restore(device, to: target, keep: true, agent: true)
+                    var answer: [String: Any] = ["restored": target.name, "running": ran]
+                    if let kept { answer["kept"] = entry(kept) }
+                    done(.success(answer))
+                case "delete":
+                    let target = try named()
+                    guard target.agent else { throw ControlError(message: "\"\(target.name)\" is the user's own snapshot, which they delete themselves in Carryseed (Device > Snapshots). An agent deletes only what agents saved.") }
+                    guard device.working == nil else { throw ControlError(message: "\(device.name) is busy (\(device.working ?? "")).") }
+                    try device.delete(target)
+                    keeper.changed()
+                    done(.success(["deleted": target.name]))
+                default: throw ControlError(message: "`snapshot` does list, save, restore and delete, not \"\(action)\".")
+                }
+            } catch { done(.failure(error)) }
+        }
+    }
+
     func openDevice(_ device: Device) { open(device, start: true) }
     func stopDevice(_ device: Device) {
         guard let controller = controllers[device.id], !controller.closing else { return }
@@ -5275,7 +5369,14 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, HomeWindowDele
         refreshDevices()
     }
 
-    func refreshDevices() { if home?.isVisible == true { home?.refresh() } }
+    func refreshDevices() {
+        if home?.isVisible == true { home?.refresh() }
+        for (id, shown) in snapshotWindows {
+            // (A device moved to the Trash takes its window along.)
+            if let store, !store.devices.contains(where: { $0.id == id }) { shown.window.close(); snapshotWindows[id] = nil }
+            else if shown.window.isVisible { shown.refresh() }
+        }
+    }
 
     @objc private func showDevices() {
         guard let store else { return }
@@ -5568,6 +5669,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, HomeWindowDele
         }
         let hingeItem = device.addItem(withTitle: "Hinge", action: #selector(DeviceController.showHingeMenu(_:)), keyEquivalent: "")
         hingeItem.submenu = hinge
+        let snapshots = device.addItem(withTitle: "Snapshots…", action: #selector(DeviceController.showSnapshots(_:)), keyEquivalent: "s")
+        snapshots.keyEquivalentModifierMask = [.command, .shift]
+        snapshots.image = NSImage(systemSymbolName: "clock.arrow.trianglehead.counterclockwise.rotate.90", accessibilityDescription: "Snapshots")
         device.addItem(withTitle: "Restart SpringBoard", action: #selector(DeviceController.restartSpringBoard),
                        keyEquivalent: "")
         device.addItem(.separator())
