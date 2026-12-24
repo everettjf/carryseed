@@ -45,7 +45,8 @@ const roadmap = [
   ['0.10', 'Developer tools on the device itself: Irisin is the package manager for new setups, the on-device IDE Apelin builds a tweak, a terminal, a process viewer and a file manager work, carryseed forward joins a port of the Mac to one in the device, ssh reaches the OpenSSH package’s server, sudo works, the calls these tools make most are answered as XNU does, a program’s own crash-signal handler is called (0.10.16), carryseed stacks shows where a process hangs (0.10.30), and an Apple Vision Pro with its Environments, an Apple TV 4K and an Apple HomeView run beside the iPhones and iPads.'],
   ['0.11', 'Say it, and it is done: a beta of an assistant beside the device’s window. You talk or type; it looks at the screen, taps and types, answers aloud, and can be corrected or stopped midway, on your own ChatGPT account.'],
   ['0.12', 'Go back: snapshots of a device as a tree. Save it while it runs, go back to any moment, branch off from there or make a new device of it; agents can save one before they try something.'],
-  ['0.13', 'Your agent writes the tweak (current): say what should change, and your own coding agent finds the view on the screen, writes the hook, builds and installs it, and looks at the result. The device is saved as a snapshot before.', true],
+  ['0.13', 'Your agent writes the tweak: say what should change, and your own coding agent finds the view on the screen, writes the hook, builds and installs it, and looks at the result. The device is saved as a snapshot before.'],
+  ['0.14', 'Develop apps (current): one command builds your Xcode project, installs and opens the app on a device, shows its log as it comes, and names the line that crashed. No Apple Account.', true],
   ['1.0', 'Stable: the known issues that can be fixed, fixed.'],
 ];
 
@@ -166,9 +167,16 @@ carryseed tweak install file=LockText.dylib`}</CodeBlock>
             snapshot before, so you can always go back.
           </p>
           <CodeBlock language="bash">{`carryseed skill install`}</CodeBlock>
+          <h3>Your own app too, from its Xcode project</h3>
+          <p>
+            New in 0.14. One command builds the project, installs the app on a device and opens it, then says what it
+            printed and which line crashed. No Apple Account and no provisioning profile.
+          </p>
+          <CodeBlock language="bash">{`carryseed app run`}</CodeBlock>
           <YouTube {...videos.tweaks} />
           <p className={styles.more}>
             <Link to="/docs/tweak-development/">Develop a tweak</Link> ·{' '}
+            <Link to="/docs/app-development/">Develop an app</Link> ·{' '}
             <Link to="/docs/tweak-development/#say-what-you-want-your-agent-writes-it">Have your agent write it</Link> ·{' '}
             <Link href="https://mtweak.dev/">Modern Tweaks</Link>, where you open an app’s page and say what should
             change.

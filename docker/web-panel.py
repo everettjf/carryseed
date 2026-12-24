@@ -1365,17 +1365,34 @@ def log_folder(root=None):
     return Path(root or DATA / "root") / "private/var/idroid/logs"
 
 
-def read_log(bundle, lines=200, match=None, previous=False, root=None):
+def read_log(bundle, lines=200, match=None, previous=False, root=None, since=None, run=None):
     """What an app (or SpringBoard) printed since it started: stderr, stdout and NSLog (not os_log alone),
     which ikernel keeps on a device started for development. previous: the run before, which
     is where a crash's last words are. Returns the last `lines` lines (of those containing
-    `match`, if given)."""
+    `match`, if given). since: instead, the text after that many bytes of the run
+    `run` (as an earlier answer named it), for one who follows it: `text`, and `again` where the
+    app has started again since (the text is then the new run's, from its start)."""
     _validate_bundle(bundle)
     lines = max(1, min(int(lines), 5000))
     file = log_folder(root) / (bundle + (".previous.log" if previous else ".log"))
     try:
         size = file.stat().st_size
         with open(file, "rb") as f:
+            if since is not None:
+                here = os.fstat(f.fileno()).st_ino  # (each run writes a file of its own)
+                start = max(0, int(since))
+                again = start > size or (run is not None and run != here)
+                if again:
+                    start = 0
+                f.seek(start)
+                data = f.read(1024 * 1024)
+                try:
+                    data.decode("utf-8")
+                except UnicodeDecodeError as e:
+                    if e.reason == "unexpected end of data":
+                        data = data[:e.start]  # half a character: the rest comes with the next
+                return {"bundle": bundle, "text": data.decode("utf-8", "replace"), "again": again,
+                        "started": True, "size": start + len(data), "run": here}
             f.seek(max(0, size - 4 * 1024 * 1024))
             text = f.read().decode("utf-8", "replace")
     except OSError:
@@ -2394,7 +2411,8 @@ def make_handler(bridge: PanelBridge, battery: Battery, location: "Location" = N
             if what == "stacks":
                 return read_stacks(data.get("bundle"), data.get("name"))
             if what == "log":
-                return read_log(data.get("bundle") or home_bundle(), data.get("lines", 200), data.get("match"), bool(data.get("previous")))
+                return read_log(data.get("bundle") or home_bundle(), data.get("lines", 200), data.get("match"), bool(data.get("previous")),
+                                since=data.get("since"), run=data.get("run"))
             raise ValueError("no such development request")
 
         def do_GET(self):

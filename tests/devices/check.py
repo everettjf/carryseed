@@ -74,9 +74,11 @@ class Check:
 
     def check_system_app(self):
         self.do("open", f"bundle={self.own}")
-        time.sleep(3)
-        if len(texts(self.id)) < 2:
-            raise Failed("nothing to read in it")
+        for _ in range(10):  # (right after a start an app takes some seconds to draw)
+            time.sleep(1.5)
+            if len(texts(self.id)) >= 2:
+                return
+        raise Failed("nothing to read in it")
 
     def check_refuses(self):
         answer = self.do("install", f"file={BUILD / self.other}.ipa", ok=False)

@@ -283,7 +283,7 @@ bool only_matches(const char* gpath) {
   return false;
 }
 
-// The strings added to a program's environment, into `out` (room for 17): the --guest-env
+// The strings added to a program's environment, into `out` (room for 20): the --guest-env
 // ones, or none of them when --only names other programs (some daemons do not survive a
 // changed environment), and the panel's, which every program gets. Returns how many.
 int guest_env(const char* gpath, const char** out) {
@@ -300,6 +300,14 @@ int guest_env(const char* gpath, const char** out) {
       if (!replaced) out[n++] = g_guest_env[i];
     }
   if (g_panel_env) out[n++] = g_panel_env;
+  // An app the user installed, on a device made for development: its output is kept in a file
+  // (below), and these have it written there as it comes, as Xcode has it: stdout unbuffered
+  // (Foundation), and os_log's lines, which are Swift's Logger's too, on stderr as well.
+  if (g_develop && strstr(gpath, "/var/containers/Bundle/Application/")) {
+    out[n++] = "NSUnbufferedIO=YES";
+    out[n++] = "OS_ACTIVITY_DT_MODE=1";
+    out[n++] = "OS_ACTIVITY_MODE=debug";
+  }
   return n;
 }
 
@@ -1238,7 +1246,7 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
     }
   }
   char** argv = copy_strings(a[3]);
-  const char* added[17];
+  const char* added[20];
   const int nadded = guest_env(gpath, added);
   char** envp = copy_strings(a[4], added, nadded);
   if (!spawn_container[0] && envp) {
@@ -1587,7 +1595,7 @@ trap::Sys execve(trap::Ctx& c, const uint64_t* a) {
   char path_copy[1024];
   snprintf(path_copy, sizeof path_copy, "%s", gpath);
   char** argv = copy_strings(a[1]);
-  const char* added[17];
+  const char* added[20];
   const int nadded = guest_env(gpath, added);
   char** envp = copy_strings(a[2], added, nadded);
   // Other threads of the old image end with it (exec keeps only the calling thread).

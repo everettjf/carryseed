@@ -318,8 +318,7 @@ Carryseed devices and for jailbroken iPhones and iPads.
 
 - Pointer authentication is not enforced and code signatures are not checked beyond being
   present, so a hook that works here can still fail on a device for those reasons.
-- There is no debugger yet: `debugserver` and `lldb` cannot attach. It is the last stage of
-  the plan.
+- There is no debugger yet: `debugserver` and `lldb` cannot attach.
 - A hook placed farther than 128 MB from its target relies on an exception ElleKit catches;
   hooks of system functions and Objective-C methods, the usual ones, do not.
 - RootHide: `tweak setup` and loose tweaks are for rootless. With RootHide, install packages

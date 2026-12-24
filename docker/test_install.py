@@ -486,6 +486,25 @@ class DevelopTests(unittest.TestCase):
         self.assertEqual(panel.read_log("com.example.app", 50, "Demo", False, self.root)["lines"], ["Demo: hooked"])
         self.assertEqual(panel.read_log("com.example.app", 50, None, True, self.root)["lines"], ["before"])
 
+    def test_follow_log(self):
+        panel.log_folder(self.root).mkdir(parents=True, exist_ok=True)
+        file = panel.log_folder(self.root) / "com.example.app.log"
+        file.write_bytes("one\n你".encode()[:-1])
+        got = panel.read_log("com.example.app", root=self.root, since=0)
+        self.assertEqual((got["text"], got["size"], got["again"]), ("one\n", 4, False))  # (not half a character)
+        with open(file, "ab") as f:
+            f.write("你".encode()[-1:] + b"\n")
+        got = panel.read_log("com.example.app", root=self.root, since=got["size"], run=got["run"])
+        self.assertEqual((got["text"], got["size"], got["again"]), ("你\n", 8, False))
+        # The app starts again: its log is another file, however long.
+        file.rename(file.with_name("com.example.app.previous.log"))
+        file.write_text("a longer first line\n")
+        got = panel.read_log("com.example.app", root=self.root, since=got["size"], run=got["run"])
+        self.assertEqual((got["text"], got["again"]), ("a longer first line\n", True))
+        self.assertEqual(panel.read_log("com.example.none", 50, None, False, self.root), {"bundle": "com.example.none", "lines": [], "started": False})
+        with self.assertRaises(ValueError):
+            panel.read_log("../x", 50, None, False, self.root)
+
     def test_trim_logs_keeps_the_end(self):
         logs = self.root / "private/var/idroid/logs"
         logs.mkdir()

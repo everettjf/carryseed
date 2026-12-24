@@ -117,6 +117,10 @@ Two things keep an agent from acting on a screen it has not seen:
 
 Text is read on the Mac by macOS's own text recognition.
 
+From a shell the `carryseed` command does more than these tools: it develops tweaks
+([guide](tweak-development.md)) and builds and runs your app's project
+([`carryseed app run`](app-development.md)).
+
 ## You stay in charge
 
 - **You see what it does.** While an agent works, the device's window shows each action: a

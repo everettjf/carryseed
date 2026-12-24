@@ -956,7 +956,8 @@ GitHub 现状（2026-12-20）：没有开着的 issue、PR 和讨论；最近 12
 - [x] 0.13.0（build 136，2026-12-24）让 AI 写 tweak：用户自己的编程 agent 通过 `carryseed` 命令来做，不需要应用内的模型和额度。新增 `views`（屏幕上的视图、类名和控制器，可按坐标查）、`classes`（类和它的方法）、`tweak new`（项目模板）、`tweak install dir=`（构建并安装）；第一次装某个 tweak 前自动存快照“Before 名字”。skill 重写成从一句话到成品的步骤，并让一个没看过仓库的 agent 只照 skill 写过两个 tweak 来验证。
 - [x] 0.13.1（build 137，2026-12-24）修 0.12.5 带来的回归：新建或复制的 iPhone 14 第一次之后再启动就起不来（issue 32）。发版清单加了一项：关机再开机。
 - [x] 0.13.2（build 138，2026-12-24）稳：`open` 现在等 iOS 自己的回答，打不开会说原因并再试一次（以前问一次“谁在前台”超时后，30 秒内不再核对）；用 0.11.7 和 0.12.5 建的设备升级后，App、文件、再次启动都正常，写进发版清单；反复重启 30 多次，backboardd 和 cameracaptured 没再崩过。
-- [ ] 0.14 App 开发：一条命令编译、安装、打开、看日志；断点调试先探路。
+- [x] 0.14.0（build 139，2026-12-24）App 开发：`carryseed app run` 编译 Xcode 项目（或 `build.sh`），按各 target 的 entitlements 临时签名，安装、打开，报告打印的内容；崩溃帧用这次构建的符号指到源码行。`app new`、`app build`、`log follow=true`。App 的 `print` 不再攒着，`Logger` 也进日志。
+- [ ] 0.14.1 断点调试：在虚拟机的 Linux 侧自己写 gdb-remote 服务（ptrace），Mac 上的 lldb 连进来。
 - [ ] 0.15 Mac 和 iOS 互传文件（2026-12-24 提到 Wi-Fi 前面：天天用得上，风险小）。
 - [ ] 0.16 Wi-Fi 显示已连接；全部机型过一遍清单，已知问题能修的修完。
 - [ ] 1.0 稳定版：不加新功能；连续两周没有新的严重问题再发。

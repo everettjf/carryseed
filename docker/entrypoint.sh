@@ -62,6 +62,13 @@ else
   setup_stage boot
 fi
 
+# What idroid-installd says of this boot (the Home Screen is up, the app in front, a paste's
+# result) starts unsaid: the last boot's would be taken for this one's. Before the panel below, which
+# answers from these files.
+rm -f "$ROOT_DIR/private/var/idroid/home-ready" "$ROOT_DIR/private/var/idroid/front-app" \
+  "$ROOT_DIR/private/var/idroid/paste-text" "$ROOT_DIR/private/var/idroid/paste-result" \
+  "$ROOT_DIR/private/var/idroid/open-result"
+
 if [ "$WEB_PORT" != "0" ]; then
   python3 /opt/idroid/docker/web-panel.py \
     --battery-socket "$DATA/battery.sock" --battery-state "$DATA/battery.json" \
@@ -145,10 +152,6 @@ if [ -f "$HELPERS/idroid-dns" ]; then
   chmod 755 "$ROOT_DIR/usr/libexec/idroid-dns"
 fi
 
-# What idroid-installd says of this boot (the Home Screen is up, the app in front, a paste's
-# result) starts unsaid: the last boot's would be taken for this one's.
-rm -f "$ROOT_DIR/private/var/idroid/home-ready" "$ROOT_DIR/private/var/idroid/front-app" \
-  "$ROOT_DIR/private/var/idroid/paste-text" "$ROOT_DIR/private/var/idroid/paste-result"
 if [ -f "$HELPERS/idroid-installd" ]; then
   mkdir -p "$ROOT_DIR/usr/libexec"
   cp -f "$HELPERS/idroid-installd" "$ROOT_DIR/usr/libexec/idroid-installd"

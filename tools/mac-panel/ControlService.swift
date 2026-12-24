@@ -793,7 +793,8 @@ final class ControlService: @unchecked Sendable {
             var answer = try alone(request) { try developing(op, $0) }
             var logged = request
             logged["argv"] = (request["argv"] as? [String])?.joined(separator: " ")
-            log(op, logged, ["state": answer["springboard"] ?? answer["result"] ?? answer["installed"] ?? answer["removed"] ?? answer["size"] ?? "done"])
+            // (One who follows a log asks twice a second.)
+            if op != "log" || request["since"] == nil { log(op, logged, ["state": answer["springboard"] ?? answer["result"] ?? answer["installed"] ?? answer["removed"] ?? answer["size"] ?? "done"]) }
             if ["exec", "tweak", "views", "classes"].contains(op), let output = answer["output"] as? String, output.count > 200_000 {
                 answer["output"] = "…" + output.suffix(200_000)
             }
@@ -990,13 +991,17 @@ final class ControlService: @unchecked Sendable {
             let limit = min(900, max(10, number(request, "timeout") ?? 300))
             let deadline = uptime() + limit
             var seen = false
+            var pictures: Double?  // since when it shows any, where that has to do
             while uptime() < deadline {
                 guard let d = now(device.id) else { break }
                 if d.state != "Stopped" { seen = true } else if seen || uptime() > deadline - limit + 5 {
                     throw ControlError(message: "\(device.name) stopped while starting. Its window in Carryseed says why.")
                 }
-                // (An Apple Watch, Apple Vision Pro or Apple TV has no helper to say so: there, that it shows a picture.)
-                if d.web != nil, (try? fetch(d, Self.notIOS.contains(d.family) ? "api/setup" : "api/ready"))?["ready"] as? Bool == true,
+                // (A HomeView never says so: there, that it shows a picture. The others that are not
+                // iPhones or iPads do, and one that has shown pictures for a minute counts too.)
+                func ready(_ path: String) -> Bool { (try? fetch(d, path))?["ready"] as? Bool == true }
+                if d.web != nil, pictures == nil, Self.notIOS.contains(d.family), ready("api/setup") { pictures = uptime() }
+                if d.web != nil, ready("api/ready") || pictures.map({ d.family == "home" || uptime() - $0 > 60 }) ?? false,
                    (try? frame(d)) != nil {
                     return ["device": d.id, "name": d.name, "state": d.state, "running": true]
                 }
@@ -1239,6 +1244,8 @@ final class ControlService: @unchecked Sendable {
             if let bundle = request["bundle"] as? String, !bundle.isEmpty { body["bundle"] = bundle }
             if let match = request["match"] as? String, !match.isEmpty { body["match"] = match }
             if request["previous"] as? Bool == true { body["previous"] = true }
+            if let since = number(request, "since") { body["since"] = Int(since) }
+            if let run = number(request, "run") { body["run"] = Int(run) }
             answer = try ask("log", body)
             if answer["started"] as? Bool == false {
                 answer["note"] = "Nothing kept for this bundle: it has not started since the device did, or is not an app."

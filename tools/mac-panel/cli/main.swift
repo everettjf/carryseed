@@ -16,7 +16,7 @@
 import AppKit
 import Foundation
 
-let serverVersion = "0.13.2"
+let serverVersion = "0.14.0"
 
 var socketPath: String {
     if let path = ProcessInfo.processInfo.environment["CARRYSEED_CONTROL_SOCKET"], !path.isEmpty { return path }
@@ -475,9 +475,20 @@ func usage() -> Never {
                                                 iOS's classes, or an app's; one's methods,
                                                 properties and variables
       tweak list | tweak remove name=NAME
-      log [bundle=BUNDLE] [lines=N] [match=TEXT] [previous=true]
+      log [bundle=BUNDLE] [lines=N] [match=TEXT] [previous=true] [follow=true]
                                                 what the Home Screen (or an app) printed: NSLog,
-                                                stderr, stdout; previous: the run before
+                                                stderr, stdout; previous: the run before;
+                                                follow: as it comes, until Control-C
+      app new name=NAME [bundle=BUNDLE] [dir=FOLDER]
+                                                an app in SwiftUI to start from, in FOLDER/NAME
+      app run [dir=FOLDER] [scheme=NAME] [configuration=Debug] [project=FILE] [follow=true] [seconds=N]
+                                                builds that folder (its Xcode project or workspace,
+                                                or build.sh) for the device's system, installs the
+                                                app, opens it, and says what it printed in its first
+                                                seconds and whether it crashed (follow: goes on
+                                                printing). No Apple Account is needed
+      app build [dir=FOLDER] [for=ios|watchos|tvos|visionos] [file=APP.ipa] [scheme=NAME]
+                                                only the .ipa, signed ad hoc
       forward port=N [local=M]                  this Mac's 127.0.0.1:M (N, or 10000+N below 1024) reaches the device's port N
       forward list | forward remove local=M     a device's forwards; end one
       crash list [name=PROCESS]                 iOS's crash reports, the newest first
@@ -518,7 +529,7 @@ if command == "fold" || command == "unfold" {
 }
 var out: String?
 // Values that are text whatever they look like.
-let textual: Set<String> = ["text", "device", "bundle", "name", "to", "file", "risk", "path", "filter", "sh", "user", "owner", "mode", "cwd", "action", "match", "report", "dir", "framework", "read"]
+let textual: Set<String> = ["text", "device", "bundle", "name", "to", "file", "risk", "path", "filter", "sh", "user", "owner", "mode", "cwd", "action", "match", "report", "dir", "framework", "read", "scheme", "project", "configuration", "for"]
 var rest = Array(arguments.dropFirst())
 // `exec ... -- PROGRAM ARGUMENTS`: what follows -- is the program, word for word.
 if let dashes = rest.firstIndex(of: "--") {
@@ -527,7 +538,7 @@ if let dashes = rest.firstIndex(of: "--") {
 }
 // `tweak install|list|remove|setup`, `crash list|show`, `forward add|list|remove`, `snapshot save|…`: the first
 // word is what to do.
-if command == "tweak" || command == "crash" || command == "forward" || command == "snapshot", let action = rest.first, !action.contains("=") {
+if command == "tweak" || command == "crash" || command == "forward" || command == "snapshot" || command == "app", let action = rest.first, !action.contains("=") {
     request["action"] = action
     rest.removeFirst()
 }
@@ -544,6 +555,8 @@ for argument in rest {
 let plain = (command == "views" || command == "classes") && request.removeValue(forKey: "json") as? Bool != true
 do {
     if command == "tweak", request["action"] as? String == "new" { try newTweak(request) }
+    if command == "app" { try appCommand(request) }
+    if command == "log", request.removeValue(forKey: "follow") as? Bool == true { try followLog(request) }
     if command == "tweak", let folder = request.removeValue(forKey: "dir") as? String { request["file"] = try buildTweak(folder).path }
     var answer = try call(request)
     if plain, answer["ok"] as? Bool == true, let text = answer["output"] as? String {

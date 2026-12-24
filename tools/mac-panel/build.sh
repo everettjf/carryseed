@@ -21,7 +21,7 @@ mkdir -p "$app/MacOS"
 cp "$output_dir/mac-panel" "$app/MacOS/mac-panel"
 # The `carryseed` command, through which agents reach the app's device control service.
 swiftc -O -target arm64-apple-macos27 -module-cache-path "$module_cache" \
-    "$source_dir/cli/main.swift" "$source_dir/cli/TweakProject.swift" -o "$app/MacOS/carryseed"
+    "$source_dir/cli/main.swift" "$source_dir/cli/TweakProject.swift" "$source_dir/cli/AppProject.swift" -o "$app/MacOS/carryseed"
 cp "$source_dir/Info.plist" "$app/Info.plist"
 # The model table (tools/fwprep/devices.json: fwprep embeds it and the VM's image has it too),
 # which the binary just built must be able to read (Models.swift).

@@ -1,7 +1,7 @@
 ---
 # SPDX-License-Identifier: GPL-3.0-or-later
 name: carryseed
-description: Operate an iPhone, iPad or Apple Watch running in Carryseed on this Mac (iOS on Apple silicon, https://carryseed.com), and write iOS tweaks on one. Use when the user asks to do something in iOS in Carryseed, such as open an app, change a setting, search in Safari, test their own iOS app, or read what is on a device's screen, or asks for a tweak (a change to how SpringBoard, the Lock Screen or an app looks or behaves) to be written, installed, tried or debugged there. Looks at the screen and taps, swipes, types and opens apps through the `carryseed` command, which also installs tweaks, reads apps' logs and runs programs inside iOS.
+description: Operate an iPhone, iPad or Apple Watch running in Carryseed on this Mac (iOS on Apple silicon, https://carryseed.com), and write iOS tweaks on one. Use when the user asks to do something in iOS in Carryseed, such as open an app, change a setting, search in Safari, test their own iOS app, or read what is on a device's screen, or to build and run the app project they work on, or asks for a tweak (a change to how SpringBoard, the Lock Screen or an app looks or behaves) to be written, installed, tried or debugged there. Looks at the screen and taps, swipes, types and opens apps through the `carryseed` command, which also installs tweaks, reads apps' logs and runs programs inside iOS.
 license: GPL-3.0-or-later
 ---
 
@@ -259,6 +259,29 @@ draws text through a wrapper view that keeps a picture, so set text through the 
 an iPhone Duo, `hinge angle=N` moves the hinge and UIKit's `UIHingeInteraction` reports it.
 `exec` runs as root inside that iOS only: use it for the task, and do not delete or reset
 things there without telling the user.
+
+## Running the user's app
+
+When the user works on an app of their own and wants it tried on a device (Carryseed 0.14), use its
+project's folder; do not sign it, change its team or make an `.ipa` by hand:
+
+```
+carryseed app run dir=PROJECT_FOLDER                  # builds (Xcode), installs, opens; its log and any crash
+carryseed app run dir=PROJECT_FOLDER scheme=NAME seconds=8
+carryseed log bundle=BUNDLE lines=100 match=TEXT      # what it has printed since
+carryseed app new name=NAME bundle=BUNDLE dir=FOLDER  # no project yet: a small SwiftUI app with a build.sh
+```
+
+- It builds for the system of the device (`device=NAME`). A failed build answers with the
+  compiler's errors: fix the source and run it again.
+- `"ok": false` with `crash` means the app crashed: the frames in the app's own code name its file and line.
+- "No app for …": the project does not support that system. Say so, or choose another device.
+- After it opened, look with `carryseed screen` and tap through what the change was about. An app that
+  opens has not been tested.
+- Do not use `follow=true`: it does not end.
+- `log` needs **Develop on this device**; without it `log` says so, and the app runs all the same.
+- Push notifications, iCloud, purchases and Sign in with Apple cannot work there. Do not try to
+  make them.
 
 ## What the user controls
 

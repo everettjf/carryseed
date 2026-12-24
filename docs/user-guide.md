@@ -416,6 +416,12 @@ crashes SpringBoard is taken out again. By hand, or with a coding agent doing th
 on **Develop on this device** in the device's **Settings > General** and see
 [Developing tweaks](tweak-development.md).
 
+## Develop apps
+
+`carryseed app run` in an app's folder builds its Xcode project, installs it on the device, opens it
+and says what it printed and whether it crashed (0.14). No Apple Account is needed: see
+[Developing apps](app-development.md).
+
 ## Reach the device from the Mac
 
 With the `carryseed` command (it comes with **Settings > Agents**, see [Agents](agents.md)):
