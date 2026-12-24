@@ -291,9 +291,7 @@ Carryseed devices and for jailbroken iPhones and iPads.
   device instead of nowhere. Turn **Develop on this device** off for a device you do not
   develop on.
 - On an iPhone Duo the raw accelerometer and gyro (`CMMotionManager`'s
-  `startAccelerometerUpdates`, `startGyroUpdates`) give no samples; device motion
-  (`startDeviceMotionUpdates`: gravity, attitude, user acceleration) does. On the other
-  models all of them do.
+  `startAccelerometerUpdates`, `startGyroUpdates`) give samples since 0.12.4.
 
 ## How it works
 

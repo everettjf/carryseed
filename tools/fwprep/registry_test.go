@@ -351,6 +351,39 @@ func TestMotionServicesAreThePhonesAlone(t *testing.T) {
 	}
 }
 
+// CoreMotion looks for an iPhone Duo's accelerometer and gyro by where they are; the other
+// phones have one of each, at none.
+func TestDuoMotionSensorsHaveTheirPlace(t *testing.T) {
+	for model, want := range map[string]vNum{duoDevice: duoIMULocation, "iPhone19,2": 0, phoneDevice: 0} {
+		dt := &dtNode{props: []dtProp{{name: "model", value: []byte(model)}}}
+		found := 0
+		for _, s := range buildRegistry(dt, false).children[0].children {
+			if s.name == "accel" || s.name == "gyro" {
+				found++
+				if loc, _ := s.props.get("LocationID"); loc != want {
+					t.Errorf("%s: %s at %v, want %v", model, s.name, loc, want)
+				}
+			}
+		}
+		if found != 2 {
+			t.Errorf("%s: %d of the two sensors", model, found)
+		}
+	}
+}
+
+// A watch's platform expert is found as an IOPlatformExpertDevice and names the chip
+// (MobileGestalt's HardwarePlatform).
+func TestWatchPlatformExpertNamesTheChip(t *testing.T) {
+	dt := &dtNode{props: []dtProp{{name: "model", value: []byte("Watch7,1\x00")}}}
+	p := buildRegistry(dt, false).children[0]
+	if v, _ := p.props.get("platform-name"); v == nil || string(v.(vData)) != watchPlatform {
+		t.Errorf("platform-name = %v", v)
+	}
+	if !slices.Contains(p.chain, "IOPlatformExpertDevice") {
+		t.Errorf("chain = %v", p.chain)
+	}
+}
+
 // A panel lit from behind has its backlight's driver, with the product's range from the
 // tree; one whose pixels light themselves (the phone's) has none.
 func TestBacklightDriverIsTheLitPanelsAlone(t *testing.T) {

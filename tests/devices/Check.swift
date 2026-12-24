@@ -11,6 +11,7 @@ import SwiftUI
 struct Page: View {
     @State private var pressed = false
     @State private var text = ""
+    @FocusState private var writing: Bool
     var body: some View {
         VStack(spacing: 12) {
             Text("Checking")
@@ -19,7 +20,10 @@ struct Page: View {
                 NSLog("CarryseedCheck pressed")
             }
             #if !os(watchOS)
-            TextField("Write here", text: $text)
+            // A prompt inside the field is too faint to be read off a big screen.
+            Text("Write here").onTapGesture { writing = true }
+            TextField("", text: $text)
+                .focused($writing)
                 .frame(maxWidth: 400)
                 .autocorrectionDisabled()
                 .onChange(of: text) { NSLog("CarryseedCheck text %@", text) }

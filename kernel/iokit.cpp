@@ -3061,6 +3061,12 @@ void input_from_host(const hostlink::Input& in) {
         const uint32_t orient = static_cast<uint32_t>(in.x);
         if (orient >= 1 && orient <= 6 && g_buttons) g_buttons->orientation.store(orient, std::memory_order_release);
         if (HidService* d = hid_service_for(m.page, m.usage)) orientation_from_host(*d, orient, in.time_ns);
+        // A phone that folds takes it from the device state. Lying flat (5, 6) says nothing of
+        // which way up: what it was stays.
+        if (orient <= 4 && g_state_orientation != orient) {
+          g_state_orientation = static_cast<uint8_t>(orient);
+          if (g_state_hinge) send_device_state(in.time_ns);
+        }
         return;
       }
       if (m.sensor == hostlink::kHinge) {

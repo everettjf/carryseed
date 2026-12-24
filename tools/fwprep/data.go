@@ -17,6 +17,23 @@ import (
 	"github.com/blacktop/go-plist"
 )
 
+// watchWithoutPhone lets a watch's clock and sleep services start with no phone to sync with.
+// mobiletimerd answers every alarm and timer with "System isn't ready" until the first sync
+// with a phone is over, or the watch is one of the firmware's own kind that never has a phone,
+// which is this configuration. Saying that the sync is over (past-initial-sync in
+// com.apple.nanoprefsyncd) would do too, but has Carousel stay at its "hello". Run before every
+// boot (`fwprep job`), for the watches made before.
+func watchWithoutPhone(root string) error {
+	if !isWatch(root) {
+		return nil
+	}
+	dir := filepath.Join(root, "private/var/mobile/Library/Preferences")
+	if _, err := os.Stat(dir); os.IsNotExist(err) {
+		return nil
+	}
+	return writePlist(filepath.Join(dir, "com.apple.rootrobot.plist"), map[string]any{"configuration": "minimal"})
+}
+
 // prepareData makes what the restore process makes on a device and the firmware image does
 // not carry, in the Data volume (/private/var) of root and beside it. It may run again on
 // a root that has booted (scripts/prepare-data.sh runs it before every boot from a
@@ -83,6 +100,9 @@ func prepareData(root, ikernel string, lockscreen bool) error {
 			"ForceNoBuddy": true, "SetupDone": true}); err != nil {
 			return err
 		}
+	}
+	if err := watchWithoutPhone(root); err != nil {
+		return err
 	}
 	// On visionOS, UXM blocks waiting for the absent IR-camera control expert unless
 	// RealityCameraUXMPlugin.plugin is denied (verified on RealityDevice14,1 24N124).

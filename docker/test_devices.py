@@ -107,7 +107,7 @@ class ModelTableTests(unittest.TestCase):
         self.assertEqual(self.shell("shell", "iPhone14,7"),
                          (0, ["MODEL_FAMILY=phone", "MODEL_PACKAGES=true", "MODEL_EXCLAVE=''", "MODEL_APP_CRYPTEX=141-08824-252.dmg"]))
         self.assertEqual(self.shell("shell", "iPhone19,2"),
-                         (0, ["MODEL_FAMILY=phone", "MODEL_PACKAGES=false", "MODEL_EXCLAVE=141-68945-116.dmg.aea",
+                         (0, ["MODEL_FAMILY=phone", "MODEL_PACKAGES=true", "MODEL_EXCLAVE=141-68945-116.dmg.aea",
                               "MODEL_APP_CRYPTEX=141-08824-252.dmg"]))
         self.assertEqual(self.shell("shell", "Watch7,1")[1][0], "MODEL_FAMILY=watch")
         self.assertEqual(self.shell("shell", "iPhone1,1"), (1, []))

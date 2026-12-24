@@ -249,8 +249,13 @@ var watchFills = map[string][]byte{
 	"board-id":                u32(0x08),
 	"regulatory-model-number": []byte("A2978\x00"),
 }
+
+const watchPlatform = "t8310\x00"
+
 var watchAdded = map[string][]kv{
 	"chosen": {{"display-scale", vData(u32(2))}},
+	// iBoot's name for the chip, zeroes in the tree.
+	"device-tree": {{"platform-name", vData([]byte(watchPlatform))}},
 }
 
 // What differs on an iPad (iPad14,1, the iPad mini of the 6th generation, Wi-Fi: the phone's
@@ -656,7 +661,15 @@ func buildRegistry(dt *dtNode, camera bool) *regNode {
 	}
 	// The motion sensors: the phone's (a watch's are not fed by anything yet).
 	if !watch && !tv && !home {
-		services = append(services, motionServices(id)...)
+		motion := motionServices(id)
+		if cstr(m) == duoDevice {
+			for _, s := range motion {
+				if s.name == "accel" || s.name == "gyro" {
+					s.props.set("LocationID", vNum(duoIMULocation))
+				}
+			}
+		}
+		services = append(services, motion...)
 		if cstr(m) == duoDevice {
 			services = append(services, hingeServices(id)...)
 		}
@@ -834,6 +847,12 @@ func buildRegistry(dt *dtNode, camera bool) *regNode {
 			{"model", vData(model)}, {"compatible", vData(compatible)},
 			{"IOPolledInterface", vStr("")}},
 		children: services}
+	if watch {
+		// MobileGestalt reads the chip's name (HardwarePlatform) off the IOPlatformExpertDevice,
+		// and Podcasts on a watch takes it for granted: it stops itself without one.
+		platform.chain = cat(platform.chain[1:], "AppleARMPE", "IOPlatformExpertDevice")
+		platform.props.set("platform-name", vData([]byte(watchPlatform)))
+	}
 	return &regNode{name: "Root", class: "IORegistryEntry", chain: []string{"IORegistryEntry", "OSObject"}, planes: 3,
 		id: 0x100000100 - 1, props: vDict{{"IOKitBuildVersion", vStr("Darwin Kernel Version 27.2.0")},
 			{"OSKernelCPUType", vU32(0x0100000C)}, {"OSKernelCPUSubtype", vU32(2)},
@@ -998,6 +1017,12 @@ func motionServices(id *ids) []*regNode {
 		hidService(id, "orientation", "Device Orientation", 0x20, 0x8A, nil)}
 }
 
+// An iPhone Duo has an accelerometer and a gyro in each half (the device tree's accel and
+// accel_1, gyro and gyro_1, with the same usages). CoreMotion tells them apart by LocationID and
+// reads the ones at this place, which it writes to its log ("matching properties with
+// IMULocationID"); without it an app gets no samples. One pair is enough: nothing asked for the other.
+const duoIMULocation = 0x69304D52
+
 // An iPhone Duo's hinge (ported from tiann/iDroid#2456, by tiiime): the angle service, the
 // sensor page's hinge angle (0xE4), whose hinge angle events CoreMotion's angle notifier (in
 // SpringBoard) copies and is sent, opened by IOHIDLib's plug-in as device motion's is; and
@@ -1122,12 +1147,12 @@ const registryVersion = "7\n"
 
 // The same for the x1 generation's trees (the iPhone Duo's, which was the first: its roots
 // carry this stamp, and the phones of its year).
-const x1RegistryVersion = "duo-4\n"
+const x1RegistryVersion = "duo-5\n"
 
 // The same for what buildRegistry makes of a watch's tree alone, so that a change there makes
 // the watches' registries again and leaves the phones' (which keep no tree to make one from
 // where an older fwprep installed them).
-const watchRegistryVersion = "3.1\n"
+const watchRegistryVersion = "3.3\n"
 
 // The same for macOS roots.
 const macRegistryVersion = "mac-3\n"

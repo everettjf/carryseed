@@ -530,9 +530,9 @@ var watchOwnLabels = map[string]bool{
 	"com.apple.watchpresenced":             true,
 }
 
-// Disabled on a watch only: healthlited asserts the Mach timebase is the Apple chips' 125/3,
-// and here the guest reads the host's counter, whose rate is the host's. locationd: a watch's
-// registry has no motion sensors to serve (registry.go), and it was never run there.
+// Disabled on a watch only: healthlited waits for the watch's optical sensor, which there is
+// none of, looking again and again. locationd: a watch's registry has no motion sensors to
+// serve (registry.go), and it was never run there.
 var watchDisabledLabels = []string{
 	"com.apple.healthlited",
 	"com.apple.locationd",
@@ -821,6 +821,9 @@ func jobCmd(args []string) error {
 		return errors.Join(stageErr, err)
 	}
 	if err := defaultTVHomeButton(*root); err != nil {
+		return errors.Join(stageErr, err)
+	}
+	if err := watchWithoutPhone(*root); err != nil {
 		return errors.Join(stageErr, err)
 	}
 	if err := ensureOwnJobs(*root); err != nil {

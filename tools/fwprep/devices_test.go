@@ -106,11 +106,15 @@ func TestModelTable(t *testing.T) {
 			t.Errorf("%s: install reads %d members, the table has %d", m.Identifier, got, members)
 		}
 		// Packages: where a package manager was run. The plain arm64e iPhones (the iPhone 14
-		// Plus's cache is laid out as the iPhone 14's), and since 0.9.3 the iPhone Duo and the
-		// two iPads.
-		tested := map[string]bool{"iPhone19,4": true, "iPad14,1": true, "iPad16,8": true}
+		// Plus's cache is laid out as the iPhone 14's), since 0.9.3 the iPhone Duo and the two
+		// iPads, and since 0.12.3 the iPhone 18 Pro.
+		tested := map[string]bool{"iPhone19,2": true, "iPhone19,4": true, "iPad14,1": true, "iPad16,8": true}
 		if c := m.Capabilities; c.Packages && !tested[m.Identifier] && (m.Family != "phone" || m.Generation != "arm64e") {
 			t.Errorf("%s: packages are for the models they were tested on", m.Identifier)
+		}
+		// Every system installs apps (tests/devices).
+		if !m.Capabilities.AppInstall {
+			t.Errorf("%s: takes no apps", m.Identifier)
 		}
 	}
 	// Models that share an IPSW differ by the tree alone.
@@ -184,7 +188,7 @@ func TestGenerationOfATree(t *testing.T) {
 		}
 		want := map[string]string{"phone": registryVersion, "pad": padRegistryVersion, "watch": watchRegistryVersion, "vision": visionRegistryVersion, "tv": tvRegistryVersion, "home": homeRegistryVersion}[m.Family]
 		if x1 {
-			want = "duo-4\n" // what the Duo's roots on disk carry
+			want = "duo-5\n" // what the Duo's roots on disk carry
 		}
 		if got := stampFor(tree(m.Identifier)); got != want {
 			t.Errorf("%s: stamp %q, want %q", m.Identifier, got, want)

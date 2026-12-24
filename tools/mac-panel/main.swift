@@ -1242,11 +1242,12 @@ private final class PanelView: NSView {
     var panelSize: CGSize = .zero
     // Quarter turns of the phone (MotionSensors.setTurn): 1 turned left, -1 turned right. The
     // picture turns with it; gestures are kept as the window has them and turned into the
-    // panel's own coordinates as they are sent.
+    // panel's own coordinates as they are sent. -2 is upside down: an iPhone Duo's inner panel,
+    // which is scanned a quarter turn round, with the phone turned right.
     var turn = 0 {
         didSet { needsLayout = true }
     }
-    var displaySize: CGSize { turn == 0 ? panelSize : CGSize(width: panelSize.height, height: panelSize.width) }
+    var displaySize: CGSize { turn % 2 == 0 ? panelSize : CGSize(width: panelSize.height, height: panelSize.width) }
 
     // An iPhone Duo's inner screen, drawn as the open phone is seen: two leaves about the
     // crease down its middle, each turned toward the eye by the fold. `spread` is how far it
@@ -1309,6 +1310,7 @@ private final class PanelView: NSView {
         switch turn {
         case 1: return CGPoint(x: 1 - p.y, y: p.x)
         case -1: return CGPoint(x: p.y, y: 1 - p.x)
+        case -2: return CGPoint(x: 1 - p.x, y: 1 - p.y)
         default: return p
         }
     }
@@ -1610,7 +1612,7 @@ private final class PanelView: NSView {
         layoutBack(in: CGRect(x: shape.minX, y: shape.minY, width: shape.width - rect.width, height: shape.height))
         // The panel's picture upright in its own bounds, turned about the rect's center.
         screenLayer.setAffineTransform(.identity)
-        screenLayer.bounds = CGRect(origin: .zero, size: turn == 0 ? rect.size : CGSize(width: rect.height, height: rect.width))
+        screenLayer.bounds = CGRect(origin: .zero, size: turn % 2 == 0 ? rect.size : CGSize(width: rect.height, height: rect.width))
         screenLayer.position = CGPoint(x: rect.midX, y: rect.midY)
         screenLayer.setAffineTransform(CGAffineTransform(rotationAngle: CGFloat(turn) * .pi / 2))
         if vm.device.model.hasHinge {
@@ -1719,7 +1721,7 @@ private final class PanelView: NSView {
             leaf.clip.transform = CATransform3DMakeRotation(left ? a : -a, 0, 1, 0)
             // The whole picture, its middle on the crease.
             leaf.picture.setAffineTransform(.identity)
-            leaf.picture.bounds = CGRect(origin: .zero, size: turn == 0 ? whole : CGSize(width: whole.height, height: whole.width))
+            leaf.picture.bounds = CGRect(origin: .zero, size: turn % 2 == 0 ? whole : CGSize(width: whole.height, height: whole.width))
             leaf.picture.position = CGPoint(x: left ? whole.width / 2 : 0, y: whole.height / 2)
             leaf.picture.setAffineTransform(CGAffineTransform(rotationAngle: CGFloat(turn) * .pi / 2))
             leaf.shade.frame = leaf.clip.bounds
@@ -4228,7 +4230,7 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
             // round in it, as the phone is held open like a book. It is drawn folded as far
             // as the hinge is: from as wide as the outer screen it came after, opening.
             let inner = size != vm.device.model.pixels
-            view.turn = inner ? -1 : 0
+            view.turn = (inner ? -1 : 0) + held
             if first {
                 foldShown = foldAim
                 view.swing = inner ? 0 : swingAim
@@ -4241,6 +4243,7 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
                 view.swing = view.spread.map { _ in max(0, 2 * cos((1 - foldShown) * .pi / 3) - 1) } ?? view.swing
             }
             view.spread = inner ? foldShown : nil
+            if held != 0 { (view.spread, view.swing) = (nil, 0) }
             runFold()
         }
         view.needsLayout = true
@@ -4373,11 +4376,12 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
     private var swingAim: CGFloat { max(0, -cos(CGFloat(hingeAngle) * .pi / 180)) }
 
     private func runFold() {
-        guard foldTick == nil, vm.device.model.hasHinge, view.panelSize != .zero else { return }
+        // (Turned to landscape it is drawn flat: the crease then runs across the window.)
+        guard foldTick == nil, held == 0, vm.device.model.hasHinge, view.panelSize != .zero else { return }
         var last = Date()
         // In the common modes: a slider being dragged runs the loop in its tracking mode.
         let tick = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] timer in
-            guard let self else { timer.invalidate(); return }
+            guard let self, self.held == 0 else { timer.invalidate(); self?.foldTick = nil; return }
             let now = Date()
             let inner = self.view.spread != nil
             let aim = inner ? self.foldAim : self.swingAim, shown = inner ? self.foldShown : self.view.swing
@@ -4486,12 +4490,9 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
     // Device > Rotate Left / Rotate Right: the phone turned a quarter, as far as landscape.
     // iOS turns the app if it has a landscape layout; the window turns the picture either way.
     @objc func rotateDevice(_ sender: NSMenuItem) {
-        turnDevice(to: view.turn + sender.tag)
+        turnDevice(to: held + sender.tag)
     }
 
-    /// The device turned to portrait (0), or a quarter left (1) or right (-1). false: this model
-    /// does not turn.
-    @discardableResult
     /// For agents and tweak developers: how the phone is held, and a shake (MotionSensors).
     func tilt(pitch: Float?, roll: Float?) {
         if let roll { tiltRoll = roll }
@@ -4549,14 +4550,30 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
         confirm("Shake")
     }
 
+    // Quarter turns of the phone in the hand, 1 left, -1 right. The picture's own (view.turn)
+    // is another on an iPhone Duo's inner screen.
+    private var held = 0
+
+    /// The device turned to portrait (0), or a quarter left (1) or right (-1). false: this model
+    /// does not turn.
+    @discardableResult
     func turnDevice(to wanted: Int) -> Bool {
         guard vm.device.model.supportsRotation else { return false }
         let turn = max(-1, min(1, wanted))
-        guard turn != view.turn else { return true }
+        guard turn != held else { return true }
         // The picture keeps its scale: points of the window a pixel of the panel.
         let before = view.shapeSize
-        let scale = before.width > 0 ? view.bounds.width / before.width : 1.0 / vm.device.model.scale
-        view.turn = turn
+        let scale = foldScale ?? (before.width > 0 ? view.bounds.width / before.width : 1.0 / vm.device.model.scale)
+        held = turn
+        if vm.device.model.hasHinge {
+            let inner = view.panelSize != vm.device.model.pixels
+            view.turn = (inner ? -1 : 0) + turn
+            foldShown = foldAim
+            view.spread = inner && turn == 0 ? foldShown : nil
+            view.swing = inner || turn != 0 ? 0 : swingAim
+        } else {
+            view.turn = turn
+        }
         panel.motion.setTurn(turn)
         fitWindowToPicture(width: view.shapeSize.width * scale)
         return true
@@ -4565,7 +4582,8 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
     // A picture as it is seen in the window, turned as the phone is.
     private func turnedImage(_ image: CGImage) -> CGImage {
         guard view.turn != 0 else { return image }
-        let w = image.height, h = image.width
+        let sideways = view.turn % 2 != 0
+        let w = sideways ? image.height : image.width, h = sideways ? image.width : image.height
         guard let space = image.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB),
               let context = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
                                       space: space, bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue

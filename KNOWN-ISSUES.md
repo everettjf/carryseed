@@ -62,7 +62,9 @@ table said no. Fixed in 0.12.3. One list of checks now runs on every model befor
 **Every app closed at once on an Apple Vision Pro** after some twenty of them had been opened.
 Fixed in 0.12.2: the display server asked for a drawing the Mac's Metal refuses, and ended.
 
-**Podcasts closes the first time it is opened on an Apple Watch.** Open it again.
+**Podcasts closed as it opened on an Apple Watch, Alarms did not open and Timers often neither.**
+Fixed in 0.12.4: Podcasts asks for the name of the watch's chip, which was missing, and the watch's
+clock service waited for the first sync with an iPhone, which there is none of.
 
 **Weather shows no forecasts.** It opens and draws its sky, but the app and its widget say
 "Weather Unavailable": every request to Apple's weather service is signed with FairPlay ("Mescal"),
@@ -124,8 +126,7 @@ Also known:
   need the phone (Messages, Phone, syncing) have nothing to talk to, and it has no heart,
   motion or wrist sensors. Its screen is composited on the CPU (its apps still draw on the
   GPU), as upstream iDroid does; with the compositor on the GPU the face never shows. Agents open
-  its apps with `open` since 0.11.7. Alarms does not open: it waits for the sleep service, which
-  does not answer, and watchOS ends it. Timers takes seconds to show and at times does not open.
+  its apps with `open` since 0.11.7. Alarms, Timers and Podcasts open since 0.12.4.
 - An Apple Vision Pro (since 0.10.20, from pull request #14) shows visionOS's Home View, and
   apps open from it as windows in front of a black room, with no cameras or eyes and hands to
   track: the Mac's pointer stands in for your eyes (hovering lights an icon) and a click for a
@@ -190,7 +191,7 @@ Also known:
   there, and each time was taken for the panel in use). Unfolding still shows black for a
   moment between the two screens: iOS fades the outer one out before it draws the inner one.
   Until 0.10.35 the outer screen's picture now and then showed sideways for a frame or two as the
-  phone shut, and the inner screen was drawn at the outer one's resolution. The phone does not turn to landscape. The browser's panel shows the inner
+  phone shut, and the inner screen was drawn at the outer one's resolution. It turns to landscape since 0.12.4, on both screens. The browser's panel shows the inner
   screen on its side. A Duo set up before 0.8.5 gets all of this the next time it starts. Its
   camera works on the outer screen (since 0.8.6: preview, photos, recordings, the back camera
   and the one above the outer screen as the front camera), and unfolded since 0.10.35 (its
@@ -291,9 +292,8 @@ Also known:
   for a device held upright, so a tweak that follows tilt sees a lean in landscape. Of what `os_log`
   writes, only `NSLog`'s lines are in `carryseed log` since 0.9.2 (0.9.0 and 0.9.1 set
   `OS_ACTIVITY_DT_MODE` to have all of it, and that hung SpringBoard with a tweak that starts
-  CoreMotion in its constructor, Graviboard 0.1.4 for one). On an iPhone Duo the raw
-  accelerometer and gyro give no samples (iOS reads them from the motion coprocessor there,
-  which Carryseed does not have); device motion and the magnetometer work. A device with **Develop on this
+  CoreMotion in its constructor, Graviboard 0.1.4 for one). Until 0.12.4
+  the raw accelerometer and gyro of an iPhone Duo gave no samples. A device with **Develop on this
   device** on logs more (SpringBoard's and apps' output goes to files in the device, cut at
   8 MB each) and anything on the Mac that can run the `carryseed` command, with agents let
   control devices, is root inside that iOS. The iPhone Duo can have packages since 0.9.

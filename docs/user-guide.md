@@ -75,7 +75,7 @@ models you can add; each says what its first start downloads:
 | --- | --- | --- |
 | iPhone 14 | iOS 27.2.1 | Any Apple silicon Mac. Camera, rotation, packages and tweaks. |
 | iPhone 18 Pro | iOS 27.2.1 | Any Apple silicon Mac; best on an M5 or later (see below). 1206×2622. Camera, rotation, packages and tweaks (since 0.12.3). |
-| iPhone Duo | iOS 27.2.1 | Any Apple silicon Mac; best on an M5 or later. Folds and unfolds (see below). Camera on the outer screen. |
+| iPhone Duo | iOS 27.2.1 | Any Apple silicon Mac; best on an M5 or later. Folds and unfolds (see below). Camera, rotation (since 0.12.4), packages and tweaks. |
 | iPad mini | iPadOS 27.2.1 | Any Apple silicon Mac. 6th generation, Wi-Fi. |
 | iPad Air | iPadOS 27.2.1 | Any Apple silicon Mac. 11-inch (M4), Wi-Fi, 1640×2360. |
 | Apple Watch Series 9 | watchOS 27.2 | Any Apple silicon Mac. |

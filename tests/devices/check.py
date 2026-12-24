@@ -123,14 +123,26 @@ class Check:
         self.do("type", "text= 你好", "paste=true")
         self.logged("text quick fox 你好")
 
+    def shape(self):
+        size = self.do("screen", "image=false", "text=false")
+        return size["width"] > size["height"]
+
+    def presses(self):
+        return sum("CarryseedCheck pressed" in line for line in self.do("log", f"bundle={BUNDLE}")["lines"])
+
     def check_turn(self):
         try:
+            before = self.shape()
             for way in ("left", "right"):
                 self.do("rotate", f"to={way}")
                 see(self.id, "Checking", 10)  # (upside down or sideways it does not read)
-                size = self.do("screen", "image=false", "text=false")
-                if size.get("width", 0) <= size.get("height", 0):
-                    raise Failed(f"{way}: the picture is not wide")
+                if self.shape() == before:
+                    raise Failed(f"{way}: the picture did not turn")
+                count = self.presses()
+                self.do("tap", "text=Pressed")
+                time.sleep(1)
+                if self.presses() != count + 1:
+                    raise Failed(f"{way}: a tap missed the button")
         finally:
             self.do("rotate", "to=portrait")
 

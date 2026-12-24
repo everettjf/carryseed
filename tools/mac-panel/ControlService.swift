@@ -1372,7 +1372,7 @@ final class ControlService: @unchecked Sendable {
     // MARK: Seeing
 
     private static func turned(_ image: CGImage, turn: Int, scale: Double) -> CGImage? {
-        let sideways = turn != 0
+        let sideways = turn % 2 != 0
         let w = Int((Double(sideways ? image.height : image.width) * scale).rounded())
         let h = Int((Double(sideways ? image.width : image.height) * scale).rounded())
         guard let context = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
@@ -1391,7 +1391,7 @@ final class ControlService: @unchecked Sendable {
     private static func shown(_ frame: ControlLink.Frame, turn: Int) -> (width: Int, height: Int, scale: Double) {
         let scale = min(1, longSide / Double(max(frame.image.width, frame.image.height)))
         let w = Int((Double(frame.image.width) * scale).rounded()), h = Int((Double(frame.image.height) * scale).rounded())
-        return turn == 0 ? (w, h, scale) : (h, w, scale)
+        return turn % 2 == 0 ? (w, h, scale) : (h, w, scale)
     }
 
     private static func recognize(_ image: CGImage) -> [TextItem] {
@@ -1578,6 +1578,7 @@ final class ControlService: @unchecked Sendable {
         switch turn {
         case 1: return CGPoint(x: 1 - p.y, y: p.x)
         case -1: return CGPoint(x: p.y, y: 1 - p.x)
+        case -2: return CGPoint(x: 1 - p.x, y: 1 - p.y)
         default: return p
         }
     }
