@@ -24,6 +24,8 @@ struct Identity {
   uint32_t panel_width = 1170, panel_height = 2532, panel_ppi = 460;
   // The second built-in panel, at the same density (an iPhone Duo's inner one); 0: none.
   uint32_t panel2_width = 0, panel2_height = 0;
+  // The platform's UUID (IOPlatformUUID): gethostuuid.
+  uint8_t uuid[16] = {0x6B, 0x0E, 0x3C, 0x9A, 0x1D, 0x27, 0x4F, 0x2A, 0x9C, 0x11, 0xD2, 0x7A, 0x00, 0x00, 0x00, 0x01};
 };
 
 // Optional phone display for this boot. The dimensions are backing pixels.

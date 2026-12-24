@@ -516,9 +516,8 @@ Sys do_fcntl(const uint64_t* a) {
       char guest[path::kMax];
       if (!fd_guest_path(fd, guest)) return Sys::fail(d::EBADF_);
       size_t len = strnlen(guest, 1023);
-      memcpy(gp<char>(arg), guest, len);
-      gp<char>(arg)[len] = '\0';
-      return Sys::ok();
+      guest[len] = '\0';
+      return copy_out(arg, guest, len + 1) ? Sys::ok() : Sys::fail(d::EFAULT_);
     }
     case 42: {  // F_PREALLOCATE (fstore_t: flags, posmode, offset, length, bytesalloc out)
       // Space for a regular file opened for writing, from its physical end (F_PEOFPOSMODE, the
@@ -1350,6 +1349,83 @@ Sys positioned_io(int fd, bool writing, uint64_t buf, size_t len, int64_t offset
 bool g_mwl_done = false;
 void reset_map_with_linking() { g_mwl_done = false; }
 
+// sendfile's headers, trailers and what was read of the file: all of `iov`, or an errno.
+static int send_vectors(int out, iovec* iov, int count, off_t* sent) {
+  while (true) {
+    proc::stay_if_ending();
+    while (count && !iov->iov_len) ++iov, --count;
+    if (!count) return 0;
+    msghdr message{};
+    message.msg_iov = iov;
+    message.msg_iovlen = static_cast<size_t>(count);
+    ssize_t put = sendmsg(out, &message, MSG_NOSIGNAL);
+    if (put < 0) return d::err(errno);
+    *sent += put;
+    for (size_t left = static_cast<size_t>(put); left;) {
+      const size_t part = std::min(left, iov->iov_len);
+      iov->iov_base = static_cast<uint8_t*>(iov->iov_base) + part;
+      iov->iov_len -= part;
+      left -= part;
+      if (!iov->iov_len) ++iov, --count;
+    }
+  }
+}
+
+// sendfile(fd, s, offset, off_t* nbytes, struct sf_hdtr*, flags): from a regular file to a
+// connected stream socket, with XNU's checks in XNU's order (which upstream iDroid's #4526 found
+// out). As a limit, *nbytes (0: up to the end of the file) counts the headers and not the
+// trailers; `sent`, which goes back there on success and on failure, counts both. The file's own
+// offset stays.
+static Sys send_file(const uint64_t* a, off_t* sent) {
+  const int in = static_cast<int>(a[0]), out = static_cast<int>(a[1]);
+  const off_t offset = static_cast<off_t>(a[2]);
+  struct stat st{};
+  if (fstat(in, &st)) return Sys::fail(d::err(errno));
+  if (S_ISSOCK(st.st_mode)) return Sys::fail(d::ENOTSUP_);
+  if ((fcntl(in, F_GETFL) & O_ACCMODE) == O_WRONLY) return Sys::fail(d::EBADF_);
+  if (!S_ISREG(st.st_mode)) return Sys::fail(d::ENOTSUP_);
+  int type = 0;
+  socklen_t len = sizeof type;
+  if (getsockopt(out, SOL_SOCKET, SO_TYPE, &type, &len)) return Sys::fail(d::err(errno));
+  if (type != SOCK_STREAM) return Sys::fail(d::EINVAL_);
+  sockaddr_storage peer;
+  len = sizeof peer;
+  if (getpeername(out, reinterpret_cast<sockaddr*>(&peer), &len)) return Sys::fail(d::err(errno));
+  if (offset < 0 || !a[3] || static_cast<int>(a[5])) return Sys::fail(d::EINVAL_);
+  off_t limit = 0;
+  if (!copy_in(&limit, a[3], sizeof limit)) return Sys::fail(d::EFAULT_);
+  struct {  // <sys/socket.h>'s struct sf_hdtr
+    uint64_t headers;
+    int32_t hdr_cnt, pad0;
+    uint64_t trailers;
+    int32_t trl_cnt, pad1;
+  } hdtr{};
+  static_assert(sizeof hdtr == 32);
+  if (a[4] && !copy_in(&hdtr, a[4], sizeof hdtr)) return Sys::fail(d::EFAULT_);
+  auto vectors = [&](uint64_t addr, int32_t count) -> int {
+    if (count <= 0 || count > 1024) return d::EINVAL_;
+    std::vector<iovec> iov(static_cast<size_t>(count));
+    if (!copy_in(iov.data(), addr, iov.size() * sizeof(iovec))) return d::EFAULT_;
+    return send_vectors(out, iov.data(), count, sent);
+  };
+  if (hdtr.headers)
+    if (int e = vectors(hdtr.headers, hdtr.hdr_cnt)) return Sys::fail(e);
+  off_t left = st.st_size - offset;
+  if (limit) left = std::min(left, limit > *sent ? limit - *sent : 0);
+  std::vector<uint8_t> buf(left > 0 ? std::min<off_t>(left, 64 * 1024) : 0);
+  for (off_t done = 0; done < left;) {
+    ssize_t got = pread(in, buf.data(), std::min<off_t>(left - done, static_cast<off_t>(buf.size())), offset + done);
+    if (got < 0) return Sys::fail(d::err(errno));
+    if (!got) break;  // the file got shorter
+    iovec data{buf.data(), static_cast<size_t>(got)};
+    if (int e = send_vectors(out, &data, 1, sent)) return Sys::fail(e);
+    done += got;
+  }
+  if (hdtr.trailers)
+    if (int e = vectors(hdtr.trailers, hdtr.trl_cnt)) return Sys::fail(e);
+  return Sys::ok();
+}
+
 Sys bsd(Ctx& c, int n, const uint64_t* a) {
   switch (n) {
     case B_exit: do_exit(static_cast<int>(a[0]));
@@ -2028,8 +2104,17 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       int err = guest_sigaltstack(c.th, a[0], a[1]);
       return err ? Sys::fail(err) : Sys::ok();
     }
-    case B___sigwait:
-      return Sys::ok();
+    case B___sigwait: case B___sigwait_nocancel: {
+      int err = guest_sigwait(c.th, a[0], a[1]);
+      return err ? Sys::fail(err) : Sys::ok();
+    }
+    case B_sendfile: {
+      off_t sent = 0;
+      Sys r = send_file(a, &sent);
+      if (sent) transfer(static_cast<int>(a[1]), true, Sys::ok(static_cast<uint64_t>(sent)));
+      if (a[3]) copy_out(a[3], &sent, sizeof sent);  // XNU does not say where it could not be written
+      return r;
+    }
     case B_kill: return proc::kill(c, a);
     case B___pthread_kill:
       // __pthread_kill(thread_port, sig). A thread that sends itself a signal whose default

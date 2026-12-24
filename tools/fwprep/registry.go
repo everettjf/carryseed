@@ -410,11 +410,11 @@ func (i *ids) take() uint64 { i.next++; return i.next - 1 }
 func dtToNodes(n *dtNode, id *ids) *regNode {
 	var props vDict
 	for _, p := range n.props {
-		if p.placeholder {
+		if p.placeholder || unitLacks(p) {
 			if f, ok := deviceFills[p.name]; ok {
-				props.set(p.name, vData(f))
+				props.set(p.name, vData(unitFill(p.name, f)))
 			} else if f, ok := fills[p.name]; ok {
-				props.set(p.name, vData(f))
+				props.set(p.name, vData(unitFill(p.name, f)))
 			}
 			continue
 		}
@@ -840,17 +840,28 @@ func buildRegistry(dt *dtNode, camera bool) *regNode {
 	if c, ok := dt.prop("compatible"); ok && len(c) > 1 {
 		compatible, board = c, cstr(c)
 	}
+	serial := "F2LXJ0NN0D27"
+	if unitID != "" {
+		f, ok := deviceFills["serial-number"]
+		if !ok {
+			f = fills["serial-number"]
+		}
+		serial = cstr(unitFill("serial-number", f))
+	}
 	platform := &regNode{name: board, class: "AppleARMPE",
 		chain: []string{"AppleARMPE", "IOPlatformExpert", "IOService", "IORegistryEntry", "OSObject"}, planes: 1, id: id.take(),
-		props: vDict{{"IOPlatformSerialNumber", vStr("F2LXJ0NN0D27")},
-			{"IOPlatformUUID", vStr("6B0E3C9A-1D27-4F2A-9C11-D27A00000001")},
+		props: vDict{{"IOPlatformSerialNumber", vStr(serial)},
+			{"IOPlatformUUID", vStr(unitUUID("6B0E3C9A-1D27-4F2A-9C11-D27A00000001"))},
 			{"model", vData(model)}, {"compatible", vData(compatible)},
 			{"IOPolledInterface", vStr("")}},
 		children: services}
-	if watch {
-		// MobileGestalt reads the chip's name (HardwarePlatform) off the IOPlatformExpertDevice,
-		// and Podcasts on a watch takes it for granted: it stops itself without one.
+	if watch || unitID != "" {
+		// MobileGestalt reads the serial number off the IOPlatformExpertDevice.
 		platform.chain = cat(platform.chain[1:], "AppleARMPE", "IOPlatformExpertDevice")
+	}
+	if watch {
+		// And the chip's name (HardwarePlatform), which Podcasts on a watch takes for granted: it
+		// stops itself without one.
 		platform.props.set("platform-name", vData([]byte(watchPlatform)))
 	}
 	return &regNode{name: "Root", class: "IORegistryEntry", chain: []string{"IORegistryEntry", "OSObject"}, planes: 3,
@@ -1212,7 +1223,7 @@ func refreshRegistry(root, tree string) (bool, error) {
 	regOK := regErr == nil
 	dt, _, keptErr := readDeviceTree(filepath.Join(dir, registryTree))
 	if keptErr == nil {
-		if regOK && string(stamp) == stampFor(dt) {
+		if regOK && string(stamp) == unitStamp(stampFor(dt)) {
 			return false, nil
 		}
 		return true, writeRegistry(dir, dt, nil)
@@ -1266,7 +1277,7 @@ func writeRegistry(dir string, dt *dtNode, keepTree []byte) error {
 	} else {
 		reg = buildRegistry(dt, false)
 	}
-	return writeRegistryAndStamp(dir, nodeValue(reg), stampFor(dt))
+	return writeRegistryAndStamp(dir, nodeValue(reg), unitStamp(stampFor(dt)))
 }
 
 func writeRegistryAndStamp(dir string, v value, stamp string) error {
@@ -1330,7 +1341,9 @@ func registryCmd(args []string) error {
 	fl := flag.NewFlagSet("registry", flag.ExitOnError)
 	root := fl.String("root", "", "the root whose registry to make again if an older fwprep made it")
 	camera := fl.Bool("camera", false, "include the experimental D27 camera and preview scaler in an output registry")
+	unit := fl.String("unit", "", "what tells this device from others of its model: its serial numbers are made from it")
 	fl.Parse(args)
+	unitID = *unit
 	if *root != "" {
 		if *camera || fl.NArg() > 1 {
 			usage()

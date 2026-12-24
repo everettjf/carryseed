@@ -829,6 +829,10 @@ func jobCmd(args []string) error {
 	if err := ensureOwnJobs(*root); err != nil {
 		return errors.Join(stageErr, err)
 	}
+	// (What cannot be looked at must not hold back the boot.)
+	if err := quarantineZeroedContainerDBs(*root); err != nil {
+		fmt.Fprintf(os.Stderr, "fwprep: cannot check container databases: %v\n", err)
+	}
 	// The service runs this before every boot.
 	clearSetAside(*root)
 	return stageErr

@@ -163,6 +163,9 @@ void stop_if_suspended(ThreadHost* th, ucontext_t* uc);
 int guest_sigaction(int dsig, uint64_t nsa_addr, uint64_t osa_addr);
 int guest_sigprocmask(ThreadHost* th, int how, uint64_t set_addr, uint64_t oset_addr);
 int guest_sigsuspend(ThreadHost* th, uint32_t dmask);
+// __sigwait(set, sig): takes a pending signal of the set at `set_addr`, sleeping until one
+// comes, and writes its number to `sig_addr` (kernel/sigwait.h).
+int guest_sigwait(ThreadHost* th, uint64_t set_addr, uint64_t sig_addr);
 uint32_t guest_sigpending(ThreadHost* th);
 int guest_pselect_wait(ThreadHost* th, uint32_t dmask, struct pollfd* fds, nfds_t nfds, int timeout_ms, int* err);
 int guest_sigaltstack(ThreadHost* th, uint64_t nss_addr, uint64_t oss_addr);
@@ -218,6 +221,9 @@ extern "C" void idroid_enter_guest_regs(const uint64_t* regs) __attribute__((nor
 extern "C" void idroid_fast_svc_entry();
 // Store one word at a checked guest address, returning -1 on SIGSEGV/SIGBUS.
 extern "C" int idroid_guest_store32(void* addr, uint32_t value);
+// Whether a byte of the guest's can be read, or written: 0, or -1 where that faults.
+extern "C" int idroid_guest_can_read(const void* p);
+extern "C" int idroid_guest_can_write(const void* p);
 // Fault-contained 32-bit atomic compare-exchange on aligned guest memory (entry.S).
 // Returns 1 on swap, 0 on mismatch (*expected updated), -1 on SIGSEGV/SIGBUS.
 extern "C" int idroid_guest_cas32(uint32_t* addr, uint32_t* expected, uint32_t desired);

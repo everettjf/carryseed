@@ -55,7 +55,14 @@ func writeIdentity(dir string, dt *dtNode) error {
 	path := filepath.Join(dir, identityFile)
 	m, _ := dt.prop("model")
 	model := cstr(m)
+	uuid := ""
+	if unitID != "" {
+		uuid = "uuid=" + strings.ReplaceAll(unitUUID(""), "-", "") // gethostuuid
+	}
 	if model == "" || model == phoneModel {
+		if uuid != "" {
+			return writeFileAtomic(path, []byte(uuid+"\n"))
+		}
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 			return err
 		}
@@ -97,6 +104,9 @@ func writeIdentity(dir string, dt *dtNode) error {
 	}
 	if v, ok := bootArgs[model]; ok {
 		lines = append(lines, "boot_args="+v)
+	}
+	if uuid != "" {
+		lines = append(lines, uuid)
 	}
 	return writeFileAtomic(path, []byte(strings.Join(lines, "\n")+"\n"))
 }

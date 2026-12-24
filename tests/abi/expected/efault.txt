@@ -1,0 +1,218 @@
+read, unmapped: errno 14
+read, no access: errno 14
+read, the end: errno 14
+read, read only: errno 14
+write, unmapped: errno 14
+write, no access: errno 14
+pread, unmapped: errno 14
+pread, no access: errno 14
+pread, the end: errno 14
+pread, read only: errno 14
+pwrite, unmapped: errno 14
+pwrite, no access: errno 14
+readv, unmapped: errno 14
+readv, no access: errno 14
+writev, unmapped: errno 14
+writev, no access: errno 14
+open, unmapped: errno 14
+open, no access: errno 14
+openat, unmapped: errno 14
+openat, no access: errno 14
+access, unmapped: errno 14
+access, no access: errno 14
+chdir, unmapped: errno 14
+chdir, no access: errno 14
+mkdir, unmapped: errno 14
+mkdir, no access: errno 14
+rmdir, unmapped: errno 14
+rmdir, no access: errno 14
+unlink, unmapped: errno 14
+unlink, no access: errno 14
+rename from, unmapped: errno 14
+rename from, no access: errno 14
+chmod, unmapped: errno 14
+chmod, no access: errno 14
+truncate, unmapped: errno 14
+truncate, no access: errno 14
+symlink to, unmapped: errno 14
+symlink to, no access: errno 14
+stat path, unmapped: errno 14
+stat path, no access: errno 14
+stat, unmapped: errno 14
+stat, no access: errno 14
+stat, the end: errno 14
+stat, read only: errno 14
+lstat, unmapped: errno 14
+lstat, no access: errno 14
+lstat, the end: errno 14
+lstat, read only: errno 14
+fstat, unmapped: errno 14
+fstat, no access: errno 14
+fstat, the end: errno 14
+fstat, read only: errno 14
+fstatat, unmapped: errno 14
+fstatat, no access: errno 14
+fstatat, the end: errno 14
+fstatat, read only: errno 14
+statfs, unmapped: errno 14
+statfs, no access: errno 14
+statfs, the end: errno 14
+statfs, read only: errno 14
+fstatfs, unmapped: errno 14
+fstatfs, no access: errno 14
+fstatfs, the end: errno 14
+fstatfs, read only: errno 14
+getfsstat, unmapped: errno 14
+getfsstat, no access: errno 14
+getfsstat, the end: errno 14
+getfsstat, read only: errno 14
+readlink path, unmapped: errno 14
+readlink path, no access: errno 14
+getattrlist list, unmapped: errno 14
+getattrlist list, no access: errno 14
+getxattr name, unmapped: errno 14
+getxattr name, no access: errno 14
+fcntl getlk, unmapped: errno 14
+fcntl getlk, no access: errno 14
+fcntl getlk, the end: errno 14
+fcntl getlk, read only: errno 22
+fcntl getpath, unmapped: errno 14
+fcntl getpath, no access: errno 14
+fcntl getpath, the end: errno 14
+fcntl getpath, read only: errno 14
+ioctl fionread, unmapped: errno 14
+ioctl fionread, no access: errno 14
+ioctl fionread, the end: errno 14
+ioctl fionread, read only: errno 14
+ioctl fionbio, unmapped: errno 14
+ioctl fionbio, no access: errno 14
+pipe poll, unmapped: errno 14
+pipe poll, no access: errno 14
+select read, unmapped: errno 14
+select read, no access: errno 14
+select read, the end: errno 14
+select read, read only: errno 14
+select timeout, unmapped: errno 14
+select timeout, no access: errno 14
+gettimeofday, unmapped: errno 14
+gettimeofday, no access: errno 14
+gettimeofday, the end: errno 14
+gettimeofday, read only: errno 14
+getitimer, unmapped: errno 14
+getitimer, no access: errno 14
+getitimer, the end: errno 14
+getitimer, read only: errno 14
+setitimer, unmapped: errno 14
+setitimer, no access: errno 14
+getrusage, unmapped: errno 14
+getrusage, no access: errno 14
+getrusage, the end: errno 14
+getrusage, read only: errno 14
+getrlimit, unmapped: errno 14
+getrlimit, no access: errno 14
+getrlimit, the end: errno 14
+getrlimit, read only: errno 14
+setrlimit, unmapped: errno 14
+setrlimit, no access: errno 14
+getgroups, unmapped: errno 14
+getgroups, no access: errno 14
+getgroups, the end: errno 14
+getgroups, read only: errno 14
+getlogin, unmapped: errno 14
+getlogin, no access: errno 14
+getlogin, the end: errno 14
+getlogin, read only: errno 14
+getentropy, unmapped: errno 14
+getentropy, no access: errno 14
+getentropy, the end: errno 14
+getentropy, read only: errno 14
+sigaction new, unmapped: errno 14
+sigaction new, no access: errno 14
+sigaction old, unmapped: errno 14
+sigaction old, no access: errno 14
+sigaction old, the end: errno 14
+sigaction old, read only: errno 14
+sigprocmask new, unmapped: errno 14
+sigprocmask new, no access: errno 14
+sigprocmask old, unmapped: errno 0
+sigprocmask old, no access: errno 0
+sigprocmask old, the end: errno 0
+sigprocmask old, read only: errno 0
+pthread_sigmask new, unmapped: errno 14
+pthread_sigmask new, no access: errno 14
+pthread_sigmask old, unmapped: errno 0
+pthread_sigmask old, no access: errno 0
+pthread_sigmask old, the end: errno 0
+pthread_sigmask old, read only: errno 0
+sigpending, unmapped: errno 0
+sigpending, no access: errno 0
+sigpending, the end: errno 0
+sigpending, read only: errno 0
+sigaltstack new, unmapped: errno 14
+sigaltstack new, no access: errno 14
+sigaltstack old, unmapped: errno 14
+sigaltstack old, no access: errno 14
+sigaltstack old, the end: errno 14
+sigaltstack old, read only: errno 14
+pipe wait4, unmapped: errno 10
+pipe wait4, no access: errno 10
+pipe wait4, the end: errno 10
+pipe wait4, read only: errno 10
+socketpair, unmapped: errno 14
+socketpair, no access: errno 14
+socketpair, the end: errno 14
+socketpair, read only: errno 14
+bind, unmapped: errno 14
+bind, no access: errno 14
+connect, unmapped: errno 14
+connect, no access: errno 14
+getsockname, unmapped: errno 14
+getsockname, no access: errno 14
+getsockname, the end: errno 14
+getsockname, read only: errno 14
+getsockname length, unmapped: errno 14
+getsockname length, no access: errno 14
+getsockname length, the end: errno 14
+getsockname length, read only: errno 14
+getsockopt, unmapped: errno 14
+getsockopt, no access: errno 14
+getsockopt, the end: errno 14
+getsockopt, read only: errno 14
+getsockopt length, unmapped: errno 14
+getsockopt length, no access: errno 14
+getsockopt length, the end: errno 14
+getsockopt length, read only: errno 14
+setsockopt, unmapped: errno 14
+setsockopt, no access: errno 14
+sendmsg, unmapped: errno 14
+sendmsg, no access: errno 14
+recvmsg, unmapped: errno 14
+recvmsg, no access: errno 14
+sysctl name, unmapped: errno 14
+sysctl name, no access: errno 14
+execve, unmapped: errno 14
+execve, no access: errno 14
+mincore, unmapped: errno 14
+mincore, no access: errno 14
+mincore, the end: errno 0
+mincore, read only: errno 14
+proc_info, unmapped: errno 14
+proc_info, no access: errno 14
+proc_info, the end: errno 14
+proc_info, read only: errno 14
+csops, unmapped: errno 14
+csops, no access: errno 14
+csops, the end: errno 14
+csops, read only: errno 14
+sem_open, unmapped: errno 14
+sem_open, no access: errno 14
+shm_open, unmapped: errno 14
+shm_open, no access: errno 14
+kevent changes: errno 14
+kevent added: errno 0
+kevent events: errno 14
+readv into no access: errno 14
+writev from no access: errno 14
+sendmsg of no vector: errno 14
+sendmsg to no name: errno 40
+end: reached

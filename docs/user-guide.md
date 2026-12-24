@@ -136,8 +136,8 @@ is whole, so a move that is cancelled, fails or is cut off loses nothing. Carrys
 says so first when the other volume has too little room.
 
 To get a second iPhone without downloading iOS again, select your
-iPhone, stop it, then click **Duplicate**. Each device has its own apps, files
-and settings, and they run side by side. A copy is made beside the device
+iPhone, stop it, then click **Duplicate**. Each device has its own apps, files,
+settings and (since 0.12.5) serial number, and they run side by side. A copy is made beside the device
 it is a copy of, on the same volume.
 
 With one device, Carryseed opens it directly. With several, it opens again the

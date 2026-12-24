@@ -21,3 +21,5 @@ memory_entry_ownership | sub-entry of tagged, tag media | kr=0 | an entry made o
 memory_entry_ownership | region over half a tagged mapping, tag media | kr=0 | as above
 vnodenote | file, made longer | write extend | EVFILT_VNODE is Linux's inotify, which reports a file made longer by ftruncate as it does a write (IN_MODIFY): ikernel tells a truncation (shorter) from a write by the size, but not an extension by ftruncate from one by a write
 faultsignal | ignored | ended by signal 11 | a fault whose signal is ignored (or blocked) XNU takes again and again for ever, and the process never ends; ikernel ends it with a crash report, as it does a fault nothing takes
+efault | read, the end | errno 0 | a file is the host's, whose read into memory that ends early gives the bytes there was room for; XNU gives up what it has read
+efault | pread, the end | errno 0 | as above

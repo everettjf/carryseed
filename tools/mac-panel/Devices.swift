@@ -271,6 +271,8 @@ final class DeviceStore {
         var values = source?.values ?? ["model": model.identifier]
         values["name"] = name
         values["created"] = Date()
+        // A device of its own, a copy too: other serial numbers than any other's.
+        values[GuestVM.unitKey] = folder.lastPathComponent
         for key in [Device.snapshotKey, Device.snapshotChangedKey] { values[key] = nil }
         if let snapshot { for (key, value) in Device.diskSettings(snapshot.settings) { values[key] = value } }
         // A chosen folder gets "Carryseed/<id>" in it; a copy of a device kept in one goes

@@ -1049,7 +1049,7 @@ Sys socket_message(int fd, uint64_t addr, int flags, bool receive) {
   };
   if (!vm::range_in_guest(addr, sizeof(Header))) return Sys::fail(d::EFAULT_);
   auto& h = *gp<Header>(addr);
-  if (h.count < 0 || h.count > 1024) return Sys::fail(d::EINVAL_);
+  if (h.count <= 0 || h.count > 1024) return Sys::fail(d::EMSGSIZE_);
   if (h.count > 0) {
     uint64_t iov_addr = reinterpret_cast<uint64_t>(h.iov);
     if (!vm::range_in_guest(iov_addr, static_cast<uint64_t>(h.count) * sizeof(iovec)))

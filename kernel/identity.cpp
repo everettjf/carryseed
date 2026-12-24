@@ -35,6 +35,12 @@ void apply(const char* k, const char* v) {
   else if (!strcmp(k, "panel_ppi")) g_id.panel_ppi = static_cast<uint32_t>(atoi(v));
   else if (!strcmp(k, "panel2_width")) g_id.panel2_width = static_cast<uint32_t>(atoi(v));
   else if (!strcmp(k, "panel2_height")) g_id.panel2_height = static_cast<uint32_t>(atoi(v));
+  else if (!strcmp(k, "uuid") && strlen(v) == 32) {
+    for (int i = 0; i < 16; ++i) {
+      const char pair[3] = {v[2 * i], v[2 * i + 1], 0};
+      g_id.uuid[i] = static_cast<uint8_t>(strtoul(pair, nullptr, 16));
+    }
+  }
   else if (!strcmp(k, "boot_args")) set(g_id.boot_args, sizeof g_id.boot_args, v);
 }
 

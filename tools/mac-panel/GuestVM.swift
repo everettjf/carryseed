@@ -308,6 +308,9 @@ final class GuestVM: NSObject {
     // may put files into this device's iOS, run programs in it as root, install tweaks and
     // read its apps' logs. Off by default; read at every start.
     nonisolated static let developKey = "develop"
+    /// What the device's serial numbers, UDID and addresses are made from; none on a device made
+    /// before 0.12.5, which keeps the ones it has had.
+    nonisolated static let unitKey = "unit"
     var develops: Bool {
         ControlService.developForced || device.bool(forKey: Self.developKey)
     }
@@ -425,7 +428,8 @@ final class GuestVM: NSObject {
                 let reason = await boot.run(bin: gpuBin, resources: resources, disk: disk,
                                             firmware: device.hasFirmwareFile ? device.firmwareFile : nil, log: log,
                                             cpu: cpu, memory: memory, model: device.model, bridges: bridges,
-                                            display: displaySocket, packages: packages) { report("Running") }
+                                            display: displaySocket, packages: packages,
+                                            unit: device.string(forKey: Self.unitKey)) { report("Running") }
                 gpu = nil
                 diskLock = nil
                 let callbacks = stopCallbacks
@@ -528,7 +532,7 @@ private final class GPUBoot {
     // krun-vm (spikes/mac-gpu/krun-vm.c): the guest's RAM in shared memory, gpu-host over it, and
     // libkrun's VM with every port a socket in `sockets`. gpu-host's output goes to its log.
     func run(bin: URL, resources: URL, disk: URL, firmware: URL?, log: URL, cpu: Int, memory: Int,
-             model: DeviceModel, bridges: [PortBridge], display: HostDisplaySocket, packages: String?, ready: () -> Void) async -> String? {
+             model: DeviceModel, bridges: [PortBridge], display: HostDisplaySocket, packages: String?, unit: String?, ready: () -> Void) async -> String? {
         guard !stopRequested else { return nil }
         let home = disk.deletingLastPathComponent().appendingPathComponent("gpu")
         let hostLog = log.deletingLastPathComponent().appendingPathComponent("gpu-host.log")
@@ -548,6 +552,7 @@ private final class GPUBoot {
             // The screen straight from gpu-host's layer into the window (main.swift's HostDisplay).
             env["CARRYSEED_DISPLAY"] = "\(sockets)/display.sock"
             env["CARRYSEED_DEVICE"] = model.identifier
+            env["CARRYSEED_UNIT"] = unit
             if let firmware {
                 env["CARRYSEED_FIRMWARE"] = firmware.path
                 env["CARRYSEED_FIRMWARE_SIZE"] = String(model.firmware.size)

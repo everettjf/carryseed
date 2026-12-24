@@ -1997,8 +1997,9 @@ trap::Sys wait4(trap::Ctx& c, const uint64_t* a) {
     }
     if (autoreap && (WIFEXITED(st) || WIFSIGNALED(st))) continue;
     int dst = wait_status_to_darwin(st);
-    if (a[1]) memcpy(reinterpret_cast<void*>(a[1]), &dst, 4);
-    if (a[3]) memset(reinterpret_cast<void*>(a[3]), 0, 144);
+    const uint8_t usage[144] = {};
+    if ((a[1] && !trap::copy_out(a[1], &dst, 4)) || (a[3] && !trap::copy_out(a[3], usage, sizeof usage)))
+      return trap::Sys::fail(d::EFAULT_);
     return trap::Sys::ok(static_cast<uint64_t>(out_pid));
   }
 }

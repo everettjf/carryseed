@@ -271,7 +271,7 @@ and malformed names. A standalone guest does not run the system daemons.
 | `kernel/` | `ikernel` (C++20, static, arm64, built with gcc) |
 | `kernel/entry.S`, `signals.cpp` | entering guest code; the signal path (`x18` and `TPIDR_EL0` switching) |
 | `kernel/loader.cpp`, `commpage.cpp` | shared cache, `dyld`, executable, initial stack, commpages |
-| `kernel/trap.cpp`, `bsd*.cpp`, `mach.cpp` | trap dispatch; BSD calls, `sysctl`, `proc_info`; Mach traps |
+| `kernel/trap.cpp`, `args.cpp`, `bsd*.cpp`, `mach.cpp` | trap dispatch; the pointers of BSD calls, looked at before each (`EFAULT`); BSD calls, `sysctl`, `proc_info`; Mach traps |
 | `kernel/ipc.cpp`, `mig.cpp` | ports, rights, messages, port sets, timers; MIG routines of kernel objects |
 | `kernel/fileport.cpp`, `pidfd.h` | file descriptor transfer through Mach ports and pidfd availability |
 | `kernel/threads.cpp`, `kevent.cpp` | pthreads, the workqueue, semaphores; `kqueue`, `kevent`, workloops |

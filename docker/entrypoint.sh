@@ -125,7 +125,8 @@ fi
 
 # The IOKit registry of this fwprep: made again when an older one made it (new services,
 # such as the motion coprocessor's compass), before the camera's services join it.
-fwprep registry -root "$ROOT_DIR" || echo "fwprep registry failed; booting with the registry as it is" >&2
+# (IDROID_UNIT, vm/init: the Mac app's name for the device, which its serial numbers come from.)
+fwprep registry ${IDROID_UNIT:+-unit "$IDROID_UNIT"} -root "$ROOT_DIR" || echo "fwprep registry failed; booting with the registry as it is" >&2
 
 # WebKit draws pages on the GPU, as the firmware does (an older root may have bitmaps set).
 fwprep drawing -root "$ROOT_DIR" -accelerated=true

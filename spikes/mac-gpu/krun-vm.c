@@ -355,15 +355,20 @@ int main(int argc, char** argv) {
   const uint64_t firmware_bytes = firmware_size ? strtoull(firmware_size, NULL, 10) : 0;
   if (firmware && *firmware && firmware_bytes)
     snprintf(firmware_arg, sizeof firmware_arg, " carryseed.firmware=%llu", (unsigned long long)firmware_bytes);
+  // CARRYSEED_UNIT: a UUID that tells the device from others of its model (its serial numbers
+  // are made from it, fwprep registry -unit), as carryseed.unit=.
+  const char* unit = getenv("CARRYSEED_UNIT");
+  if (unit && strspn(unit, "0123456789ABCDEF-") != strlen(unit)) unit = NULL;
   const char* shell_env = getenv("CARRYSEED_DEBUG_SHELL");
   const bool debug_shell = shell_env && !strcmp(shell_env, "1");
   int cl = snprintf(cmdline, sizeof cmdline,
                     "console=hvc0 root=/dev/vda ro rootfstype=ext4 init=/sbin/carryseed-init quiet "
-                    "hugepagesz=1G hugepages=2 hugetlb_boot_zeroed carryseed.gpu=vsock:2:5555%s%s%s%s%s%s%s%s%s",
+                    "hugepagesz=1G hugepages=2 hugetlb_boot_zeroed carryseed.gpu=vsock:2:5555%s%s%s%s%s%s%s%s%s%s%s",
                     refresh, firmware_arg,
                     extra && *extra ? " carryseed.args=" : "", extra && *extra ? extra : "",
                     packages && *packages ? " carryseed.packages=" : "", packages && *packages ? packages : "",
                     device && *device ? " carryseed.device=" : "", device && *device ? device : "",
+                    unit && *unit ? " carryseed.unit=" : "", unit && *unit ? unit : "",
                     debug_shell ? " carryseed.shell=1" : "");
   if (cl < 0 || (size_t)cl >= sizeof cmdline || (extra && strpbrk(extra, " \t\n"))) {
     fprintf(stderr, "krun-vm: CARRYSEED_KERNEL_ARGS must be short and have no spaces (commas between)\n");

@@ -1,0 +1,22 @@
+all of it: r=0 errno=0 len=16, received 16 "0123456789abcdef"
+from 4: r=0 errno=0 len=12, received 12 "456789abcdef"
+5 from 4: r=0 errno=0 len=5, received 5 "45678"
+more than there is: r=0 errno=0 len=16, received 16 "0123456789abcdef"
+from past the end: r=0 errno=0 len=0, received -1 ""
+the offset: 3
+with both ends: r=0 errno=0 len=20, received 20 "<<0123456789abcdef>>"
+6 with both ends: r=0 errno=0 len=8, received 8 "<<0123>>"
+1 with both ends: r=0 errno=0 len=4, received 4 "<<>>"
+a head of none: r=-1 errno=22 len=0, received -1 ""
+before the start: r=-1 errno=22 len=0, received -1 ""
+flags: r=-1 errno=22 len=0, received -1 ""
+to a file: r=-1 errno=38 len=0, received -1 ""
+from a socket: r=-1 errno=45 len=0, received -1 ""
+from a directory: r=-1 errno=45 len=0, received -1 ""
+from a file for writing: r=-1 errno=9 len=0, received -1 ""
+to a socket of no one: r=-1 errno=57 len=0, received -1 ""
+to a datagram socket: r=-1 errno=22 len=0, received -1 ""
+to nothing: r=-1 errno=9 len=0, received -1 ""
+from nothing: r=-1 errno=9 len=0, received -1 ""
+no count: r=-1 errno=22
+end: reached

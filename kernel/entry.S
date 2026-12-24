@@ -405,8 +405,26 @@ idroid_signal_entry:
     .globl idroid_guest_word_fault_hi
     .globl idroid_guest_word_recover
     .globl idroid_guest_store32
-    .type idroid_guest_store32, %function
 idroid_guest_word_fault_lo:
+// int idroid_guest_can_read(const void* p), int idroid_guest_can_write(const void* p): 0 where
+// the byte could be read (written), -1 where that faults. The write adds nothing, in one access,
+// so that another thread's store is not lost.
+    .globl idroid_guest_can_read
+    .type idroid_guest_can_read, %function
+idroid_guest_can_read:
+    ldrb w1, [x0]
+    mov w0, #0
+    ret
+    .size idroid_guest_can_read, .-idroid_guest_can_read
+    .globl idroid_guest_can_write
+    .type idroid_guest_can_write, %function
+idroid_guest_can_write:
+    .arch_extension lse
+    ldaddb wzr, w1, [x0]
+    mov w0, #0
+    ret
+    .size idroid_guest_can_write, .-idroid_guest_can_write
+    .type idroid_guest_store32, %function
 idroid_guest_store32:
     str w1, [x0]
     mov w0, #0

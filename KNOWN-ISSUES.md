@@ -118,8 +118,9 @@ Also known:
   map then had no dot. Since 0.6.2 the position is given again to each new location service.
 - Before 0.6.1 Fitness stayed black at launch: it waited on Health's store and its own
   content service, which Carryseed had turned off. Health uses the same store.
-- Since 0.6.3 you can run several iPhones at once (Window > Devices). A duplicated iPhone
-  has the same serial number and identifiers as the one it was copied from. Each running
+- Since 0.6.3 you can run several iPhones at once (Window > Devices). Devices made
+  or duplicated since 0.12.5 have a serial number, UDID and network addresses of their own; ones
+  made before keep those of their model, the same on each. Each running
   iPhone takes its own memory (its setting, 8 GB on a Mac with 16 GB or more, plus 2 GB for
   graphics), so two at the default settings need about 20 GB.
 - An Apple Watch (since 0.6.4) runs on its own: it is not paired with an iPhone, so apps that

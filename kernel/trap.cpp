@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstring>
 
+#include "args.h"
 #include "commpage.h"
 #include "darwin.h"
 #include "gen/trap_names.inc"
@@ -132,7 +133,7 @@ static void call(ucontext_t* uc) {
     }
     return;
   }
-  Sys r = bsd(c, n, a);
+  Sys r = __builtin_expect(args_ok(n, a), 1) ? bsd(c, n, a) : Sys::fail(darwin::EFAULT_);
   switch (n) {
     // What makes a file longer, or tells that another process has.
     case gen::B_write: case gen::B_write_nocancel: case gen::B_writev: case gen::B_writev_nocancel:

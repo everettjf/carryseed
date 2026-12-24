@@ -33,6 +33,7 @@ build memobjtest $(k memobj shm)
 build iokittest $(k iokit path darwin shm log)
 build signtest
 build codesigntest
+build sigwaittest
 build iosurfacetest $(k iosurface)
 build plainformtest
 build regiontest
@@ -49,7 +50,7 @@ build locktest $(k shm bsd_lock proc darwin)
   tests/host/fastanswer_call.S kernel/entry.S -o build/host/fastanswertest
 [ "$1" = build ] && exit 0
 for t in machotest crashreporttest pathtest fdtest waittest socktest stattest xattrtest pkgspawntest \
-  torchtest fileporttest msgtest memobjtest iokittest signtest codesigntest iosurfacetest plainformtest regiontest \
+  torchtest fileporttest msgtest memobjtest iokittest signtest codesigntest sigwaittest iosurfacetest plainformtest regiontest \
   commpagetest workqtest suspendtest taskthreadstest fastanswertest; do
   "build/host/$t"
 done

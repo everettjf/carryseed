@@ -43,6 +43,7 @@
 #include "mapeof.h"
 #include "memobj.h"
 #include "proc.h"
+#include "sigwait.h"
 #include "trap.h"
 #include "vm.h"
 
@@ -2077,6 +2078,17 @@ int guest_sigaction(int dsig, uint64_t nsa_addr, uint64_t osa_addr) {
         if (lsig > 0) {
           struct sigaction sa{};
           sigemptyset(&sa.sa_mask);
+          // XNU forgets a signal the process ignores as it is sent. The host keeps one a thread
+          // blocks whatever the action is, so where the action stops ignoring the signal the
+          // host is made to forget what it kept, before sigwait or a handler could take it: an
+          // action that ignores, set anew, drops what is pending for every thread. (For SIGCHLD
+          // that is the default; the host must never have SIG_IGN for it, see below.)
+          if (sigwait::ignores(dsig, old_act.handler, false) && !sigwait::ignores(dsig, new_act.handler, false)) {
+            sa.sa_handler = dsig == 20 /*SIGCHLD*/ ? SIG_DFL : SIG_IGN;
+            sigaction(lsig, &sa, nullptr);
+            sa = {};
+            sigemptyset(&sa.sa_mask);
+          }
           if (dsig == 20 /*SIGCHLD*/) {
             bool autoreap = (new_act.handler == 1) || ((new_act.flags & kDarwinSaNocldwait) != 0);
             bool caught = (new_act.handler > 1 && new_act.tramp && vm::in_guest(new_act.tramp));
@@ -2154,11 +2166,11 @@ uint32_t guest_signal_posts(int dsig) {
 std::atomic<uint32_t>* guest_signal_posts_word() { return &g_sig_posts_word; }
 
 int guest_sigprocmask(ThreadHost* th, int how, uint64_t set_addr, uint64_t oset_addr) {
-  if (oset_addr && !vm::range_in_guest(oset_addr, 4)) return d::EFAULT_;
   if (set_addr && !vm::range_in_guest(set_addr, 4)) return d::EFAULT_;
   if (set_addr && how != 1 && how != 2 && how != 3) return d::EINVAL_;
   uint32_t old = th ? th->guest_sigmask : read_host_sigmask_darwin();
-  if (oset_addr) memcpy(reinterpret_cast<void*>(oset_addr), &old, 4);
+  // XNU does not say that the old mask could not be written.
+  if (oset_addr && vm::range_in_guest(oset_addr, 4)) idroid_guest_store32(reinterpret_cast<void*>(oset_addr), old);
   if (set_addr) {
     uint32_t dmask = 0;
     memcpy(&dmask, reinterpret_cast<const void*>(set_addr), 4);
@@ -2207,6 +2219,70 @@ int guest_sigsuspend(ThreadHost* th, uint32_t dmask) {
     }
     ::sigsuspend(&lmask);
   }
+}
+
+// __sigwait(set, sig) and __sigwait_nocancel: the thread takes a pending signal of the set, or
+// sleeps until one comes, and is told its number. The rules and the wait itself are
+// kernel/sigwait.h's; here is what they need of ikernel. A Darwin errno, or 0.
+int guest_sigwait(ThreadHost* th, uint64_t set_addr, uint64_t sig_addr) {
+  // XNU's order: no set at all is EINVAL, one that cannot be read EFAULT, and one that is empty
+  // once SIGKILL and SIGSTOP are out of it EINVAL again.
+  if (!set_addr) return d::EINVAL_;
+  uint32_t set = 0;
+  if (!trap::copy_in(&set, set_addr, sizeof set)) return d::EFAULT_;
+  set = sigwait::waited(set);
+  if (!set) return d::EINVAL_;
+
+  struct Env {
+    // A fault signal and the ones with no host number never wait with the host.
+    int linux_of(int dsig) const {
+      return is_deliverable_darwin_sig(dsig) ? proc::darwin_signal_to_linux(dsig) : 0;
+    }
+    bool ignored(int dsig) const {
+      uint64_t handler;
+      {
+        SigActHold h;
+        handler = g_guest_actions[dsig].handler;
+      }
+      struct sigaction cur{};
+      const int lsig = linux_of(dsig);
+      const bool host_ignores =
+          handler == 0 && lsig > 0 && sigaction(lsig, nullptr, &cur) == 0 && cur.sa_handler == SIG_IGN;
+      return sigwait::ignores(dsig, handler, host_ignores);
+    }
+    // A signal of ikernel's own (a suspension, a dump) only has the wait look again; a thread
+    // of a process that ends stays here.
+    bool interrupted() const {
+      proc::stay_if_ending();
+      return false;
+    }
+    // A SIGCHLD taken here never reaches ikernel's handler, which is what asks for the children
+    // of a process that does not wait for them to be collected.
+    void dequeued(int dsig) const {
+      if (dsig == 20 /*SIGCHLD*/ && g_sigchld_autoreap.load(std::memory_order_acquire))
+        proc::reap_auto_reaped_children();
+    }
+  } env;
+
+  // Blocked on the host before the look for what is pending, as guest_sigsuspend does and for
+  // the same reason; and all of them, not the set alone, because XNU blocks every signal outside
+  // the set while the thread waits (sigwait::take). The guest's own mask stays as it is.
+  sigset_t all_deliv, saved_lmask;
+  sigemptyset(&all_deliv);
+  for (int dsig : kDeliverableDarwinSigs) {
+    int lsig = proc::darwin_signal_to_linux(dsig);
+    if (lsig > 0) sigaddset(&all_deliv, lsig);
+  }
+  pthread_sigmask(SIG_BLOCK, &all_deliv, &saved_lmask);
+  int dsig = sigwait::take(set, th ? &th->pending_sigs : nullptr, &g_pending_guest_sigs, env);
+  // What came meanwhile and is open in the thread's own mask is delivered from here on.
+  pthread_sigmask(SIG_SETMASK, &saved_lmask, nullptr);
+  if (dsig < 0) return d::err(-dsig);
+  if (dsig == 0) return d::EINTR_;
+  // The signal is taken by now, as in XNU: a number that cannot be written is EFAULT with the
+  // signal gone.
+  if (sig_addr && !trap::copy_out(sig_addr, &dsig, sizeof dsig)) return d::EFAULT_;
+  return 0;
 }
 
 // sigpending: what waits for the thread's mask, the guest's queue and what the host holds
