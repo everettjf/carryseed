@@ -46,6 +46,8 @@
 #include "vm.h"
 
 namespace idroid {
+// (Initialized, so that it is in the data ikernel's file maps, where the debugger looks.)
+DebugInfo g_debug_info = {DebugInfo::kMagic1, DebugInfo::kMagic2, 0, 0, 0, 0, 0, 0, 0, "ios"};
 extern char g_exe_path[1024];
 }
 

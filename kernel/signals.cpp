@@ -206,8 +206,6 @@ ThreadHost* live_find(uint32_t port) {
 }  // namespace
 
 extern char g_exe_path[1024];
-// (Initialized, so that it is in the data ikernel's file maps, where the debugger looks.)
-DebugInfo g_debug_info = {DebugInfo::kMagic1, DebugInfo::kMagic2, 0, 0, 0, 0, 0, 0, 0, "ios"};
 
 bool debugged(int32_t host_pid) {
   char path[40], text[2048];
