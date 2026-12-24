@@ -953,7 +953,7 @@ GitHub 现状（2026-12-20）：没有开着的 issue、PR 和讨论；最近 12
 - [x] 0.12.3（build 133，2026-12-23）能力对齐：手表、Vision Pro、Apple TV、HomeView 能装 App，18 Pro 能用软件包和 tweak，手表有开发命令；给错系统的 App 会说明；新增 `uninstall`；`tests/devices/check.py` 在每种机型上跑同一张清单。RootHide 在 18 Pro 和 Duo 上能装好并进 shell（tweak 没试）。剪贴板：watchOS 和 tvOS 没有这个功能；Vision Pro 的应用拿不到相机画面，不做。
 - [x] 0.12.4（build 134，2026-12-24）iPhone Duo 内外屏都能横屏，原始加速度计和陀螺仪有数据了（两个原因：方向变了没有再发一次设备状态；CoreMotion 按 LocationID 找传感器）；手表的播客（缺芯片名）、闹钟和计时器（时钟服务在等和手机的首次同步）能开了。
 - [x] 0.12.5（build 135，2026-12-24）稳：程序给系统调用传了坏指针时得到 `EFAULT`，不再被杀掉（`kernel/args.cpp` 一张表管所有 BSD 调用，和 XNU 逐项对过）；`sigwait`、`sendfile` 照 XNU 做；容器数据库被断电清零时先移开，不再卡在启动；每台新建或复制的设备有自己的序列号、UDID、网卡地址（`fwprep registry -unit`，老设备不变）。
-- [ ] 0.13 让 AI 写 tweak：由用户自己的编程助手（Claude Code、agy、Codex）通过 `carryseed` 命令来做，动手前先存快照；不依赖 Codex 额度。
+- [x] 0.13.0（build 136，2026-12-24）让 AI 写 tweak：用户自己的编程 agent 通过 `carryseed` 命令来做，不需要应用内的模型和额度。新增 `views`（屏幕上的视图、类名和控制器，可按坐标查）、`classes`（类和它的方法）、`tweak new`（项目模板）、`tweak install dir=`（构建并安装）；第一次装某个 tweak 前自动存快照“Before 名字”。skill 重写成从一句话到成品的步骤，并让一个没看过仓库的 agent 只照 skill 写过两个 tweak 来验证。
 - [ ] 0.14 App 开发：一条命令编译、安装、打开、看日志；断点调试先探路。
 - [ ] 0.15 Wi-Fi 显示已连接；Mac 和 iOS 互传文件。
 - [ ] 1.0 稳定版：不加新功能，全部设备过一遍清单。

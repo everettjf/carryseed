@@ -76,9 +76,12 @@ app's window.
   restarts SpringBoard and says whether it loaded; a tweak that crashes SpringBoard is taken out
   again, and `carryseed log` reads what SpringBoard and apps print. Two examples are in
   [examples/tweaks](examples/tweaks) ([guide](docs/tweak-development.md)). With the
-  [mtweak](https://mtweak.dev/docs/agent/) skill, a coding agent does most of the work: open
-  an app's page and say what should change
+  [mtweak](https://mtweak.dev/docs/agent/) skill, open an app's page and say what should change
   ([video](https://youtu.be/OD_8J5LhfQ4): a tweak for an iPhone Duo, made this way).
+- Say what should change, and your coding agent writes the tweak (0.13): "make the big clock on the
+  Lock Screen red". Claude Code, Codex or another finds the view on the screen, writes the
+  hook, builds and installs it, and looks at the result. The device is saved before, so you can
+  always go back ([guide](docs/tweak-development.md#say-what-you-want-your-agent-writes-it)).
 - Developer tools on the device (0.10): the open-source IDE
   [Apelin](https://github.com/owngoal-dev/Apelin) builds a tweak inside iOS, and a terminal
   (iGhostVT), a process viewer (Inspector) and a file manager (Fila) install from Irisin and
@@ -162,7 +165,8 @@ it helps others find the project.
 | 0.9 | A place to develop tweaks: build one on the Mac, `carryseed tweak install` puts it into a device and says whether SpringBoard loaded it, a tweak that crashes SpringBoard is taken out again, and `carryseed log` reads what SpringBoard and apps print ([docs/tweak-development.md](docs/tweak-development.md)). 0.9.11: crash reports (`carryseed crash`). 0.9.12: a device comes back when iOS restarts itself |
 | 0.10 | Developer tools on the device itself: Irisin is the package manager for new setups (0.10.0); the on-device IDE Apelin builds a tweak (0.10.1); `carryseed forward` joins a port of the Mac to one in the device (0.10.2); the terminal iGhostVT, the process viewer Inspector and the file manager Fila work (0.10.3, 0.10.4), their extensions too (0.10.5); terminals have their names (0.10.6); a program's own Mach exception handlers are asked when it faults (0.10.7, 0.10.9); the OpenSSH package's server answers on port 22 (0.10.10); set-user-ID programs and `sudo` (0.10.11); Inspector's loaded modules (0.10.12), threads and open files (0.10.14); the calls apps and these tools make most, answered as XNU does and each checked against it (0.10.13 to 0.10.16); and a program's own handler for a crash signal is called, as on a phone (0.10.16); an Apple Vision Pro (0.10.20, from pull request #14) and an Apple TV 4K with tvOS 27.3 (0.10.29) beside the other devices; `carryseed stacks` shows where a process hangs (0.10.30); the Vision Pro's Environments and Digital Crown (0.10.36, [how](docs/vision-environments.md)); an Apple HomeView (0.10.38) |
 | 0.11 | Say it, and it is done: a beta of an assistant in the device's window that you talk to. It hears and speaks through GPT-Live, looks at the screen and operates it with GPT-6.1, on your own ChatGPT account ([docs/assistant.md](docs/assistant.md)) |
-| **0.12** | **Go back** (current): snapshots of a device as a tree. Save it while it runs, go back to any moment, branch off from there, or make a new device of it; agents save one before they try something ([guide](docs/user-guide.md#snapshots)) |
+| 0.12 | Go back: snapshots of a device as a tree. Save it while it runs, go back to any moment, branch off from there, or make a new device of it; agents save one before they try something ([guide](docs/user-guide.md#snapshots)) |
+| **0.13** | **Your agent writes the tweak** (current): say what should change, and your own coding agent finds the view (`carryseed views`, `classes`), makes a project (`tweak new`), builds and installs it (`tweak install dir=`) and looks at the result; the device is saved as a snapshot before ([guide](docs/tweak-development.md#say-what-you-want-your-agent-writes-it)) |
 | 1.0 | Stable: the known issues that can be fixed, fixed |
 
 Details are in section 8 of [PLAN.md](PLAN.md).

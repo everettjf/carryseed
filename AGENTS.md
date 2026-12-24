@@ -67,7 +67,7 @@ Linux VM (libkrun) the Mac app starts:
 | `kernel/` | `ikernel` (C++20 static arm64 binary): traps, BSD, Mach/IPC/MIG, VM, IOKit, IOSurface, host links; `kernel/gen/` holds generated tables |
 | `gpu/` | Hardware rendering: `gpu-host`, patches to `reims-vgpu`/`metal2vulkan`, Metal bundle compat stubs |
 | `vm/`, `docker/` | The Linux VM's kernel and root image, and what boots iOS in it (`docker/entrypoint.sh`) |
-| `guest/` | iDroid code running inside iOS (arm64e, iOS SDK): speaker audio and haptics plugin (`guest/audio/`), IPv4 DNS bridge (`guest/dns/`), IPA installer daemon (`guest/installer/`) |
+| `guest/` | iDroid code running inside iOS (arm64e, iOS SDK): speaker audio and haptics plugin (`guest/audio/`), IPv4 DNS bridge (`guest/dns/`), IPA installer daemon (`guest/installer/`), what `carryseed views` and `classes` look with (`guest/look/`) |
 | `tools/fwprep/` | Firmware preparation tool (Go + cgo LZFSE), built for the VM and the host |
 | `tools/mac-panel/` | The Mac app (Swift, `build.sh`): windows, VM, devices, the assistant (`Assistant*.swift`), snapshots of a device (`Snapshots*.swift`), and the device control service for agents (`ControlService.swift`) with its `carryseed` command and MCP server (`cli/`) |
 | `tools/` | `panel.py` (panel/audio client), `gen_*_names.py` |
@@ -86,7 +86,7 @@ Linux VM (libkrun) the Mac app starts:
 ```sh
 # Build (order matters: each step packs what the ones before made; docs/vm.md has the first setup)
 scripts/build-gpu.sh bundle         # iOS's Metal driver -> build/gpu
-scripts/build-camera.sh             # camera plug-in; build-audio.sh, build-dns.sh, build-installer.sh
+scripts/build-camera.sh             # camera plug-in; build-audio.sh, build-dns.sh, build-installer.sh, build-look.sh
 vm/build-rootfs.sh                  # ikernel, fwprep and the guest helpers -> build/vm/rootfs.img
 spikes/mac-gpu/build-gpu-host.sh    # gpu-host and libreims_vgpu
 tools/mac-panel/build.sh            # build/mac-panel/Carryseed.app

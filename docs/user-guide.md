@@ -314,7 +314,7 @@ Carryseed window and click **Snapshots…**.
 
 A snapshot takes almost no space at first: it shares its disk with the device, and grows only by
 what changes afterwards. The window shows how much is a snapshot's own. The states saved on the
-way back are named "Autosave": the last five are kept. What you saved yourself stays until you
+way back are named "Autosave", and before a tweak's first install "Before" and its name (0.13): the last five are kept. What you saved yourself stays until you
 delete it.
 
 Snapshots lie beside the device's disk, on the same volume, and go with the device when you move

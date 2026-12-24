@@ -5426,6 +5426,14 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, HomeWindowDele
                     let name = wanted?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                     let made = try await keeper.save(device, name: name.isEmpty ? device.freeSnapshotName() : String(name.prefix(80)), agent: true)
                     done(.success(["saved": entry(made)]))
+                case "before":  // a tweak: saved by itself, one of each name
+                    let name = String((wanted ?? "Before a tweak").prefix(80))
+                    let old = device.snapshots.filter { $0.automatic && $0.agent && $0.name == name }
+                    let made = try await keeper.save(device, name: name, automatic: true, agent: true)
+                    for snapshot in old { try? device.delete(snapshot) }
+                    device.trimSnapshots(keep: [made.id])
+                    keeper.changed()
+                    done(.success(["saved": entry(made)]))
                 case "restore":
                     let target = try named()
                     let ran = controllers[id]?.vm.active == true

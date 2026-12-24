@@ -286,6 +286,7 @@ and malformed names. A standalone guest does not run the system daemons.
 | `guest/audio/` | speaker and actuator driver loaded by iOS's audio server (built with the iOS SDK, `arm64e`) |
 | `guest/dns/` | IPv4 DNS bridge (`idroid-dns`) for libc and `Network.framework` (`scripts/build-dns.sh`) |
 | `guest/installer/` | IPA installer daemon inside iOS (`scripts/build-installer.sh`) |
+| `guest/look/` | the views of a running app and iOS's classes, for `carryseed views` and `classes` (`scripts/build-look.sh`) |
 | `gpu/` | hardware rendering: `gpu-host`, patches to `reims-vgpu` and `metal2vulkan`, Metal bundle compat stubs ([gpu/README.md](../gpu/README.md)) |
 | `vm/`, `docker/` | the Linux the app starts: its kernel, root image, and what boots iOS in it (`docker/entrypoint.sh`) |
 | `scripts/` | build, run, test, and symbolication scripts |

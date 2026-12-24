@@ -1,7 +1,7 @@
 ---
 # SPDX-License-Identifier: GPL-3.0-or-later
 name: carryseed
-description: Operate an iPhone, iPad or Apple Watch running in Carryseed on this Mac (iOS on Apple silicon, https://carryseed.com), and develop iOS tweaks on one. Use when the user asks to do something in iOS in Carryseed, such as open an app, change a setting, search in Safari, test their own iOS app, or read what is on a device's screen, or asks for a tweak (a hook into SpringBoard or an app) to be written, installed, tried or debugged there. Looks at the screen and taps, swipes, types and opens apps through the `carryseed` command, which also installs tweaks, reads apps' logs and runs programs inside iOS.
+description: Operate an iPhone, iPad or Apple Watch running in Carryseed on this Mac (iOS on Apple silicon, https://carryseed.com), and write iOS tweaks on one. Use when the user asks to do something in iOS in Carryseed, such as open an app, change a setting, search in Safari, test their own iOS app, or read what is on a device's screen, or asks for a tweak (a change to how SpringBoard, the Lock Screen or an app looks or behaves) to be written, installed, tried or debugged there. Looks at the screen and taps, swipes, types and opens apps through the `carryseed` command, which also installs tweaks, reads apps' logs and runs programs inside iOS.
 license: GPL-3.0-or-later
 ---
 
@@ -162,15 +162,24 @@ Where several devices are running, add `device=NAME` (or the id) to every comman
 - An Apple HomeView has a square touch screen: `tap` and `swipe` work as on an iPhone, and
   `key name=home` opens its apps, which scroll up and down. It has no packages or tweaks, and `type` types plain English text only.
 
-## Developing a tweak
+## Writing a tweak
 
-With Carryseed 0.9 you can also build a tweak on the Mac and try it on a device. It needs a
-device the user develops on: **Develop on this device** in that device's Settings > General
-(an answer says so when it is off; you cannot turn it on), with Packages and Tweaks on, and
-started since.
+When the user asks for a change to how iOS or an app looks or behaves ("make the Lock Screen
+clock red"), write a tweak and try it on the device (Carryseed 0.13; before it, 0.9 has no
+`views`, `classes`, `tweak new` or `tweak install dir=`). It needs a device the user develops on:
+**Develop on this device** in that device's Settings > General (an answer says so when it is off;
+you cannot turn it on), with Packages and Tweaks on, and started since.
 
 ```
 carryseed tweak setup                                # once per device: installs ElleKit
+carryseed views                                      # the views on the screen with their classes: what to hook
+carryseed views match=clock                          # those with this in their class or text, and what they are in
+carryseed views x=360 y=295                          # those at a point of the `screen` picture
+carryseed views match=TimeView read=font,textColor   # what these properties of them hold now, with its class
+carryseed classes match=DateView                     # iOS's classes with this in their name
+carryseed classes name=SBIconView match=label        # one class: variables, properties, methods with types
+carryseed tweak new name=RedClock dir=~/tweaks       # a tweak to start from (bundle=B: for an app)
+carryseed tweak install dir=~/tweaks/RedClock        # build it and put it in
 carryseed tweak install file=/path/Tweak.dylib       # with Tweak.plist, its filter, beside it
 carryseed tweak install file=/path/package.deb       # a Theos package (rootless scheme)
 carryseed tweak list                                 # with the programs each is loaded in
@@ -192,15 +201,30 @@ carryseed forward list                               # a device's forwards; `for
 
 The loop:
 
-1. Write the tweak. Without Theos, one Objective-C file is enough: a constructor that finds
-   ElleKit's `MSHookMessageEx` or `MSHookFunction` with
-   `dlopen("/var/jb/usr/lib/libellekit.dylib")` and `dlsym`, built with
-   `xcrun --sdk iphoneos clang -arch arm64e -arch arm64 -dynamiclib -fobjc-arc -framework UIKit`.
-   The filter is `{ Filter = { Bundles = ( "com.apple.springboard" ); }; }` with the bundle
-   identifiers it goes into. Have it `NSLog` with a prefix of its own. With Theos,
-   `make package THEOS_PACKAGE_SCHEME=rootless`. Two examples to start from are in the
-   repository: https://github.com/everettjf/carryseed/tree/main/examples/tweaks
-2. `tweak install` it and read `springboard` in the answer (it waits for SpringBoard):
+1. Find what to hook. Bring what the user wants changed to the screen, `screen` it, then `views`
+   with that point (or `match`): the lines give the class of each view there and of the view
+   controller it is `of`; what is drawn last, and so in front, is last, and the frames are in
+   points, not the picture's pixels. `classes name=CLASS` then says which methods it has: its own
+   only, so look in its superclasses (its first line) too, and hook the class that has the
+   method. `classes framework=NAME` lists a framework's. The Home Screen,
+   Lock Screen, Control Center and notifications are all in SpringBoard
+   (`com.apple.springboard`, the default). The first `views` starts the Home Screen again, to
+   put in the tweak that looks; an app that was open answers after `kill` and `open`. SwiftUI's
+   own text and shapes are not views: the view around them (`...Hosting...`) is as near as it gets.
+   A view often hands its text to an object that is no view. Where you set a property and
+   nothing changes, `views match=CLASS read=thatProperty,textLabel` says what it holds and which
+   object is behind it; look that object's class up and hook its setters. Glass and vibrancy
+   (`usesGlassMaterial`, a `...VibrancyEffectView` around it) can also paint over a color.
+2. Write it. `tweak new` makes a folder with the source (a `hook` function over ElleKit's
+   `MSHookMessageEx`, a `LOG` macro, an example hook to replace), the filter that names the
+   bundle it goes into, and `build.sh`. A Theos project works as well: `tweak install dir=` runs
+   its Makefile. Declare the few methods of iOS's own classes you call in an `@interface` of
+   your own, or use `valueForKey:`; call the original first in most hooks, and check what you
+   get: a class or a method may be missing. More examples:
+   https://github.com/everettjf/carryseed/tree/main/examples/tweaks
+3. `tweak install dir=` builds and installs it. A compiler's error ends it there, with nothing
+   installed. Before a tweak goes in for the first time the device is saved as the snapshot
+   "Before NAME" (`snapshot` in the answer). Read `springboard` in the answer (it waits for SpringBoard):
    - `"loaded"`: it is in. Look with `screen`.
    - `"not loaded"`: SpringBoard is up without it. Check the filter's bundle and that the
      dylib has an arm64e slice.
@@ -218,9 +242,16 @@ The loop:
      again, do what stops it, then `stacks` while it hangs. Your tweak's image near the top of
      the main thread's frames is where it loops or waits.
    For an app's bundle the app is ended instead: `open` it, then look.
-3. Look with `screen`, and read your lines with `log match=PREFIX`.
-4. To find what to hook, explore from inside: a tweak that logs class names, a view's
-   superviews, or who calls a method (`NSThread.callStackSymbols`), read back with `log`.
+4. Look with `screen` that it does what the user asked, in the places and states it should (after
+   `key name=lock` twice, in dark mode, with the app opened again), and read your lines with
+   `log match=NAME`. Change it and install it again until it does. To see who calls a method, log
+   `NSThread.callStackSymbols` in its hook (a `log match=` keeps only the lines with the word:
+   join a text of several lines into one). A hook on a class used in many places changes them
+   all: narrow it by what the object is in, and look at those places too.
+5. Tell the user what it does, where its folder is, and how to be rid of it:
+   `tweak remove name=NAME` takes it out. If the device is left broken all the same, `snapshot
+   restore name="Before NAME"` goes back to before it (what was done on the device since goes
+   too, so say so).
 
 Things to know: the system is iOS 27 on arm64e with pointer authentication not enforced;
 there is no debugger; hook Objective-C methods and exported functions. SpringBoard often

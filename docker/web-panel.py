@@ -1812,6 +1812,118 @@ def list_tweaks(data=None, root=None):
     return found
 
 
+# ---- Looking for what to hook (carryseed views, classes): guest/look's program and tweak.
+
+LOOK_HELPERS = Path("/opt/idroid/guest/look")
+LOOK_TWEAK = "CarryseedLook"
+LOOK_FOLDER = "/private/var/idroid/look"
+_look_lock = threading.Lock()
+
+
+def _look_number(data, key, low, high, default):
+    value = data.get(key, default)
+    if value is None:
+        return None
+    if not isinstance(value, (int, float)) or isinstance(value, bool) or not low <= value <= high:
+        raise ValueError(f"{key} must be {low} to {high}")
+    return value
+
+
+def _same_file(path, data, root):
+    try:
+        return guest_path(path, root).read_bytes() == data
+    except (OSError, ValueError):
+        return False
+
+
+def look_tweak(fifo=None, data=None, root=None):
+    """Puts the looking tweak in where it is not yet, or is an older one. True: it was put in
+    now, and the Home Screen started again with it."""
+    folder = tweak_folder(data)
+    dylib, plist = ((LOOK_HELPERS / f"{LOOK_TWEAK}{end}").read_bytes() for end in (".dylib", ".plist"))
+    if _same_file(f"{folder}/{LOOK_TWEAK}.dylib", dylib, root) and _same_file(f"{folder}/{LOOK_TWEAK}.plist", plist, root):
+        return False
+    put = install_tweak(LOOK_TWEAK, dylib, plist, fifo, data, root)
+    if put.get("springboard") != "loaded":
+        if put.get("installed"):
+            remove_tweak(LOOK_TWEAK, fifo, data, root)
+        raise ValueError("no tweak is loaded on this device yet: run `carryseed tweak setup` first")
+    return True
+
+
+def look(data, fifo=None, volume=None, root=None, proc="/proc"):
+    """What the one who writes a tweak looks for. what=views: the views the app in front (or the
+    Home Screen, or `bundle`'s) shows, with their classes. what=classes: the classes with `match`
+    in their name; what=class: one of them, with its members; both of iOS's frameworks, or of the
+    app `bundle` as it runs."""
+    what = data.get("what")
+    if what not in ("views", "classes", "class"):
+        raise ValueError("what must be views, classes or class")
+    for key in ("bundle", "match", "class", "framework", "read"):
+        if not isinstance(data.get(key, ""), str) or "\0" in data.get(key, "") or len(data.get(key, "")) > 512:
+            raise ValueError(f"{key} must be a short text")
+    if data.get("framework") and not re.fullmatch(r"[A-Za-z0-9_+-]+", data["framework"]):
+        raise ValueError("framework is a framework's name, as UIKitCore")
+    if what == "class" and not data.get("class"):
+        raise ValueError("class needs a class's name")
+    limit = int(_look_number(data, "limit", 1, 5000, 300))
+    x, y = _look_number(data, "x", 0, 1, None), _look_number(data, "y", 0, 1, None)
+    if (x is None) != (y is None):
+        raise ValueError("x and y go together")
+    program = f"{LOOK_FOLDER}/carryseed-look"
+    with _look_lock:
+        body = (LOOK_HELPERS / "carryseed-look").read_bytes()
+        if not _same_file(program, body, root):
+            push_file(program, body, 0o755, "root", root)
+        folder = guest_path(program, root).parent
+        os.chmod(folder, 0o1777)  # (an app answers as its own user)
+        bundle, answer = data.get("bundle"), {}
+        if what != "views" and not bundle:
+            argv = ([program, "classes", data.get("match", ""), data.get("framework", ""), str(limit)] if what == "classes"
+                    else [program, "class", data["class"], data.get("match", ""), data.get("framework", "")])
+            run = run_command(argv, "mobile", 60, None, fifo, volume)
+        else:
+            if look_tweak(fifo, volume, root):
+                answer["note"] = ("The Home Screen started again, with the tweak CarryseedLook, which looks. "
+                                  "An app opened before it answers once it is ended (`kill`) and opened again.")
+                # (What was in front is gone: the Home or Lock Screen is.)
+            bundle = bundle or front_app(fifo, volume) or SPRINGBOARD
+            _validate_bundle(bundle)
+            pids = bundle_processes(bundle, proc)
+            if not pids:
+                raise ValueError(f"{bundle} is not running: open it first")
+            if not any(_has_look(pid, proc) for pid in pids):
+                raise ValueError(f"{bundle} runs without the tweak that looks: `kill bundle={bundle}`, `open` it, and ask again")
+            token = "answer-" + os.urandom(8).hex()
+            request = {"token": token, "what": what, "bundle": bundle, "limit": limit, "all": data.get("all") is True}
+            request.update({key: data[key] for key in ("match", "class", "framework", "read") if data.get(key)})
+            if x is not None:
+                request.update(x=x, y=y)
+            push_file(f"{LOOK_FOLDER}/request", json.dumps(request).encode(), 0o644, "root", root)
+            run = run_command([program, "ask", token], "root", 30, None, fifo, volume)
+            try:
+                (folder / token).unlink()
+            except OSError:
+                pass
+            if run.get("code") == 3:
+                raise ValueError(f"{bundle} did not answer: an app must be in front (`open` it) and not hang (`stacks` says where it is)")
+            if what != "views" and not run["output"].strip():
+                raise ValueError(f"no such class in {bundle}")
+            answer["bundle"] = bundle
+    if run.get("result") is None:
+        raise ValueError("iOS does not answer: it may still be starting")
+    if run.get("code") != 0:
+        raise ValueError(run["output"].strip() or f"could not look ({run['result']})")
+    return dict(answer, output=run["output"].rstrip("\n"))
+
+
+def _has_look(pid, proc="/proc"):
+    try:
+        return f"/{LOOK_TWEAK}.dylib" in Path(proc, str(pid), "maps").read_text(errors="replace")
+    except OSError:
+        return False
+
+
 def tweak_files(package, fifo=None, data=None):
     """The names of the tweaks a package installed (its NAME.dylib files in the tweaks' folder,
     under either of its two names), from dpkg's list of the package's files."""
@@ -2265,6 +2377,8 @@ def make_handler(bridge: PanelBridge, battery: Battery, location: "Location" = N
                 return install_tweak(data.get("name"), blob("dylib"), blob("plist"))
             if what == "tweaks":
                 return {"tweaks": list_tweaks(), "packages": packages_state()}
+            if what == "look":
+                return look(data)
             if what == "crashes":
                 return list_crashes(name=data.get("name"), limit=data.get("limit", 50))
             if what == "crash":

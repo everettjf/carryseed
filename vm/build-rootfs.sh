@@ -21,6 +21,8 @@ require_helper installer idroid-installd-watchos
 require_helper dns idroid-dns-tvos
 require_helper installer idroid-pkgclient
 require_helper installer libroot.dylib
+require_helper look carryseed-look
+require_helper look CarryseedLook.dylib
 require_helper camera ISP.mediacapture camera
 require_helper gpu reims-graphics.bundle/reims-graphics gpu/bundle
 require_helper gpu reims-graphics.bundle/reims-graphics gpu/bundle-watch
@@ -46,7 +48,7 @@ trap 'docker rm -v "$container" >/dev/null' EXIT
 docker export "$container" | docker run --rm -i \
     -v "$PWD/build/vm:/out" -v "$PWD/build/guest-dns:/dns:ro" \
     -v "$PWD/build/guest-audio:/audio:ro" -v "$PWD/build/guest-installer:/installer:ro" \
-    -v "$PWD/build/camera:/camera:ro" -v "$PWD/build/vm/gpu:/gpu:ro" \
+    -v "$PWD/build/guest-look:/look:ro" -v "$PWD/build/camera:/camera:ro" -v "$PWD/build/vm/gpu:/gpu:ro" \
     debian:bookworm-slim bash -euc '
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq </dev/null
@@ -67,6 +69,7 @@ install -D /installer/idroid-installd-tvos "$guest/tvos/idroid-installd"
 install -D /installer/idroid-installd-watchos "$guest/watchos/idroid-installd"
 install -D /installer/idroid-pkgclient "$guest/idroid-pkgclient"
 install -D -m 755 /installer/libroot.dylib "$guest/libroot.dylib"
+install -D -t "$guest/look" /look/carryseed-look /look/CarryseedLook.dylib /look/CarryseedLook.plist
 for file in iDroidAudio Info.plist; do
     install -D -m 644 "/audio/iDroidAudio.driver/$file" "$guest/iDroidAudio.driver/$file"
 done

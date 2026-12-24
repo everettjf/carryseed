@@ -785,7 +785,7 @@ final class ControlService: @unchecked Sendable {
             let answer = try forward(request)
             log(op, request, ["state": answer["address"] ?? answer["removed"] ?? "done"])
             return answer
-        case "push", "pull", "exec", "kill", "tweak", "log", "crash", "stacks":
+        case "push", "pull", "exec", "kill", "tweak", "log", "crash", "stacks", "views", "classes":
             guard Self.actions else {
                 throw ControlError(message: "Agents may look but not act: turn on \"Let agents control devices\" in Carryseed's Settings > Agents.")
             }
@@ -794,7 +794,7 @@ final class ControlService: @unchecked Sendable {
             var logged = request
             logged["argv"] = (request["argv"] as? [String])?.joined(separator: " ")
             log(op, logged, ["state": answer["springboard"] ?? answer["result"] ?? answer["installed"] ?? answer["removed"] ?? answer["size"] ?? "done"])
-            if op == "exec" || op == "tweak", let output = answer["output"] as? String, output.count > 200_000 {
+            if ["exec", "tweak", "views", "classes"].contains(op), let output = answer["output"] as? String, output.count > 200_000 {
                 answer["output"] = "…" + output.suffix(200_000)
             }
             return answer
@@ -939,7 +939,7 @@ final class ControlService: @unchecked Sendable {
 
     private func snapshot(_ action: String, _ request: [String: Any]) throws -> [String: Any] {
         let device = try device(request)
-        if action != "list" { show(device, ControlMark(text: action == "save" ? "Save a Snapshot" : action == "restore" ? "Go Back to a Snapshot" : "Delete a Snapshot", from: nil, to: nil)) }
+        if action != "list" { show(device, ControlMark(text: action == "save" || action == "before" ? "Save a Snapshot" : action == "restore" ? "Go Back to a Snapshot" : "Delete a Snapshot", from: nil, to: nil)) }
         final class Box: @unchecked Sendable { var result: Result<[String: Any], Error>? }
         let box = Box(), done = DispatchSemaphore(value: 0)
         DispatchQueue.main.async {
@@ -1201,7 +1201,7 @@ final class ControlService: @unchecked Sendable {
             guard let path = request["path"] as? String, path.hasPrefix("/") else { throw ControlError(message: "`\(op)` needs \"path\": an absolute path in iOS.") }
             return path
         }
-        var answer: [String: Any]
+        var answer: [String: Any], saved: String?
         switch op {
         case "push":
             let file = try local("file")
@@ -1249,6 +1249,33 @@ final class ControlService: @unchecked Sendable {
             if let bundle = request["bundle"] as? String, !bundle.isEmpty { body["bundle"] = bundle }
             if let name = request["name"] as? String, !name.isEmpty { body["name"] = name }
             answer = try ask("stacks", body, timeout: 60)
+        case "views", "classes":
+            // What to hook: the views on the screen with their classes, and what a class has
+            // (guest/look, by docker/web-panel.py).
+            guard device.packages else { throw ControlError(message: "\(device.name) takes no tweaks, so there is nothing to look with.") }
+            var body: [String: Any] = ["what": op]
+            for key in ["bundle", "match", "framework", "read"] { if let value = request[key] as? String, !value.isEmpty { body[key] = value } }
+            if let limit = number(request, "limit") { body["limit"] = Int(limit) }
+            if op == "classes" {
+                if let name = request["name"] as? String, !name.isEmpty { body["what"] = "class"; body["class"] = name }
+                guard body["class"] != nil || body["match"] != nil || body["framework"] != nil else {
+                    throw ControlError(message: "`classes` needs match=TEXT (part of a class's name) or name=CLASS.")
+                }
+            } else {
+                body["all"] = request["all"] as? Bool ?? false
+                if let x = number(request, "x"), let y = number(request, "y") {
+                    let size = Self.shown(try frame(device), turn: device.turn)
+                    guard x >= 0, y >= 0, x <= Double(size.width), y <= Double(size.height) else {
+                        throw ControlError(message: "The point is outside the picture (\(size.width) x \(size.height)).")
+                    }
+                    body["x"] = x / Double(size.width)
+                    body["y"] = y / Double(size.height)
+                }
+            }
+            // (What is in an app the user keeps from agents is kept from them here too.)
+            let whose = body["bundle"] as? String
+            if op == "views" || whose != nil { try checkApp(device, whose ?? frontApp(device)) }
+            answer = try ask("look", body, timeout: 120)
         case "crash":
             // iOS's crash reports (/var/mobile/Library/Logs/CrashReporter, where ikernel writes
             // one when a process dies of a fault or an abort): `list`, or `show` one.
@@ -1280,6 +1307,7 @@ final class ControlService: @unchecked Sendable {
                 answer = try ask("tweak", ["remove": name])
             case "install":
                 let file = try local("file")
+                if request["snapshot"] as? Bool != false { saved = try snapshotBefore(device, file, named: request["name"] as? String, ask) }
                 show(device, ControlMark(text: "Install \(file.lastPathComponent)", from: nil, to: nil))
                 if file.pathExtension.lowercased() == "deb" {
                     answer = try ask("tweak", ["deb": try read(file).base64EncodedString()], timeout: 660)
@@ -1306,8 +1334,35 @@ final class ControlService: @unchecked Sendable {
                 throw ControlError(message: "`tweak` does install, list, remove or setup.")
             }
         }
+        if let saved { answer["snapshot"] = saved }
         answer["device"] = device.id
         return answer
+    }
+
+    /// The device as it is before a tweak it does not have yet, saved by itself: what to go back
+    /// to if the tweak breaks something. The tweak's next versions make no other.
+    private func snapshotBefore(_ device: ControlDevice, _ file: URL, named: String?,
+                                _ ask: (String, [String: Any], TimeInterval) throws -> [String: Any]) throws -> String? {
+        let kind = file.pathExtension.lowercased(), stem = file.deletingPathExtension().lastPathComponent
+        let name: String
+        switch kind {
+        case "dylib":
+            name = named ?? stem
+            let there = try ask("tweaks", [:], 60)["tweaks"] as? [[String: Any]] ?? []
+            if there.contains(where: { $0["name"] as? String == name }) { return nil }
+        case "deb":
+            // PACKAGE_VERSION_ARCHITECTURE.deb, as dpkg-deb and Theos name them.
+            name = String(stem.prefix { $0 != "_" })
+            let had = try? ask("exec", ["argv": ["/var/jb/usr/bin/dpkg-query", "-W", "-f", "${Status}", name], "user": "root", "timeout": 30], 60)
+            if (had?["output"] as? String)?.contains("ok installed") == true { return nil }
+        default: return nil  // (refused below)
+        }
+        do {
+            let answer = try snapshot("before", ["device": device.id, "name": "Before \(name)"])
+            return (answer["saved"] as? [String: Any])?["name"] as? String
+        } catch let error as ControlError {
+            throw ControlError(message: "Nothing was installed: the snapshot to go back to could not be saved. \(error.message) (snapshot=false installs without one.)")
+        }
     }
 
     /// Readies a device for tweaks from the command line: ElleKit, which loads them, from its
@@ -1939,6 +1994,27 @@ final class ControlService: @unchecked Sendable {
             return answer
         }
         var (after, still) = link.settle(since: watching, first: op == "open" || op == "hinge" ? 3 : 1.2)
+        // Now and then iOS lets an open go by (seen right after an app's install): what is in front
+        // says whether it did, where the device tells, and it is asked once more.
+        if op == "open", let bundle = request["bundle"] as? String {
+            func arrived(_ seconds: Double) -> Bool? {
+                let end = ProcessInfo.processInfo.systemUptime + seconds
+                while true {
+                    guard let now = frontApp(device) else { return nil }
+                    if now == bundle { return true }
+                    guard ProcessInfo.processInfo.systemUptime < end else { return false }
+                    Thread.sleep(forTimeInterval: 0.25)
+                }
+            }
+            if arrived(1.5) == false {
+                watching = link.watch()
+                _ = try fetch(device, "api/open", post: ["bundle": bundle])
+                (after, still) = link.settle(since: watching, first: 3)
+                if arrived(3) == false {
+                    answer["note"] = "\(bundle) did not come to the front, asked twice: look with `screen`, and at `crash list` if it was there for a moment."
+                }
+            }
+        }
         // On the Home Screen the name under an icon does not take a tap; the icon above it does.
         if op == "tap", let aimed, !(after.map { differ(before, $0) } ?? false), front == "" {
             let above = (aimed.box.midY - 3.2 * aimed.box.height) * Double(size.height)

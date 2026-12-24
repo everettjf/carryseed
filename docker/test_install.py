@@ -151,6 +151,59 @@ class DevelopTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 panel.install_tweak(name, body, filt, None, self.data, self.root)
 
+    def look(self, request, run=None, loaded=True, **more):
+        """panel.look with stand-ins for iOS. Returns its answer and the programs it ran."""
+        helpers = self.data / "look-helpers"
+        helpers.mkdir(exist_ok=True)
+        for name, body in (("carryseed-look", b"PROGRAM"), ("CarryseedLook.dylib", b"\xca\xfe\xba\xbe"),
+                           ("CarryseedLook.plist", b'{ Filter = { Bundles = ( "com.apple.springboard" ); }; }')):
+            (helpers / name).write_bytes(body)
+        ran = []
+
+        def program(argv, *rest):
+            ran.append(argv)
+            return run or {"result": "exit 0", "code": 0, "output": "a view\n"}
+
+        with patch.object(panel, "LOOK_HELPERS", helpers), patch.object(panel, "run_command", program), \
+                patch.object(panel, "restart_springboard", return_value=True), patch.object(panel.os, "chown"), \
+                patch.object(panel, "watch_springboard", return_value=more.get("springboard", "loaded")), \
+                patch.object(panel, "front_app", return_value=more.get("front", "")), \
+                patch.object(panel, "bundle_processes", return_value=more.get("pids", [7])), \
+                patch.object(panel, "_has_look", return_value=loaded):
+            return panel.look(request, None, self.data, self.root), ran
+
+    def test_look_at_views_and_classes(self):
+        # The first time the tweak goes in; then it is there.
+        answer, ran = self.look({"what": "views", "x": 0.5, "y": 0.25, "limit": 20})
+        self.assertIn("CarryseedLook", answer["note"])
+        self.assertEqual((answer["bundle"], answer["output"]), ("com.apple.springboard", "a view"))
+        asked = json.loads((self.root / "private/var/idroid/look/request").read_text())
+        self.assertEqual((asked["bundle"], asked["x"], asked["y"], asked["limit"]), ("com.apple.springboard", 0.5, 0.25, 20))
+        self.assertEqual(ran[-1][1:], ["ask", asked["token"]])
+        answer, _ = self.look({"what": "views"}, front="com.example.app")
+        self.assertEqual((answer.get("note"), answer["bundle"]), (None, "com.example.app"))
+        # Classes of the system are looked up without an app.
+        _, ran = self.look({"what": "class", "class": "UIView", "match": "frame"})
+        self.assertEqual(ran[-1][1:], ["class", "UIView", "frame", ""])
+
+    def test_look_says_why_not(self):
+        self.look({"what": "views"})
+        for request, more, words in (
+                ({"what": "views"}, {"loaded": False, "front": "com.example.app"}, "kill bundle=com.example.app"),
+                ({"what": "views", "bundle": "com.example.app"}, {"pids": []}, "is not running"),
+                ({"what": "views"}, {"run": {"result": "exit 3", "code": 3, "output": ""}}, "did not answer"),
+                ({"what": "views"}, {"run": {"result": None, "code": None, "output": ""}}, "does not answer"),
+                ({"what": "classes", "match": "x"}, {"run": {"result": "exit 2", "code": 2, "output": "No such class\n"}}, "No such class"),
+                ({"what": "views", "x": 0.5}, {}, "go together"), ({"what": "views", "x": 2, "y": 0}, {}, "x must be"),
+                ({"what": "classes", "framework": "../x"}, {}, "framework"), ({"what": "class"}, {}, "class")):
+            with self.subTest(request=request), self.assertRaisesRegex(ValueError, words):
+                self.look(request, **more)
+
+    def test_look_without_a_loader_takes_its_tweak_out(self):
+        with self.assertRaisesRegex(ValueError, "tweak setup"):
+            self.look({"what": "views"}, springboard="not loaded")
+        self.assertFalse((self.root / "private/var/jb/usr/lib/TweakInject/CarryseedLook.dylib").exists())
+
     def test_a_package_installed_again_restarts_what_its_tweaks_go_into(self):
         # The filter file is the same as before (same date, same size): the dylib may still be new.
         folder = self.root / "private/var/jb/usr/lib/TweakInject"

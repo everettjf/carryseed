@@ -13,7 +13,7 @@ struct Page: View {
     @State private var text = ""
     @FocusState private var writing: Bool
     var body: some View {
-        VStack(spacing: 24) {
+        VStack(spacing: 12) {
             Text("Checking")
             Button(pressed ? "Pressed" : "Press me") {
                 pressed = true
@@ -30,8 +30,11 @@ struct Page: View {
             #endif
         }
         .padding()
-        #if !os(watchOS)
-        .font(.largeTitle)  // (small text on an Apple Vision Pro is misread)
+        // (Small text on an Apple Vision Pro is misread, an iPhone app's there too.)
+        #if os(visionOS)
+        .font(.largeTitle)
+        #elseif os(iOS)
+        .font(.title2)
         #endif
     }
 }

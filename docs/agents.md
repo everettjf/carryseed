@@ -22,7 +22,9 @@ Open **Carryseed > Settings… > Agents**:
 A device has one more switch of its own, **Settings > General > Develop on this device**
 (0.9): on such a device the command, and so an agent, can also put files into iOS, run
 programs in it as root, install tweaks and read apps' logs. See
-[Developing tweaks](tweak-development.md).
+[Developing tweaks](tweak-development.md), and there how
+[your agent writes a tweak](tweak-development.md#say-what-you-want-your-agent-writes-it) from a
+sentence of yours (0.13).
 
 Both are for every device and stay as you set them. The page shows the path of the `carryseed`
 command, which is how an agent connects:

@@ -6,10 +6,8 @@ into iOS with one command, and a few seconds later the command tells you whether
 came up with it, while the change is on the device's screen. No jailbroken iPhone, no cable,
 and a tweak that crashes SpringBoard is taken out again by itself.
 
-The same commands are tools of `carryseed mcp`, so a coding agent can do the loop for you:
-write the hook, install it, look at the screen, read the log, try again.
-With the `mtweak` skill from Modern Tweaks the agent does most of the work: you open an app's
-page and say what should change there ([Tweaks with a coding agent](https://mtweak.dev/docs/agent/)).
+You need not write it yourself: say what should change, and
+[your coding agent writes the tweak](#say-what-you-want-your-agent-writes-it) (0.13).
 
 ![Developing a tweak on a device: write the hook, build it, carryseed tweak install, SpringBoard restarts, look at the screen and the log; the commands for tweaks and for the inside of iOS; install waits for the result, a crash is undone, logs come to the Mac, one device is chosen on purpose, and iPhone Duo comes first](../site/static/diagrams/tweak-loop.svg)
 
@@ -45,6 +43,30 @@ for Carryseed as a tweak development platform. Crash reports came in 0.9.11
    From 0.9.11 to 0.10.16 this stopped with "Unmet dependencies" on a device whose package
    manager is Irisin; update Carryseed, or install ElleKit in Irisin from
    `https://ellekit.space/`.
+
+## Say what you want: your agent writes it
+
+Since 0.13 a coding agent with a shell (Claude Code, Codex, Cursor and others) has all it needs
+to go from a sentence to a working tweak. Give it the skill once, with
+`carryseed skill install`, and ask:
+
+> In Carryseed, make the big clock on the Lock Screen red.
+
+What it does, and what you see on the device's window as it goes:
+
+1. **Finds what to change.** `carryseed screen` shows it the screen, and
+   [`carryseed views`](#find-what-to-hook) the views at the clock with their classes.
+2. **Writes it.** `carryseed tweak new` makes a small project to start from, on your Mac.
+3. **Puts it in.** `carryseed tweak install dir=` builds it and installs it. The first time a
+   tweak goes in, Carryseed saves the whole device by itself as the
+   [snapshot](user-guide.md#snapshots) "Before NAME".
+4. **Looks**, and changes it until the screen is what you asked for.
+
+A tweak that crashes SpringBoard is taken out again by itself. To undo one that works but that
+you do not like, `carryseed tweak remove name=NAME`, or go back to its snapshot in
+**Device > Snapshots**. It runs on your own agent and its account; Carryseed sends nothing
+anywhere itself. What the agent looks at, the screen's picture and the names of iOS's classes,
+goes to its model as anything else it reads does.
 
 ## A first tweak
 
@@ -109,6 +131,28 @@ carryseed tweak install file=examples/tweaks/Crease/Crease.dylib
 carryseed hinge to=flat
 carryseed hinge angle=80
 ```
+
+## Find what to hook
+
+`carryseed views` lists the views the app in front shows, or the Home Screen's process if none is:
+each view's class, its frame in points, the view controller it belongs to, and its text. With `x`
+and `y`, pixels of the picture `carryseed screen` gives, only what is drawn at that point:
+
+```sh
+carryseed views match=DateView             # with this in their class or text, and what they are in
+carryseed views x=360 y=295                # at a point
+carryseed views match=TimeView read=font,textColor    # and what these properties of them hold
+carryseed classes match=LockScreenDate     # iOS's classes with this in their name
+carryseed classes name=SBIconView match=label    # one class: its variables, properties and methods
+```
+
+`classes` looks in the frameworks the Home Screen, the Lock Screen and apps are made of;
+`framework=NAME` names another, and `bundle=BUNDLE` looks in a running app, for classes of its
+own. The first `views` puts a small tweak of Carryseed's own in, `CarryseedLook`, and starts
+SpringBoard again. It does nothing until it is asked, and `tweak remove name=CarryseedLook`
+takes it out. An app that was open before answers once it is ended (`kill`) and opened again.
+SwiftUI draws its text and shapes without views of their own, so there the list ends at the view
+around them.
 
 ## Motion
 
@@ -208,6 +252,10 @@ device set up before 0.10).
 | Command | What it does |
 | --- | --- |
 | `tweak setup` | Installs ElleKit, once per device. |
+| `views [bundle=B] [match=TEXT] [x=X y=Y] [read=KEY,KEY] [all=true]` | The views on the screen, with their classes (0.13). |
+| `classes match=TEXT`, `classes name=CLASS [match=TEXT]` | iOS's classes, or one with its members; `framework=F` or `bundle=B` for others (0.13). |
+| `tweak new name=NAME [bundle=B] [dir=FOLDER]` | Makes a project to start from: source, filter, `build.sh` (0.13). |
+| `tweak install dir=FOLDER` | Builds a project (its `build.sh`, or a Theos `Makefile`) and installs what it made (0.13). |
 | `tweak install file=X.dylib [filter=X.plist] [name=NAME]` | Puts a loose tweak in, restarts what its filter names, and says how SpringBoard took it. |
 | `tweak install file=X.deb` | The same for a package. |
 | `tweak list`, `tweak remove name=NAME` | The tweaks, with the programs each is loaded in; takes one out (one that a package installed, by removing the package). |
@@ -222,21 +270,13 @@ device set up before 0.10).
 | `forward port=N [local=M]`, `forward list`, `forward remove local=M` | Joins this Mac's 127.0.0.1:M to the device's TCP port N (a debug server, an SSH server), until the device stops. |
 
 Each takes `device=NAME` where several devices are running. `carryseed mcp` has the same as
-tools (`tweak`, `log`, `crash`, `stacks`, `exec`, `push`, `pull`, `kill`), and the
-[skill](agents.md#the-quick-way-paste-a-prompt) teaches an agent the loop:
-`carryseed skill install`, then ask it for a tweak.
+tools (`tweak`, `views`, `classes`, `log`, `crash`, `stacks`, `exec`, `push`, `pull`, `kill`), and the
+[skill](agents.md#the-quick-way-paste-a-prompt) teaches an agent the loop. `tweak new` and
+`tweak install dir=`, which work on the Mac, are the command's alone.
 
-## Let an agent write it
-
-With the skill installed, a request is enough:
-
-> On my iPhone Duo in Carryseed, write a tweak that shows the battery percentage in the Lock
-> Screen's date line.
-
-The agent writes the file, builds it, runs `tweak install`, reads `springboard` in the answer,
-looks at the screen with `screen`, and reads `log` when the hook does not take. A wrong guess
-costs it ten seconds and nothing else: a crash is undone before it looks again. You watch all
-of it on the device's window and can stop it there.
+Before the first install of a tweak or package, the device is saved as the snapshot "Before NAME"
+(0.13; about a second). `snapshot=false` leaves it out. The last five snapshots made by
+themselves are kept.
 
 ## On the device: Apelin
 

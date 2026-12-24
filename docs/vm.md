@@ -17,6 +17,7 @@ in Docker for kernel extraction and compilation. The Mac's GPU side also needs R
 scripts/build-dns.sh
 scripts/build-audio.sh
 scripts/build-installer.sh
+scripts/build-look.sh
 scripts/build-camera.sh
 scripts/gpu-sources.sh reims-vgpu metal2vulkan
 scripts/build-gpu.sh                    # the Metal bundle for iOS

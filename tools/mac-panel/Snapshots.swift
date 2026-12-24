@@ -228,7 +228,7 @@ final class SnapshotKeeper {
     }
 
     /// Saves the device as it is now. It may be running: iOS then waits a moment, no more.
-    func save(_ device: Device, name: String, agent: Bool = false) async throws -> Snapshot {
+    func save(_ device: Device, name: String, automatic: Bool = false, agent: Bool = false) async throws -> Snapshot {
         try ready(device)
         let machine = vm(device)
         if let machine, machine.active, machine.state != "Running" { throw Snapshot.problem("\(device.name) is \(machine.state.lowercased()).", "Try again when it is done.") }
@@ -239,9 +239,9 @@ final class SnapshotKeeper {
         let picture = await picture(device)
         let made: Snapshot
         if running, let machine {
-            made = try await saveRunning(device, machine, name: name, agent: agent, picture: picture)
+            made = try await saveRunning(device, machine, name: name, automatic: automatic, agent: agent, picture: picture)
         } else {
-            made = try await saveStopped(device, name: name, automatic: false, agent: agent, picture: device.snapshotChanged ? nil : previousPicture(device))
+            made = try await saveStopped(device, name: name, automatic: automatic, agent: agent, picture: device.snapshotChanged ? nil : previousPicture(device))
         }
         device.setSnapshot(made.id, changed: running)
         return made
@@ -252,7 +252,7 @@ final class SnapshotKeeper {
         device.snapshots.first { $0.id == device.snapshot }.flatMap { try? Data(contentsOf: $0.picture) }
     }
 
-    private func saveRunning(_ device: Device, _ machine: GuestVM, name: String, agent: Bool, picture: Data?) async throws -> Snapshot {
+    private func saveRunning(_ device: Device, _ machine: GuestVM, name: String, automatic: Bool, agent: Bool, picture: Data?) async throws -> Snapshot {
         guard await machine.answers("api/setup")?["ready"] as? Bool == true else {
             throw Snapshot.problem("\(device.name) is still starting.", "Save it when iOS is up, or shut it down first.")
         }
@@ -264,7 +264,7 @@ final class SnapshotKeeper {
         let late = Snapshot.problem("\(device.name) did not hold its disk still long enough.", "Try again, or shut it down and save it then.")
         do {
             return try await Task.detached(priority: .userInitiated) {
-                try await Snapshot.make(of: disk, in: all, name: name, parent: parent, automatic: false, agent: agent, settings: settings, picture: picture) {
+                try await Snapshot.make(of: disk, in: all, name: name, parent: parent, automatic: automatic, agent: agent, settings: settings, picture: picture) {
                     // The clone is made: let iOS go on. Only one held to here is whole.
                     guard await machine.answers("api/release", post: true)?["held"] as? Bool == true else { throw late }
                 }

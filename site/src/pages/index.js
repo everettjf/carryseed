@@ -44,7 +44,8 @@ const roadmap = [
   ['0.9', 'A place to develop tweaks, without a jailbroken phone: build one on the Mac, one command puts it into a device and says whether SpringBoard loaded it, a crashing tweak is taken out again, and the logs and crash reports come to the Mac.'],
   ['0.10', 'Developer tools on the device itself: Irisin is the package manager for new setups, the on-device IDE Apelin builds a tweak, a terminal, a process viewer and a file manager work, carryseed forward joins a port of the Mac to one in the device, ssh reaches the OpenSSH package’s server, sudo works, the calls these tools make most are answered as XNU does, a program’s own crash-signal handler is called (0.10.16), carryseed stacks shows where a process hangs (0.10.30), and an Apple Vision Pro with its Environments, an Apple TV 4K and an Apple HomeView run beside the iPhones and iPads.'],
   ['0.11', 'Say it, and it is done: a beta of an assistant beside the device’s window. You talk or type; it looks at the screen, taps and types, answers aloud, and can be corrected or stopped midway, on your own ChatGPT account.'],
-  ['0.12', 'Go back (current): snapshots of a device as a tree. Save it while it runs, go back to any moment, branch off from there or make a new device of it; agents can save one before they try something.', true],
+  ['0.12', 'Go back: snapshots of a device as a tree. Save it while it runs, go back to any moment, branch off from there or make a new device of it; agents can save one before they try something.'],
+  ['0.13', 'Your agent writes the tweak (current): say what should change, and your own coding agent finds the view on the screen, writes the hook, builds and installs it, and looks at the result. The device is saved as a snapshot before.', true],
   ['1.0', 'Stable: the known issues that can be fixed, fixed.'],
 ];
 
@@ -127,7 +128,7 @@ export default function Home() {
         <section className={styles.section} id="snapshots">
           <h2>Try anything, and go back</h2>
           <p>
-            New in 0.12. Save a device as it is, its apps, files, settings and tweaks, in about a second while iOS keeps
+            Save a device as it is, its apps, files, settings and tweaks, in about a second while iOS keeps
             running. Go back to any snapshot and save again, and they grow into a tree. Each takes only the space of
             what changed, and any of them can become a new device.
           </p>
@@ -158,9 +159,17 @@ carryseed snapshot restore name="before the tweak"`}</CodeBlock>
           </p>
           <CodeBlock language="bash">{`carryseed tweak setup
 carryseed tweak install file=LockText.dylib`}</CodeBlock>
+          <h3>Or say what you want, and your agent writes it</h3>
+          <p>
+            New in 0.13. “Make the big clock on the Lock Screen red.” Claude Code, Codex or another coding agent finds the
+            view on the screen, writes the hook, builds and installs it, and looks at the result. The device is saved as a
+            snapshot before, so you can always go back.
+          </p>
+          <CodeBlock language="bash">{`carryseed skill install`}</CodeBlock>
           <YouTube {...videos.tweaks} />
           <p className={styles.more}>
-            <Link to="/docs/tweak-development/">Develop a tweak</Link> · With your agent:{' '}
+            <Link to="/docs/tweak-development/">Develop a tweak</Link> ·{' '}
+            <Link to="/docs/tweak-development/#say-what-you-want-your-agent-writes-it">Have your agent write it</Link> ·{' '}
             <Link href="https://mtweak.dev/">Modern Tweaks</Link>, where you open an app’s page and say what should
             change.
           </p>

@@ -13,9 +13,10 @@
 // and those of 2026-07-28 on, which have no handshake and say their version in each request's
 // `_meta` (https://modelcontextprotocol.io/specification/2026-07-28/changelog).
 
+import AppKit
 import Foundation
 
-let serverVersion = "0.12.5"
+let serverVersion = "0.13.0"
 
 var socketPath: String {
     if let path = ProcessInfo.processInfo.environment["CARRYSEED_CONTROL_SOCKET"], !path.isEmpty { return path }
@@ -176,12 +177,29 @@ let tools: [[String: Any]] = [
           "timeout": ["type": "number", "description": "Seconds, up to 60 (default 10)."] as [String: Any]],
          required: ["text"], readOnly: true),
     // Developing: on a device with "Develop on this device" on (its Settings > General), started since.
-    tool("tweak", "Install, list or remove a tweak", "Develop tweaks on a running device. action=setup readies it once (installs ElleKit, which loads tweaks; Packages and Tweaks must be on for the device). action=install puts a tweak in and restarts what its filter names, so it is loaded at once: SpringBoard starts again, an app is ended (`open` it again). `file` is a .deb package, or the tweak's .dylib with its filter (NAME.plist beside it, or `filter`); an unsigned dylib is signed ad hoc. Where SpringBoard was restarted the answer waits for it and says in `springboard` how it went: \"loaded\" (up, with the tweak in it), \"not loaded\" (up without it: check the filter and the architecture), \"crashed\" (it ended twice with the tweak) or \"hung\" (it ran but never came up, as when a tweak's constructor does not return): in both the tweak was taken out again (`removed`), SpringBoard runs as before, and `log` holds the last lines the failed one printed. action=list lists the loose tweaks, the bundles each goes into and the programs each is loaded in now (`loadedIn`); action=remove takes one out by `name`. After installing, look with `screen`, and read what it printed with `log`.",
+    tool("tweak", "Install, list or remove a tweak", "Develop tweaks on a running device. action=setup readies it once (installs ElleKit, which loads tweaks; Packages and Tweaks must be on for the device). action=install puts a tweak in and restarts what its filter names, so it is loaded at once: SpringBoard starts again, an app is ended (`open` it again). `file` is a .deb package, or the tweak's .dylib with its filter (NAME.plist beside it, or `filter`); an unsigned dylib is signed ad hoc. Where SpringBoard was restarted the answer waits for it and says in `springboard` how it went: \"loaded\" (up, with the tweak in it), \"not loaded\" (up without it: check the filter and the architecture), \"crashed\" (it ended twice with the tweak) or \"hung\" (it ran but never came up, as when a tweak's constructor does not return): in both the tweak was taken out again (`removed`), SpringBoard runs as before, and `log` holds the last lines the failed one printed. Before a tweak that is not on the device yet goes in, the device is saved by itself as the snapshot named in the answer's `snapshot` (\"Before NAME\"), to go back to with `snapshot` action=restore; `snapshot`=false leaves that out. action=list lists the loose tweaks, the bundles each goes into and the programs each is loaded in now (`loadedIn`); action=remove takes one out by `name`. After installing, look with `screen`, and read what it printed with `log`.",
          ["action": ["type": "string", "enum": ["setup", "install", "list", "remove"]] as [String: Any],
           "file": ["type": "string", "description": "For install: the path on this Mac of a .deb or a .dylib."] as [String: Any],
           "filter": ["type": "string", "description": "For a .dylib: its filter plist, if not NAME.plist beside it."] as [String: Any],
+          "snapshot": ["type": "boolean", "description": "For install: false saves no snapshot first (default true)."] as [String: Any],
           "name": ["type": "string", "description": "The tweak's name: for remove; for install, if not the file's."] as [String: Any]],
          required: ["action"]),
+    tool("views", "See the views on the screen", "What to hook: the views the app in front (the Home Screen's process if none; or `bundle`) shows now, a line each, indented under the view it is in: class, frame in points, `of` its view controller's class, and its text. Give x and y (pixels of the `screen` picture) for the views at that point only, the frontmost first, or `match` for the lines with that text or class and the views they are in. On a device with tweaks set up; the first time the Home Screen starts again.",
+         ["bundle": ["type": "string", "description": "An app's bundle identifier; it must be in front."] as [String: Any],
+          "match": ["type": "string", "description": "Part of a class's name or of a text."] as [String: Any],
+          "x": ["type": "number", "description": "Pixels from the left of the `screen` picture."] as [String: Any],
+          "y": ["type": "number", "description": "Pixels from the top of the `screen` picture."] as [String: Any],
+          "read": ["type": "string", "description": "Properties to read of each view that has them, by key or key path, commas between: \"textColor,label.font\". The answer gives the class and value of each; use with match or x and y."] as [String: Any],
+          "all": ["type": "boolean", "description": "Hidden and off-screen views too (default false)."] as [String: Any],
+          "limit": ["type": "integer", "description": "Lines at most (default 300)."] as [String: Any]],
+         readOnly: true),
+    tool("classes", "Look up classes", "What to hook: iOS's Objective-C classes with `match` in their name (class : superclass (framework)), or, with `name`, one class: its superclasses, protocols, variables, properties and methods with their types (`match` then keeps the members with that text). Of iOS's usual frameworks, or `framework`'s, or of a running app's own with `bundle`.",
+         ["match": ["type": "string", "description": "Part of a class's name, or, with name, of its members'."] as [String: Any],
+          "name": ["type": "string", "description": "One class's whole name."] as [String: Any],
+          "framework": ["type": "string", "description": "A framework to look in, for example SpringBoardHome."] as [String: Any],
+          "bundle": ["type": "string", "description": "An app in front to look in, for classes of its own."] as [String: Any],
+          "limit": ["type": "integer", "description": "Classes at most (default 300)."] as [String: Any]],
+         readOnly: true),
     tool("exec", "Run a program in iOS", "Run a program inside a running device's iOS and answer with its output (both streams), `result` (\"exit N\", \"signal N\", \"timeout\") and `code`. As root unless user is mobile. Give `argv` (the program by its full path, then its arguments), or `sh`: a shell line, run by the packages' shell (/var/jb/usr/bin/sh) where packages are set up, with their tools in PATH (ls, cat, grep, dpkg, apt-get, ps, killall, plutil, defaults…).",
          ["argv": ["type": "array", "items": ["type": "string"], "description": "The program's full path and its arguments."] as [String: Any],
           "sh": ["type": "string", "description": "Instead of argv: a shell line."] as [String: Any],
@@ -232,7 +250,7 @@ Before an action that pays, sends, posts, deletes or cannot be undone, say what 
 If an action answers that the user stopped agents or did not allow it, do nothing more and tell the user. \
 Before something that may break the device, save a `snapshot`: you can go back to it. \
 Actions need the user's "Let agents control devices" switch in Carryseed's Settings > Agents. \
-`tweak`, `log`, `exec`, `push`, `pull` and `kill` are for developing tweaks and apps: they work on a device whose user turned on "Develop on this device" in its Settings > General, started since.
+`tweak`, `views`, `classes`, `log`, `exec`, `push`, `pull` and `kill` are for developing tweaks and apps: they work on a device whose user turned on "Develop on this device" in its Settings > General, started since.
 """
 
 // MARK: MCP
@@ -437,10 +455,25 @@ func usage() -> Never {
     Developing (on a device with "Develop on this device" on in its Settings > General,
     started since):
       tweak setup                               ready a device for tweaks (installs ElleKit)
+      tweak new name=NAME [bundle=BUNDLE] [dir=FOLDER]
+                                                a tweak to start from, in FOLDER/NAME: its source,
+                                                its filter (the Home Screen's, or an app's) and build.sh
+      tweak install dir=FOLDER                  builds that folder (build.sh, or a Theos project's
+                                                Makefile) and installs what it made
       tweak install file=TWEAK.dylib [filter=TWEAK.plist] [name=NAME]
       tweak install file=PACKAGE.deb            installs it, restarts what it goes into, and
                                                 says whether SpringBoard came up with it; one
-                                                that crashes or hangs it is taken out again
+                                                that crashes or hangs it is taken out again.
+                                                Before a tweak's first install the device is saved
+                                                as the snapshot "Before NAME" (snapshot=false: not)
+      views [bundle=BUNDLE] [match=TEXT] [x=X y=Y] [read=KEY,KEY] [all=true] [limit=N]
+                                                the views the app in front (or the Home Screen)
+                                                shows, with their classes; or those at a point;
+                                                read: what these properties of each hold now
+      classes match=TEXT [framework=NAME | bundle=BUNDLE] [limit=N]
+      classes name=CLASS [match=TEXT] [framework=NAME | bundle=BUNDLE]
+                                                iOS's classes, or an app's; one's methods,
+                                                properties and variables
       tweak list | tweak remove name=NAME
       log [bundle=BUNDLE] [lines=N] [match=TEXT] [previous=true]
                                                 what the Home Screen (or an app) printed: NSLog,
@@ -485,7 +518,7 @@ if command == "fold" || command == "unfold" {
 }
 var out: String?
 // Values that are text whatever they look like.
-let textual: Set<String> = ["text", "device", "bundle", "name", "to", "file", "risk", "path", "filter", "sh", "user", "owner", "mode", "cwd", "action", "match", "report"]
+let textual: Set<String> = ["text", "device", "bundle", "name", "to", "file", "risk", "path", "filter", "sh", "user", "owner", "mode", "cwd", "action", "match", "report", "dir", "framework", "read"]
 var rest = Array(arguments.dropFirst())
 // `exec ... -- PROGRAM ARGUMENTS`: what follows -- is the program, word for word.
 if let dashes = rest.firstIndex(of: "--") {
@@ -507,11 +540,24 @@ for argument in rest {
     else if let number = Double(value) { request[key] = number }
     else { request[key] = value }
 }
+// `views` and `classes` answer a page of text: printed as it is, unless json=true.
+let plain = (command == "views" || command == "classes") && request.removeValue(forKey: "json") as? Bool != true
 do {
+    if command == "tweak", request["action"] as? String == "new" { try newTweak(request) }
+    if command == "tweak", let folder = request.removeValue(forKey: "dir") as? String { request["file"] = try buildTweak(folder).path }
     var answer = try call(request)
+    if plain, answer["ok"] as? Bool == true, let text = answer["output"] as? String {
+        if let note = answer["note"] as? String { FileHandle.standardError.write(Data((note + "\n").utf8)) }
+        if let bundle = answer["bundle"] as? String { print("in \(bundle):") }
+        print(text)
+        exit(0)
+    }
     if let image = answer["image"] as? String {
         if let out, let data = Data(base64Encoded: image) {
-            try data.write(to: URL(fileURLWithPath: out))
+            // (The answer is a JPEG; a file named .png is one.)
+            let png = (out as NSString).pathExtension.lowercased() == "png" ? NSBitmapImageRep(data: data)?.representation(using: .png, properties: [:]) : nil
+            try (png ?? data).write(to: URL(fileURLWithPath: out))
+            if png != nil { answer["mime"] = "image/png" }
             answer["image"] = out
         } else {
             answer["image"] = "(\(image.count * 3 / 4) bytes; out=FILE saves it)"

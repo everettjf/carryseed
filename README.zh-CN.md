@@ -73,6 +73,9 @@ Carryseed 只在 Apple Silicon 的 macOS 上运行。应用会启动自带的小
   是否加载成功；让 SpringBoard 崩溃的插件会被自动取出，`carryseed log` 读日志，`carryseed crash`
   读崩溃报告（[说明](docs/tweak-development.md)）。配合 [mtweak](https://mtweak.dev/docs/agent/)
   的 skill，大部分工作可以交给 agent（[视频](https://youtu.be/OD_8J5LhfQ4)）。
+- 说出想改什么，让你的编程 agent 写插件（0.13）：“把锁屏的大时钟改成红色”。Claude Code、Codex 等会找到屏幕上的
+  视图、写 hook、构建安装、再看效果。动手前会自动存快照，随时能退回
+  （[说明](docs/tweak-development.md#say-what-you-want-your-agent-writes-it)）。
 - 设备上的开发工具（0.10）：开源 IDE [Apelin](https://github.com/owngoal-dev/Apelin) 能在 iOS 里构建插件，
   终端（iGhostVT）、进程查看器（Inspector）和文件管理器（Fila）可从 Irisin 安装使用
   （[安装和用法](docs/device-tools.md)）。
@@ -147,7 +150,8 @@ brew install --cask everettjf/tap/carryseed
 | 0.9 | 开发插件的地方，先在 iPhone Duo 上：Mac 上构建，`carryseed tweak install` 装进设备并告诉你 SpringBoard 是否加载；崩溃的插件自动取出；`carryseed log` 读日志（[docs/tweak-development.md](docs/tweak-development.md)）。0.9.11：崩溃报告（`carryseed crash`）。0.9.12：iOS 自己重启后设备会回来 |
 | 0.10 | 设备上的开发工具：新设置的设备用 Irisin 作包管理器（0.10.0）；设备上的 IDE Apelin 能构建插件（0.10.1）；`carryseed forward` 把 Mac 的端口接到设备里（0.10.2）；终端 iGhostVT、进程查看器 Inspector、文件管理器 Fila 可用（0.10.3、0.10.4），它们的扩展也能运行（0.10.5）；终端有自己的名字（0.10.6）；程序出错时会询问它自己的 Mach 异常处理者（0.10.7、0.10.9）；OpenSSH 包的服务在 22 端口应答（0.10.10）；set-user-ID 程序和 `sudo`（0.10.11）；程序自己的崩溃信号处理函数会被调用（0.10.16）；Apple Vision Pro（0.10.20，来自 PR #14）和 tvOS 27.3 的 Apple TV 4K（0.10.29）；`carryseed stacks` 显示进程卡在哪里（0.10.30）；Vision Pro 的 Environments 和数码表冠（0.10.36，[说明](docs/vision-environments.md)）；Apple HomeView（0.10.38） |
 | 0.11 | 说一句就做好：设备窗口旁的助手（测试版），开口就能用。它用 GPT-Live 听和说，用 GPT-6.1 看屏幕和操作，走你自己的 ChatGPT 账号（[docs/assistant.md](docs/assistant.md)） |
-| **0.12** | **随时退回**（当前）：设备快照，排成一棵树。运行中就能存，能退回任何一个、从那里另开分支，或用它新建一台设备；agent 动手前也可以先存一个（[说明](docs/user-guide.md#snapshots)） |
+| 0.12 | 随时退回：设备快照，排成一棵树。运行中就能存，能退回任何一个、从那里另开分支，或用它新建一台设备；agent 动手前也可以先存一个（[说明](docs/user-guide.md#snapshots)） |
+| **0.13** | **让你的 agent 写插件**（当前）：说出想改什么，你自己的编程 agent 找到屏幕上的视图（`carryseed views`、`classes`）、建项目（`tweak new`）、构建并安装（`tweak install dir=`）、再看效果；动手前自动给设备存一个快照（[说明](docs/tweak-development.md#say-what-you-want-your-agent-writes-it)） |
 | 1.0 | 稳定版：能修的已知问题都修掉 |
 
 详情见 [PLAN.md](PLAN.md) 第 8 节。
