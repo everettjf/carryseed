@@ -720,6 +720,25 @@ class InstallTests(unittest.TestCase):
             panel.extract_ipa(ipa({"Payload/X.app/X": b"", "./../Payload/X.app/bad": b"bad"}), Path(out) / "ipa")
             self.assertFalse(any(p.name == "bad" for p in Path(out).rglob("*")))
 
+    def test_other_system(self):
+        def app(*platforms):
+            return ipa({"Payload/X.app/Info.plist": plistlib.dumps({
+                "CFBundleIdentifier": "dev.test.x", "CFBundleSupportedPlatforms": list(platforms)}),
+                "Payload/X.app/X": b"binary"})
+        cases = [("iPhone OS", ["iPhoneOS"], None), ("xrOS", ["iPhoneOS"], None), ("visionOS", ["XROS"], None),
+                 ("Watch OS", ["WatchOS"], None), ("Apple TVOS", ["AppleTVOS"], None), ("Unknown", ["XROS"], None),
+                 ("iPhone OS", [], None), ("iPhone OS", ["MacOSX", "iPhoneOS"], None),
+                 ("iPhone OS", ["XROS"], "made for visionOS, and this device runs iOS"),
+                 ("Apple TVOS", ["iPhoneOS"], "made for iOS, and this device runs tvOS"),
+                 ("iPhone OS", ["iPhoneSimulator"], "a build for Xcode's Simulator")]
+        for n, (system, platforms, why) in enumerate(cases):
+            with self.subTest(system=system, platforms=platforms):
+                if why is None:
+                    panel.extract_ipa(app(*platforms), self.out / str(n), system)
+                else:
+                    with self.assertRaisesRegex(panel.OtherSystem, why):
+                        panel.extract_ipa(app(*platforms), self.out / str(n), system)
+
     def test_encrypted_main(self):
         data = ipa({"Payload/X.app/Info.plist": plistlib.dumps({"CFBundleExecutable": "Runner"}),
                     "Payload/X.app/Runner": macho(1)})

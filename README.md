@@ -59,7 +59,7 @@ app's window.
 - A native Mac window (`mac-panel`): touch with the mouse, drag and pinch with a Magic Mouse or trackpad (or Option-drag),
   your Mac's keyboard as a hardware keyboard, Home / power / volume buttons, sound through the
   Mac's speakers, and a settings window for the battery level and charging.
-- Install your own unencrypted `.ipa` apps by dropping them on the window.
+- Install your own unencrypted `.ipa` apps by dropping them on the window, on every model.
 - All 49 built-in apps open, and the Home Screen has its wallpaper.
 - Say what you want done (0.11, beta, off until you agree to it): an assistant beside the device's window hears you, looks at the
   screen, taps and types, and answers aloud; change your mind or say "stop" while it works. It uses

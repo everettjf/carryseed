@@ -284,7 +284,9 @@ Carryseed devices and for jailbroken iPhones and iPads.
   hooks of system functions and Objective-C methods, the usual ones, do not.
 - RootHide: `tweak setup` and loose tweaks are for rootless. With RootHide, install packages
   in the package manager.
-- Apple Watch has no packages and no development commands.
+- Apple Watch, Apple Vision Pro, Apple TV and HomeView have no packages, so no tweaks and no
+  `exec sh=`: the packages are built for iOS. The other development commands (`push`, `pull`,
+  `exec`, `log`, `crash`) work there, on Apple Watch since 0.12.3.
 - On a device you develop on, SpringBoard's and apps' stderr and stdout go to files in the
   device instead of nowhere. Turn **Develop on this device** off for a device you do not
   develop on.

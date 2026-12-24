@@ -84,7 +84,8 @@ earlier) and without it (2026-07-28).
 | --- | --- |
 | `devices` | Lists your devices and which are running |
 | `start`, `stop` | Start a stopped device and wait until iOS is up; shut one down |
-| `install` | Install an .ipa file of this Mac on a running iPhone or iPad |
+| `install` | Install an .ipa file of this Mac on a running device |
+| `uninstall` | Remove an installed app and its data; the user is asked first |
 | `screen` | A picture of the screen, a frame number, which app is in front, and the text on it with where each piece is |
 | `tap`, `press` | Tap (`count=2`: a double tap), or touch and hold, a point or a piece of text |
 | `swipe`, `drag` | Move a finger across the screen; a drag picks something up first |

@@ -2778,19 +2778,17 @@ private final class Settings: NSObject {
             [NSGridCell.emptyContentView, NSStackView(views: [reveal, reset])],
         ]
         var general = rows
-        if vm.device.model.family != .watch {
-            // A device to develop on: the `carryseed` command, and an agent through it, may
-            // then reach inside this iOS (docs/tweak-development.md).
-            develop.state = vm.device.bool(forKey: GuestVM.developKey) ? .on : .off
-            develop.target = self
-            develop.action = #selector(changeDevelop)
-            develop.toolTip = "The carryseed command, and agents you let control devices, can put files into this \(vm.device.model.os), run programs in it as root, install tweaks and read its apps\u{2019} logs"
-            let note = NSTextField(wrappingLabelWithString: "For developing tweaks and apps (carryseed tweak, exec, push, log). Everything inside this device is then open to the command; the Mac is not. Applies on the next start.")
-            note.textColor = .secondaryLabelColor
-            note.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-            note.widthAnchor.constraint(equalToConstant: 295).isActive = true
-            general += [[NSTextField(labelWithString: "Developer:"), develop], [NSGridCell.emptyContentView, note]]
-        }
+        // A device to develop on: the `carryseed` command, and an agent through it, may
+        // then reach inside this iOS (docs/tweak-development.md).
+        develop.state = vm.device.bool(forKey: GuestVM.developKey) ? .on : .off
+        develop.target = self
+        develop.action = #selector(changeDevelop)
+        develop.toolTip = "The carryseed command, and agents you let control devices, can put files into this \(vm.device.model.os), run programs in it as root, install tweaks and read its apps\u{2019} logs"
+        let note = NSTextField(wrappingLabelWithString: "For developing tweaks and apps (carryseed tweak, exec, push, log). Everything inside this device is then open to the command; the Mac is not. Applies on the next start.")
+        note.textColor = .secondaryLabelColor
+        note.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        note.widthAnchor.constraint(equalToConstant: 295).isActive = true
+        general += [[NSTextField(labelWithString: "Developer:"), develop], [NSGridCell.emptyContentView, note]]
         tabs.addTab("General", symbol: "gearshape", content: grid(general), height: general.count > rows.count ? 446 : 360)
 
         slider.isContinuous = false
@@ -3813,6 +3811,7 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
                              family: model.family.rawValue, state: vm.active ? vm.state : "Stopped",
                              panelPort: on ? vm.ports[0] : nil, web: on ? vm.webPanelURL : nil,
                              turn: view.turn, front: window.isMainWindow, develop: vm.develops,
+                             packages: model.capabilities.packages,
                              relay: on ? vm.forwardSocket : nil)
     }
 
@@ -4922,7 +4921,7 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
             return vm.device.model.family == .tv
         case #selector(chooseApp): return vm.device.model.supportsAppInstall
         case #selector(showSnapshots(_:)): return vm.device.installed
-        case #selector(restartSpringBoard): return vm.device.model.supportsAppInstall && vm.webPanelURL != nil
+        case #selector(restartSpringBoard): return vm.device.model.capabilities.packages && vm.webPanelURL != nil
         default: break
         }
         return true
@@ -5267,7 +5266,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, HomeWindowDele
         let rest = (store?.devices ?? []).filter { device in !open.contains { $0.id == device.id } }.map {
             ControlDevice(id: $0.id, name: $0.name, model: $0.model.name, system: $0.model.os,
                           family: $0.model.family.rawValue, state: "Stopped", panelPort: nil, web: nil,
-                          turn: 0, front: false, develop: $0.bool(forKey: GuestVM.developKey))
+                          turn: 0, front: false, develop: $0.bool(forKey: GuestVM.developKey),
+                          packages: $0.model.capabilities.packages)
         }
         return (open + rest).sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
@@ -5564,8 +5564,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, HomeWindowDele
             }
             if item.tag == 0xea || item.tag == 0xe9 { item.isHidden = watch || tv }
         }
-        appsItem.submenu = watch || tv || home ? emptyApps : controller?.appsMenu ?? emptyApps
-        appsItem.isEnabled = controller != nil && !watch && !tv && !home
+        appsItem.submenu = controller?.appsMenu ?? emptyApps
+        appsItem.isEnabled = controller != nil
         if let controller { followSettings(controller) }
     }
 

@@ -1,0 +1,212 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Runs one list of checks on every device that runs in Carryseed, and prints what each can do.
+
+A device is expected to do everything on the list; what a system has no way to do is in NONE
+below, with the reason. See README.md."""
+import json
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+BUILD = Path(__file__).resolve().parents[2] / "build/devices"
+BUNDLE = "com.carryseed.check"
+# family: the build it takes, one of the system's apps, and a build it must refuse.
+KINDS = {
+    "phone": ("ios", "com.apple.Preferences", "tvos"), "pad": ("ios", "com.apple.Preferences", "watchos"),
+    "vision": ("visionos", "com.apple.Preferences", "tvos"), "tv": ("tvos", "com.apple.TVSettings", "ios"),
+    "home": ("tvos", "com.apple.mobilesafari", "ios"), "watch": ("watchos", "com.apple.NanoSettings", "ios"),
+}
+NONE = {
+    "type": {"watch": "the check has no text field there"},
+    "paste": {"watch": "watchOS has no pasteboard", "tv": "tvOS has no pasteboard", "home": "tvOS has no pasteboard"},
+    "turn": {"watch": "does not turn", "tv": "does not turn", "home": "does not turn", "vision": "does not turn"},
+    "iphone app": {f: "runs its own system's apps" for f in ("phone", "pad", "tv", "home", "watch")},
+}
+
+
+class Failed(Exception):
+    pass
+
+
+def carryseed(device, op, *args, timeout=400, ok=True):
+    run = subprocess.run(["carryseed", op, *([f"device={device}"] if device else []), *args],
+                         capture_output=True, text=True, timeout=timeout)
+    try:
+        answer = json.loads(run.stdout)
+    except ValueError:
+        raise Failed(f"{op}: {(run.stdout + run.stderr).strip()[:200]}")
+    if ok and not answer.get("ok"):
+        raise Failed(f"{op}: {answer.get('error')}")
+    return answer
+
+
+def texts(device):
+    return [t["text"] for t in carryseed(device, "screen", "image=false").get("texts", [])]
+
+
+def see(device, word, seconds=20):
+    end = time.time() + seconds
+    while True:
+        seen = texts(device)
+        if any(word in t for t in seen):
+            return
+        if time.time() > end:
+            raise Failed(f"no {word!r} on the screen: {seen[:6]}")
+        time.sleep(1)
+
+
+class Check:
+    def __init__(self, device):
+        self.id, self.family = device["id"], device["family"]
+        self.kind, self.own, self.other = KINDS[self.family]
+
+    def do(self, op, *args, **more):
+        return carryseed(self.id, op, *args, **more)
+
+    def press(self, word):
+        if self.family == "tv":
+            self.do("key", "name=return")
+        else:
+            self.do("tap", f"text={word}")
+
+    def check_system_app(self):
+        self.do("open", f"bundle={self.own}")
+        time.sleep(3)
+        if len(texts(self.id)) < 2:
+            raise Failed("nothing to read in it")
+
+    def check_refuses(self):
+        answer = self.do("install", f"file={BUILD / self.other}.ipa", ok=False)
+        if answer.get("ok") or "is made for" not in answer.get("error", ""):
+            raise Failed(f"an app of another system: {answer}")
+
+    def check_install(self):
+        self.do("install", f"file={BUILD / self.kind}.ipa")
+        self.do("open", f"bundle={BUNDLE}")
+        time.sleep(3)
+        if "Update Location" in texts(self.id):  # a HomeView's own question, once
+            self.do("tap", "text=Don't Update")
+        see(self.id, "Checking")
+
+    def logged(self, words):
+        """What the app got, by its log: the text recognition can misread small or mixed text."""
+        for _ in range(8):
+            lines = self.do("log", f"bundle={BUNDLE}")["lines"]
+            if any(("CarryseedCheck " + words).lower() in line.lower() for line in lines):
+                return
+            time.sleep(1)
+        raise Failed(f"the app did not see it: {[line[-60:] for line in lines[-3:]]}")
+
+    def check_touch(self):
+        if self.family == "tv":
+            self.do("key", "name=up")  # (from the text field, where the focus begins)
+        self.press("Press me")
+        self.logged("pressed")
+
+    def field(self):
+        if self.family == "tv":
+            self.do("key", "name=down")
+            self.do("key", "name=return")
+            time.sleep(3)
+        else:
+            self.do("tap", "text=Write here")
+
+    def check_type(self):
+        self.field()
+        self.do("type", "text=quick fox")
+        self.logged("text quick fox")
+
+    def check_paste(self):
+        self.do("type", "text= 你好", "paste=true")
+        self.logged("text quick fox 你好")
+
+    def check_turn(self):
+        try:
+            for way in ("left", "right"):
+                self.do("rotate", f"to={way}")
+                see(self.id, "Checking", 10)  # (upside down or sideways it does not read)
+                size = self.do("screen", "image=false", "text=false")
+                if size.get("width", 0) <= size.get("height", 0):
+                    raise Failed(f"{way}: the picture is not wide")
+        finally:
+            self.do("rotate", "to=portrait")
+
+    def check_files(self):
+        self.do("push", f"file={BUILD / self.kind}.tool", "path=/private/var/mobile/check-tool", "mode=755")
+        with tempfile.TemporaryDirectory() as folder:
+            self.do("pull", "path=/private/var/mobile/check-tool", f"file={folder}/back")
+            if Path(folder, "back").read_bytes() != (BUILD / f"{self.kind}.tool").read_bytes():
+                raise Failed("it came back different")
+
+    def check_program(self):
+        run = subprocess.run(["carryseed", "exec", f"device={self.id}", "--", "/private/var/mobile/check-tool", "works"],
+                             capture_output=True, text=True, timeout=100)
+        if "check-tool Darwin" not in run.stdout or "works" not in run.stdout:
+            raise Failed((run.stdout + run.stderr).strip()[:200])
+
+    def check_home_log(self):
+        if not self.do("log", "lines=1").get("started"):
+            raise Failed("nothing kept")
+
+    def check_iphone_app(self):
+        self.do("uninstall", f"bundle={BUNDLE}")
+        self.do("install", f"file={BUILD}/ios.ipa")
+        self.do("open", f"bundle={BUNDLE}")
+        try:
+            see(self.id, "Checking", 10)
+        except Failed:  # (KNOWN-ISSUES: opened right after its install, now and then without a window)
+            self.do("open", f"bundle={BUNDLE}")
+            see(self.id, "Checking")
+            print("       (its window came only when opened again)")
+
+    def check_uninstall(self):
+        self.do("uninstall", f"bundle={BUNDLE}")
+        if any(a["bundle"] == BUNDLE for a in self.do("apps")["apps"]):
+            raise Failed("still listed")
+
+    def check_home(self):
+        self.do("key", "name=home")
+        time.sleep(2)
+        if "Checking" in texts(self.id):
+            raise Failed("the app is still in front")
+
+
+ORDER = ["system app", "refuses", "install", "touch", "type", "paste", "turn", "files",
+         "program", "home log", "home", "iphone app", "uninstall"]
+
+
+def main():
+    wanted = sys.argv[1:]
+    devices = [d for d in carryseed(None, "devices")["devices"] if d.get("running")
+               and (not wanted or d["name"] in wanted or d["id"] in wanted)]
+    if not devices or not (BUILD / "ios.ipa").exists():
+        sys.exit("Start the devices to check in Carryseed, and run tests/devices/build.sh first.")
+    failed = 0
+    for device in devices:
+        check = Check(device)
+        print(f"== {device['name']} ({device['model']}, {device['system']})", flush=True)
+        before = {c.get("file") for c in check.do("crash", "action=list").get("reports", [])}
+        for name in ORDER:
+            why = NONE.get(name, {}).get(check.family)
+            if why:
+                print(f"  -    {name}: {why}")
+                continue
+            try:
+                getattr(check, "check_" + name.replace(" ", "_"))()
+                print(f"  ok   {name}", flush=True)
+            except (Failed, subprocess.TimeoutExpired, KeyError) as e:
+                failed += 1
+                print(f"  FAIL {name}: {e}", flush=True)
+        for report in check.do("crash", "action=list").get("reports", []):
+            if report.get("file") not in before:
+                failed += 1
+                print(f"  FAIL crashed meanwhile: {report.get('process')} ({report.get('file')})")
+    print("all passed" if not failed else f"{failed} failed")
+    sys.exit(bool(failed))
+
+
+if __name__ == "__main__":
+    main()

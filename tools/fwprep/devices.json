@@ -112,7 +112,7 @@
    "panel": {"width": 1206, "height": 2622, "ppi": 460, "scale": 3},
    "firstStart": {"downloadGB": 12, "diskGB": 36},
    "memoryMB": 0,
-   "capabilities": {"rotation": true, "camera": true, "appInstall": true, "packages": false, "homeSwipe": false}
+   "capabilities": {"rotation": true, "camera": true, "appInstall": true, "packages": true, "homeSwipe": false}
   },
   {
    "identifier": "iPhone19,3",
@@ -237,7 +237,7 @@
    "panel": {"width": 352, "height": 430, "ppi": 326, "scale": 2},
    "firstStart": {"downloadGB": 5, "diskGB": 18},
    "memoryMB": 4096,
-   "capabilities": {"rotation": false, "camera": false, "appInstall": false, "packages": false, "homeSwipe": false}
+   "capabilities": {"rotation": false, "camera": false, "appInstall": true, "packages": false, "homeSwipe": false}
   },
   {
    "identifier": "RealityDevice14,1",
@@ -260,7 +260,7 @@
    "panel": {"width": 2560, "height": 1440, "ppi": 288, "scale": 2},
    "firstStart": {"downloadGB": 12, "diskGB": 40},
    "memoryMB": 8192,
-   "capabilities": {"rotation": false, "camera": false, "appInstall": false, "packages": false, "homeSwipe": false}
+   "capabilities": {"rotation": false, "camera": false, "appInstall": true, "packages": false, "homeSwipe": false}
   },
   {
    "identifier": "AppleTV14,1",
@@ -283,7 +283,7 @@
    "panel": {"width": 3840, "height": 2160, "ppi": 160, "scale": 2},
    "firstStart": {"downloadGB": 5, "diskGB": 30},
    "memoryMB": 0,
-   "capabilities": {"rotation": false, "camera": false, "appInstall": false, "packages": false, "homeSwipe": false}
+   "capabilities": {"rotation": false, "camera": false, "appInstall": true, "packages": false, "homeSwipe": false}
   },
   {
    "identifier": "HomeAccessory17,1",
@@ -306,7 +306,7 @@
    "panel": {"width": 1088, "height": 1088, "ppi": 220, "scale": 2},
    "firstStart": {"downloadGB": 7, "diskGB": 30},
    "memoryMB": 0,
-   "capabilities": {"rotation": false, "camera": false, "appInstall": false, "packages": false, "homeSwipe": true}
+   "capabilities": {"rotation": false, "camera": false, "appInstall": true, "packages": false, "homeSwipe": true}
   }
  ]
 }

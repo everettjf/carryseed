@@ -15,7 +15,7 @@
 
 import Foundation
 
-let serverVersion = "0.12.2"
+let serverVersion = "0.12.3"
 
 var socketPath: String {
     if let path = ProcessInfo.processInfo.environment["CARRYSEED_CONTROL_SOCKET"], !path.isEmpty { return path }
@@ -93,7 +93,7 @@ func tool(_ name: String, _ title: String, _ description: String, _ properties: 
           required: [String] = [], readOnly: Bool = false) -> [String: Any] {
     var all = properties
     if name != "devices" { all["device"] = deviceProperty }
-    if ["tap", "press", "swipe", "drag", "type", "key", "open", "install"].contains(name) { all["risk"] = riskProperty }
+    if ["tap", "press", "swipe", "drag", "type", "key", "open", "install", "uninstall"].contains(name) { all["risk"] = riskProperty }
     return [
         "name": name, "title": title, "description": description,
         "inputSchema": ["type": "object", "properties": all, "required": required] as [String: Any],
@@ -165,8 +165,10 @@ let tools: [[String: Any]] = [
          ["action": ["type": "string", "enum": ["list", "save", "restore", "delete"]] as [String: Any],
           "name": ["type": "string", "description": "The snapshot's name (or, for restore and delete, its id). For save: what it is of, for example \"before the tweak\"."] as [String: Any]],
          required: ["action"]),
-    tool("install", "Install an app", "Install an .ipa file of this Mac on a running iPhone or iPad, and answer with the app's bundle identifier for `open`. Apps from the App Store, which are encrypted, do not run.",
+    tool("install", "Install an app", "Install an .ipa file of this Mac on a running device, and answer with the app's bundle identifier for `open`. Apps from the App Store, which are encrypted, do not run. The app must be made for the device's system: an iPhone app goes on iPhones, iPads and Apple Vision Pro; Apple TV and HomeView take tvOS apps, Apple Watch watchOS apps.",
          ["file": ["type": "string", "description": "The .ipa file's path on this Mac."] as [String: Any]], required: ["file"]),
+    tool("uninstall", "Uninstall an app", "Remove an app that was installed (not one of the system's own), with its data. The user is asked first.",
+         ["bundle": ["type": "string", "description": "The app's bundle identifier, from `apps` or `install`."] as [String: Any]], required: ["bundle"]),
     tool("apps", "List apps", "The apps on a running device: name, bundle identifier, and whether it is iOS's own or installed.", readOnly: true),
     tool("wait", "Wait for text", "Wait until a piece of text is on the screen (or, with gone, no longer on it), then answer with the frame number and where the text is. Fails after the timeout.",
          ["text": ["type": "string", "description": "The text to wait for."] as [String: Any],
@@ -426,7 +428,8 @@ func usage() -> Never {
       open bundle=BUNDLE
       start [device=NAME] [timeout=SECONDS]     start a stopped device, wait for its Home Screen
       stop [device=NAME]                        shut a device down
-      install file=APP.ipa                      install an app on a running iPhone or iPad
+      install file=APP.ipa                      install an app on a running device
+      uninstall bundle=BUNDLE                   remove an installed app and its data (the user is asked)
       snapshot save [name=NAME]                 keep the whole device as it is, running or not
       snapshot list                             its snapshots, the tree they make (`parent`)
       snapshot restore name=NAME                go back to one; what is there now is saved first

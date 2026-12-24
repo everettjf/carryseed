@@ -347,5 +347,7 @@ fi
 # development requests (web-panel.py), and ikernel keeps what SpringBoard and apps print.
 # The logs are of one start: the ones of the start before go.
 rm -rf "$ROOT_DIR/private/var/idroid/logs" "$ROOT_DIR/private/var/idroid/safe-mode-reset"
+# (On a first start nothing has made the folder yet when the Home Screen starts.)
+mkdir -p "$ROOT_DIR/private/var/idroid"
 case ",${IDROID_PACKAGES:-}," in *,develop,*) PACKAGE_ARGS+=(--develop) ;; esac
 exec ikernel "${KERNEL_ARGS[@]}" "${BOOT_ARGS[@]}" "${PACKAGE_ARGS[@]}" ${IDROID_ARGS:-} /sbin/launchd

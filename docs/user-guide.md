@@ -74,7 +74,7 @@ models you can add; each says what its first start downloads:
 | Model | System | Notes |
 | --- | --- | --- |
 | iPhone 14 | iOS 27.2.1 | Any Apple silicon Mac. Camera, rotation, packages and tweaks. |
-| iPhone 18 Pro | iOS 27.2.1 | Any Apple silicon Mac; best on an M5 or later (see below). 1206×2622. Camera. No packages. |
+| iPhone 18 Pro | iOS 27.2.1 | Any Apple silicon Mac; best on an M5 or later (see below). 1206×2622. Camera, rotation, packages and tweaks (since 0.12.3). |
 | iPhone Duo | iOS 27.2.1 | Any Apple silicon Mac; best on an M5 or later. Folds and unfolds (see below). Camera on the outer screen. |
 | iPad mini | iPadOS 27.2.1 | Any Apple silicon Mac. 6th generation, Wi-Fi. |
 | iPad Air | iPadOS 27.2.1 | Any Apple silicon Mac. 11-inch (M4), Wi-Fi, 1640×2360. |
@@ -185,8 +185,8 @@ one end to the other. Apps' windows and the Home View float in it.
 
 Apps open as windows side by side, and Safari reaches the web. Agents drive a
 Vision Pro as they do an iPhone (`open`, `tap`, `type`), and its Settings has
-**Develop on this device** too. It has no packages or tweaks, and apps cannot
-be installed on it; see [KNOWN-ISSUES.md](../KNOWN-ISSUES.md#carryseed-on-the-mac).
+**Develop on this device** too. Apps can be [installed](#install-an-app) on it since 0.12.3:
+ones made for visionOS, and iPhone and iPad apps. It has no packages or tweaks; see [KNOWN-ISSUES.md](../KNOWN-ISSUES.md#carryseed-on-the-mac).
 
 ### Apple TV
 
@@ -209,8 +209,8 @@ television, 3840×2160.
 Agents drive it with keys (`key name=left`, `right`, `up`, `down`, `return`,
 `escape`, `home`, `play_pause`; `home count=2` for the app switcher and `home duration=1`
 for Control Center), `open` for apps, and `type` for text fields. It has no Apple
-Account, no App Store, no packages or tweaks, and apps cannot be installed on
-it; see [KNOWN-ISSUES.md](../KNOWN-ISSUES.md#carryseed-on-the-mac).
+Account, no App Store and no packages or tweaks. Apps made for tvOS can be
+[installed](#install-an-app) since 0.12.3; see [KNOWN-ISSUES.md](../KNOWN-ISSUES.md#carryseed-on-the-mac).
 
 ### Apple HomeView
 
@@ -225,7 +225,7 @@ the mouse is the finger, as on an iPhone:
 
 It is a HomeView of nobody's: with no Apple Account, no iPhone beside it and no
 Home, the apps that need one stop at the page that says so. It has no packages or
-tweaks, and apps cannot be installed on it; see
+tweaks. Apps made for tvOS can be [installed](#install-an-app) since 0.12.3; see
 [KNOWN-ISSUES.md](../KNOWN-ISSUES.md#carryseed-on-the-mac).
 
 ### iPhone Duo
@@ -372,6 +372,15 @@ before installing anything.
   open the files with Carryseed from Finder. Several install one after another; the window shows
   which one is installing ("2 of 3") and lists any that failed, with the reason.
 - Installing an app that is already installed updates it and keeps its data.
+- Every model takes apps (Apple Watch, Apple Vision Pro, Apple TV and HomeView since 0.12.3). The
+  app must be made for the device's system, or Carryseed says which one it is for:
+
+  | Device | Apps made for |
+  | --- | --- |
+  | iPhone, iPad | iOS and iPadOS |
+  | Apple Vision Pro | visionOS, iOS and iPadOS |
+  | Apple TV, Apple HomeView | tvOS |
+  | Apple Watch | watchOS (an app of its own, not one inside an iPhone app) |
 
 The new icon appears on the Home Screen when installation finishes. The **Apps** menu lists the
 apps you installed: open one, or uninstall it (the app and its data are removed). `guest/hello` is a minimal

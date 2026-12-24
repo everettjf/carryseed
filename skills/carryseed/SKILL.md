@@ -80,6 +80,7 @@ Devices and their apps:
 carryseed start device=NAME           # start a stopped device; answers when iOS is up
 carryseed stop                        # shut it down (what is on it is kept)
 carryseed install file=/path/App.ipa  # install an app; answers with its bundle identifier
+carryseed uninstall bundle=BUNDLE    # remove an installed app and its data; the user is asked
 ```
 
 Snapshots (Carryseed 0.12): the whole device, its apps, files, settings and tweaks, as it is now.
@@ -138,7 +139,8 @@ Where several devices are running, add `device=NAME` (or the id) to every comman
   other text in whole (which replaces what was on the device's pasteboard). If plain text
   comes out in another script, the device's keyboard is set to another language: delete it and
   type again with `paste=true`. On Apple Watch only plain English text can be typed.
-- `install` takes an .ipa file that is not encrypted: an app built for a device or one
+- `install` takes an .ipa file made for the device's system (iPhone apps also go on an Apple
+  Vision Pro; Apple TV and HomeView take tvOS apps) and not encrypted: an app built for a device or one
   decrypted elsewhere. Apps downloaded from the App Store do not run. Simulator builds do not
   either.
 - A screen that keeps moving (video, a game) makes actions answer after a few seconds with
@@ -147,7 +149,7 @@ Where several devices are running, add `device=NAME` (or the id) to every comman
   in to an Apple Account.
 - On an Apple Vision Pro a `tap` is a look and a pinch: it lands on what is at that point, as on
   an iPhone. Apps open as floating windows, several at a time; `key name=home` brings the Home
-  View up in front of them. It has no packages, tweaks or app installs.
+  View up in front of them. It has no packages or tweaks.
 - An Apple TV has no touch: move its focus with `key name=left|right|up|down`, choose with
   `key name=return`, go back with `key name=escape` (the remote's Back) and to the Home Screen
   with `key name=home` (the remote's TV button); `key name=home count=2` shows the app
@@ -155,11 +157,10 @@ Where several devices are running, add `device=NAME` (or the id) to every comman
   remote's Play/Pause. `open bundle=...` opens an app; `tap` and `swipe` do nothing useful
   there. Read the screen after each key to see where the focus is (the focused item is drawn
   larger and lighter). `type` types into a focused text field, plain English text only. It
-  has no packages, tweaks or app installs.
+  has no packages or tweaks.
 
 - An Apple HomeView has a square touch screen: `tap` and `swipe` work as on an iPhone, and
-  `key name=home` opens its apps, which scroll up and down. It has no packages, tweaks or app
-  installs, and `type` types plain English text only.
+  `key name=home` opens its apps, which scroll up and down. It has no packages or tweaks, and `type` types plain English text only.
 
 ## Developing a tweak
 

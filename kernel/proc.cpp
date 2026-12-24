@@ -686,9 +686,20 @@ void exec_image(const char* path_in, const char* const* argv_in, const char* con
     // made to: with OS_ACTIVITY_DT_MODE a thread that logs composes its message in the
     // process, which takes dyld's lock, and a tweak whose constructor waits for such a
     // thread (CoreMotion's, in Graviboard 0.1.4) never returns, SpringBoard with it.
-    if (g_develop && is_tweak_target(path_buf)) {
+    // The other systems' Home Screens too, by the names the panel asks for (HOME_APPS there).
+    auto home_screen_name = [](const char* p) -> const char* {
+      static constexpr const char* kHome[] = {"PineBoard", "BreadBoard", "SurfBoard", "Carousel"};
+      if (strncmp(p, "/System/Library/CoreServices/", 29) != 0) return nullptr;
+      const char* base = strrchr(p, '/') + 1;
+      for (const char* name : kHome)
+        if (strcmp(base, name) == 0) return name;
+      return nullptr;
+    };
+    const char* home_screen = g_develop ? home_screen_name(path_buf) : nullptr;
+    if (g_develop && (home_screen || is_tweak_target(path_buf))) {
       char exe_hp[path::kMax], id[256] = {}, dir_hp[path::kMax];
       if (is_springboard) snprintf(id, sizeof id, "com.apple.springboard");
+      else if (home_screen) snprintf(id, sizeof id, "com.apple.%s", home_screen);
       else if (path::resolve(path_buf, true, exe_hp) != 0 || !bundle::executable_bundle_id(exe_hp, id, sizeof id)) id[0] = 0;
       bool plain = id[0] != 0;
       for (const char* p = id; *p && plain; ++p)

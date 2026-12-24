@@ -558,6 +558,10 @@ DATA = Path("/data")
 MAX_UPLOAD = 4 * 1024**3
 
 
+class OtherSystem(ValueError):
+    """The app is made for a system the device does not run."""
+
+
 class EncryptedIPA(ValueError):
     """The guest cannot launch App Store-encrypted code."""
 
@@ -649,7 +653,36 @@ def _check_encryption(app, executable):
                 raise EncryptedIPA(path.relative_to(app))
 
 
-def extract_ipa(source, out: Path):
+# The systems by SystemVersion.plist's ProductName, and the platforms (CFBundleSupportedPlatforms)
+# whose apps each runs: visionOS runs iPhone and iPad apps too.
+SYSTEMS = {"iPhone OS": ("iOS", {"iPhoneOS"}), "Watch OS": ("watchOS", {"WatchOS"}),
+           "Apple TVOS": ("tvOS", {"AppleTVOS"}), "xrOS": ("visionOS", {"XROS", "iPhoneOS"})}
+PLATFORMS = {"iPhoneOS": "iOS", "WatchOS": "watchOS", "AppleTVOS": "tvOS", "XROS": "visionOS",
+             "MacOSX": "macOS"}
+
+
+def guest_system(root=None):
+    root = Path(root or DATA / "root")
+    return (_plist(root / "System/Library/CoreServices/SystemVersion.plist") or {}).get("ProductName")
+
+
+def _check_system(app, metadata, system):
+    """An app made for another system installs and then never opens: say so before. One that
+    does not name its platforms, or a system not known here, is left to the guest."""
+    name, runs = SYSTEMS.get("xrOS" if system == "visionOS" else system, (None, None))
+    platforms = metadata.get("CFBundleSupportedPlatforms")
+    if not name or not isinstance(platforms, list) or not platforms:
+        return
+    platforms = [p for p in platforms if isinstance(p, str)]
+    if not platforms or runs.intersection(platforms):
+        return
+    if all(p.endswith("Simulator") for p in platforms):
+        raise OtherSystem(f"{app.name} is a build for Xcode's Simulator. Build it for a device.")
+    made = " and ".join(PLATFORMS.get(p, p) for p in platforms)
+    raise OtherSystem(f"{app.name} is made for {made}, and this device runs {name}.")
+
+
+def extract_ipa(source, out: Path, system=None):
     """Extract into an empty staging directory. Never write through archive links."""
     links = []
     with zipfile.ZipFile(source) as archive:
@@ -698,7 +731,7 @@ def extract_ipa(source, out: Path):
             pass
         dest.unlink()
 
-    bundle = executable = None
+    bundle = executable = metadata = None
     try:
         with (app / "Info.plist").open("rb") as f:
             metadata = plistlib.load(f)
@@ -709,6 +742,8 @@ def extract_ipa(source, out: Path):
     except (OSError, ValueError, plistlib.InvalidFileException, ExpatError):
         pass  # The guest validates the bundle and reports any installation error.
     _check_encryption(app, executable)
+    if isinstance(metadata, dict):
+        _check_system(app, metadata, system or guest_system())
     return app.name, bundle
 
 
@@ -2359,7 +2394,7 @@ def make_handler(bridge: PanelBridge, battery: Battery, location: "Location" = N
                         remaining -= len(chunk)
                     upload.seek(0)
                     result = queue_ipa(upload, size)
-            except EncryptedIPA as e:
+            except (EncryptedIPA, OtherSystem) as e:
                 self._json({"error": str(e)}, HTTPStatus.BAD_REQUEST)
                 return
             except (ValueError, zipfile.BadZipFile, RuntimeError, EOFError, zlib.error,

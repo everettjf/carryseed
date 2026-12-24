@@ -937,6 +937,27 @@ GitHub 现状（2026-12-20）：没有开着的 issue、PR 和讨论；最近 12
 - [ ] 之后：让 AI 写 tweak（说出想改什么，AI 写、装、看效果、再改）；动手前先存快照。
 - 不做：Apple 账号登录。上游也没有做成，缺的是硬件认证，伪造它属于绕过保护。
 
+**接下来的版本（2026-12-23 逐台实测能力之后重排；与上面的顺序不同处以这里为准）**
+
+原则：同一种能力默认每台设备都开；要关必须实测过做不到，并在表里写明原因。以前是反过来的，"没试过"被写成了"不支持"（iPhone Duo 装不了 IPA 就是这样）。
+实测办法：临时把 `devices.json` 的开关全打开。装 App 在四台上都成了，只是自己做的最小测试 App，没试第三方的。
+
+| 能力 | 实测结果 |
+| --- | --- |
+| 装 App | Vision Pro（visionOS 版和 iPhone 版都行）、Apple TV、HomeView、Apple Watch 都能装能开，现在被关着 |
+| tweak | iPhone 18 Pro：Irisin 能开，ElleKit 和 LockText 装上并生效，现在被关着。iPad Air 也通过了 |
+| 开发命令 | Apple Watch：push、pull 可用，日志是空的，exec 没有结论（拿来试的程序不会自己退出） |
+| 横屏 | iPhone Duo：窗口会转，iOS 不跟着转，不能只开开关 |
+| 没测 | Vision Pro 的相机；手表、Apple TV、HomeView 的剪贴板；18 Pro 和 Duo 的 RootHide |
+
+- [x] 0.12.3（build 133，2026-12-23）能力对齐：手表、Vision Pro、Apple TV、HomeView 能装 App，18 Pro 能用软件包和 tweak，手表有开发命令；给错系统的 App 会说明；新增 `uninstall`；`tests/devices/check.py` 在每种机型上跑同一张清单。RootHide 在 18 Pro 和 Duo 上能装好并进 shell（tweak 没试）。剪贴板：watchOS 和 tvOS 没有这个功能；Vision Pro 的应用拿不到相机画面，不做。
+- [ ] 0.12.4 iPhone Duo 横屏（原始加速度计和陀螺仪也没有数据，可能是同一个原因，待查）；手表的播客、闹钟、计时器。
+- [ ] 0.12.5 稳：按需挑上游的内核修正（坏指针返回 EFAULT 等）和固件准备的加固；复制的设备有自己的序列号。
+- [ ] 0.13 让 AI 写 tweak：由用户自己的编程助手（Claude Code、agy、Codex）通过 `carryseed` 命令来做，动手前先存快照；不依赖 Codex 额度。
+- [ ] 0.14 App 开发：一条命令编译、安装、打开、看日志；断点调试先探路。
+- [ ] 0.15 Wi-Fi 显示已连接；Mac 和 iOS 互传文件。
+- [ ] 1.0 稳定版：不加新功能，全部设备过一遍清单。
+
 **风险和怎么先排除**
 
 - 文字输入做不出整段输入：退路是逐键输入（已有），慢但能用；中文要先确认。动手的第一周先做这项探查。

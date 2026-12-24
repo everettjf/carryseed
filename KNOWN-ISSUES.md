@@ -54,6 +54,11 @@ the screen for one without wide color, and Journal's pictures exist in wide colo
 Duo was marked as a model that takes no apps, though its iOS installs them. Fixed in 0.12.2; before
 it, `carryseed install file=…` works ([docs/agents.md](docs/agents.md)).
 
+**Apps could not be installed on an Apple Watch, Apple Vision Pro, Apple TV or HomeView**, nor
+packages and tweaks on an iPhone 18 Pro, though all of it works there: nobody had tried, and the
+table said no. Fixed in 0.12.3. One list of checks now runs on every model before a release
+([tests/devices](tests/devices/README.md)). Tried with small apps made for it, not with others'.
+
 **Every app closed at once on an Apple Vision Pro** after some twenty of them had been opened.
 Fixed in 0.12.2: the display server asked for a drawing the Mac's Metal refuses, and ended.
 
@@ -131,7 +136,9 @@ Also known:
   Get Started, which did not react without the network, starts a session. Until 0.10.31
   `makod` aborted at launch (it finds none of the headset's hardware it drives) and was
   started again about every ten seconds, each time leaving a crash report; it is now off, as
-  `realitycamerad` is. Still: it has no packages, tweaks or app installs; it is tried on an M6
+  `realitycamerad` is. Apps can be installed since
+  0.12.3 (visionOS, iPhone and iPad ones); an iPhone app opened right after its install now and
+  then shows no window until it is opened again. Still: it has no packages or tweaks; it is tried on an M6
   only so far; and the lights among its Environments
   (Morning Light, the Seasons) show nothing: they tint the room around you, and there is no
   picture of one here. The places (White Sands, Mount Hood and the others) open since 0.10.36, as
@@ -149,7 +156,7 @@ Also known:
   Apple TV app (tvOS's TV Button setting; Home Screen is now the default). Apps that need an
   Apple Account or Apple's services (Apple TV, Music, Arcade, Fitness, App Store, Computers)
   stop at their welcome or sign-in screen or say they cannot connect. It has
-  no Apple Account, App Store, packages, tweaks or app installs, no HDMI television's
+  no Apple Account, App Store, packages or tweaks (apps can be installed since 0.12.3), no HDMI television's
   settings (Match Frame Rate and the like do nothing), and it is tried on an M6 only so far.
   Until 0.10.35 Photos' and Podcasts' tiles on the Home Screen were black while they had the
   focus: tvOS draws those two live, with a part of iOS that Carryseed kept off the GPU.
@@ -166,7 +173,7 @@ Also known:
   Safari loads pages; Calendar, Timers, Alarms, World Clock, Settings and Soundscapes work. Until
   0.10.41 only timers and alarms were heard: Soundscapes was silent, and a video in Safari stayed
   on its first picture. It has no
-  Apple Account, packages, tweaks or app installs, and is tried on an M6 only so far.
+  Apple Account, packages or tweaks (tvOS apps can be installed since 0.12.3), and is tried on an M6 only so far.
 - An iPhone Duo (since 0.6.6) folds and unfolds since 0.8.5 (Device > Unfold, or the button at
   the top of its window): the hinge, the inner screen and its touches are there, and the
   window takes the shape of the screen in use. Since 0.8.7 the hinge also stays anywhere in
@@ -324,8 +331,8 @@ Also known:
   "illegal instruction" in the device's log. On an M5 the system's cryptography library is
   slower than on an M6: it checks its own code, so its instructions are done one at a time. Their cameras work since 0.8.6 (this generation's iOS has
   Apple's capture plug-in inside its shared cache, which was loaded in place of Carryseed's;
-  one set up before gets the camera the next time it starts). They have no packages: Sileo opened on the iPhone
-  18 Pro, but loading a tweak there is not verified. Until 0.10.50 the search service crashed
+  one set up before gets the camera the next time it starts). The iPhone Duo
+  has packages since 0.9, the iPhone 18 Pro since 0.12.3 (Irisin opens and a tweak loads). Until 0.10.50 the search service crashed
   repeatedly during their first start.
 - Since 0.8.12 New Device has a Location for the device's disk, and since 0.8.13 **Move…**
   takes a device you have to another place. Only APFS volumes are taken. A device's settings

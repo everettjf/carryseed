@@ -36,6 +36,8 @@ struct ControlDevice {
     let front: Bool
     /// Its user develops on it (Settings > General > Develop on this device).
     var develop = false
+    /// The model takes packages and tweaks (its capabilities in devices.json).
+    var packages = true
     /// The socket of its relay for forwards, while it runs (GuestVM.forwardSocket).
     var relay: String? = nil
 }
@@ -733,7 +735,7 @@ final class ControlService: @unchecked Sendable {
                 return entry
             }
             return ["records": all, "on": AssistantRecord.enabled]
-        case "tap", "press", "swipe", "drag", "type", "key", "open", "rotate", "hinge", "tilt", "shake", "crown", "start", "stop", "install":
+        case "tap", "press", "swipe", "drag", "type", "key", "open", "rotate", "hinge", "tilt", "shake", "crown", "start", "stop", "install", "uninstall":
             guard Self.actions else {
                 throw ControlError(message: "Agents may look but not act: turn on \"Let agents control devices\" in Carryseed's Settings > Agents.")
             }
@@ -741,7 +743,7 @@ final class ControlService: @unchecked Sendable {
             lock.lock()
             agentActed = ProcessInfo.processInfo.systemUptime
             lock.unlock()
-            let answer = try alone(request) { try ["start", "stop", "install"].contains(op) ? manage(op, $0) : act(op, $0) }
+            let answer = try alone(request) { try ["start", "stop", "install", "uninstall"].contains(op) ? manage(op, $0) : act(op, $0) }
             log(op, request, answer)
             return answer
         case "talk" where Self.forced != nil:  // tests: the assistant's voice
@@ -1015,9 +1017,34 @@ final class ControlService: @unchecked Sendable {
                 Thread.sleep(forTimeInterval: 0.5)
             }
             throw ControlError(message: "\(device.name) is still shutting down.")
+        case "uninstall":
+            return try uninstall(request)
         default:
             return try install(request)
         }
+    }
+
+    /// Removes an app the user (or an agent) installed, with its data, as Apps > Uninstall does.
+    /// The user is asked first, by the word, unless they turned the questions off.
+    private func uninstall(_ request: [String: Any]) throws -> [String: Any] {
+        let device = try device(request)
+        guard let bundle = request["bundle"] as? String, !bundle.isEmpty else { throw ControlError(message: "`uninstall` needs \"bundle\": the app's bundle identifier (`apps` lists them).") }
+        func installed() throws -> [String: Any]? {
+            (try fetch(device, "api/tweak-apps")["apps"] as? [[String: Any]] ?? []).first { $0["bundle"] as? String == bundle }
+        }
+        guard let app = try installed(), app["kind"] as? String == "installed" else {
+            throw ControlError(message: "\(bundle) is not an app installed on \(device.name) (those of the system's own stay).")
+        }
+        let name = app["name"] as? String ?? bundle
+        try permit(device, "uninstall \(name), with its data,", request, label: "Uninstall \(name)")
+        show(device, ControlMark(text: "Uninstall \(name)", from: nil, to: nil))
+        _ = try fetch(device, "api/uninstall", post: ["bundle": bundle])
+        let deadline = ProcessInfo.processInfo.systemUptime + 60
+        while ProcessInfo.processInfo.systemUptime < deadline {
+            if try installed() == nil { return ["device": device.id, "bundle": bundle, "state": "uninstalled"] }
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+        throw ControlError(message: "\(name) was not uninstalled within a minute.")
     }
 
     /// Installs an .ipa file of this Mac on a running device, as dropping it on the window does.
@@ -1027,7 +1054,6 @@ final class ControlService: @unchecked Sendable {
         let file = URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
         guard file.pathExtension.lowercased() == "ipa" else { throw ControlError(message: "`install` takes an .ipa file.") }
         guard FileManager.default.isReadableFile(atPath: file.path) else { throw ControlError(message: "Cannot read \(file.path).") }
-        guard !Self.notIOS.contains(device.family) else { throw ControlError(message: "Apps cannot be installed on \(device.name).") }
         guard let base = device.web else { throw ControlError(message: "\(device.name) is not running: `start` it first.") }
         try permit(device, "install \(file.lastPathComponent)", request, label: nil)
         show(device, ControlMark(text: "Install \(file.lastPathComponent)", from: nil, to: nil))
@@ -1153,7 +1179,6 @@ final class ControlService: @unchecked Sendable {
 
     private func developing(_ op: String, _ request: [String: Any]) throws -> [String: Any] {
         let device = try device(request)
-        guard device.family != "watch" || Self.developForced else { throw ControlError(message: "\(device.name) has no development commands.") }
         guard device.develop || Self.developForced else {
             throw ControlError(message: "\(device.name) is not a device to develop on: the user turns on \"Develop on this device\" in its Settings > General in Carryseed, then restarts it.")
         }
@@ -1245,6 +1270,7 @@ final class ControlService: @unchecked Sendable {
                 throw ControlError(message: "`crash` takes list or show.")
             }
         default:  // tweak
+            guard device.packages else { throw ControlError(message: "\(device.name) takes no tweaks: there are no packages for \(device.system).") }
             let action = request["action"] as? String ?? (request["file"] != nil ? "install" : "list")
             switch action {
             case "list":
