@@ -45,7 +45,8 @@ if "$WATCH" || "$VISION" || "$TV"; then NO_IOS_HELPERS=true; fi
 if [ -f "$ROOT_DIR/.system-volume" ]; then
   identity="$ROOT_DIR/System/Library/Caches/idroid/identity"
   installed=iPhone14,7
-  if [ -f "$identity" ]; then installed="$(sed -n 's/^machine=//p' "$identity")"; fi
+  # (The iPhone 14's identity names no machine: it is there for the device's own serial number.)
+  if grep -q '^machine=' "$identity" 2>/dev/null; then installed="$(sed -n 's/^machine=//p' "$identity")"; fi
   if [ "$installed" != "$DEVICE" ]; then
     echo "Disk contains $installed, expected $DEVICE" >&2
     exit 1

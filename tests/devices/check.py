@@ -179,6 +179,11 @@ class Check:
         if any(a["bundle"] == BUNDLE for a in self.do("apps")["apps"]):
             raise Failed("still listed")
 
+    def check_restart(self):
+        self.do("stop")
+        self.do("start", "timeout=600", timeout=700)
+        self.check_system_app()
+
     def check_home(self):
         self.do("key", "name=home")
         time.sleep(2)
@@ -187,7 +192,7 @@ class Check:
 
 
 ORDER = ["system app", "refuses", "install", "touch", "type", "paste", "turn", "files",
-         "program", "home log", "home", "iphone app", "uninstall"]
+         "program", "home log", "home", "iphone app", "uninstall", "restart"]
 
 
 def main():

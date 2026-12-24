@@ -66,6 +66,10 @@ Fixed in 0.12.2: the display server asked for a drawing the Mac's Metal refuses,
 Fixed in 0.12.4: Podcasts asks for the name of the watch's chip, which was missing, and the watch's
 clock service waited for the first sync with an iPhone, which there is none of.
 
+**An iPhone 14 made or duplicated with 0.12.5 or 0.13.0 did not start a second time** ("Disk
+contains , expected iPhone14,7"). Fixed in 0.13.1, which starts such a device again with
+everything on it.
+
 **Weather shows no forecasts.** It opens and draws its sky, but the app and its widget say
 "Weather Unavailable": every request to Apple's weather service is signed with FairPlay ("Mescal"),
 which needs the phone's own hardware, and Carryseed does not imitate it. (Before 0.2.2, opening it
