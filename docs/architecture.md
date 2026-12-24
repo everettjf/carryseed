@@ -294,6 +294,7 @@ and malformed names. A standalone guest does not run the system daemons.
 | `tests/host/` | tests of `ikernel`'s own parts, run on arm64 Linux |
 | `docs/` | developer documentation |
 | `site/` | the website, [carryseed.com](https://carryseed.com/), published by `.github/workflows/site.yml` |
+| `tools/gdbserve/` | the debugger's server for lldb: an iOS process is a Linux process, so it uses ptrace in the VM; finds the process's threads and registers through ikernel's `DebugInfo` (`kernel/debuginfo.h`) |
 | `spikes/mac-gpu/` | builds of `gpu-host` and libkrun for the Mac |
 | `work/` *(ignored)* | firmware, root file system, prepared cache; under `work/src`, Apple's open sources for reference (`kernel/gen/` was made from [xnu](https://github.com/apple-oss-distributions/xnu) at `xnu-12377.1.9`) and `reims-vgpu`/`metal2vulkan` working copies |
 | `build/` *(ignored)* | all build outputs |

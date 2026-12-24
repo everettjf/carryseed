@@ -16,7 +16,7 @@
 import AppKit
 import Foundation
 
-let serverVersion = "0.14.0"
+let serverVersion = "0.14.1"
 
 var socketPath: String {
     if let path = ProcessInfo.processInfo.environment["CARRYSEED_CONTROL_SOCKET"], !path.isEmpty { return path }
@@ -487,6 +487,15 @@ func usage() -> Never {
                                                 app, opens it, and says what it printed in its first
                                                 seconds and whether it crashed (follow: goes on
                                                 printing). No Apple Account is needed
+      app debug [dir=FOLDER] [attach=true] [script=FILE] [scheme=NAME]
+                                                the same with lldb: the app stands before its first
+                                                instruction until you `continue` (attach: the one
+                                                that runs already, where it is; script: lldb's
+                                                commands from a file, then it ends)
+      debug bundle=BUNDLE [start=true] | name=PROGRAM
+                                                stops an app (start: a new one, before its first
+                                                instruction) or a program that runs, for an lldb of
+                                                your own, and says where that connects
       app build [dir=FOLDER] [for=ios|watchos|tvos|visionos] [file=APP.ipa] [scheme=NAME]
                                                 only the .ipa, signed ad hoc
       forward port=N [local=M]                  this Mac's 127.0.0.1:M (N, or 10000+N below 1024) reaches the device's port N
@@ -529,7 +538,7 @@ if command == "fold" || command == "unfold" {
 }
 var out: String?
 // Values that are text whatever they look like.
-let textual: Set<String> = ["text", "device", "bundle", "name", "to", "file", "risk", "path", "filter", "sh", "user", "owner", "mode", "cwd", "action", "match", "report", "dir", "framework", "read", "scheme", "project", "configuration", "for"]
+let textual: Set<String> = ["text", "device", "bundle", "name", "to", "file", "risk", "path", "filter", "sh", "user", "owner", "mode", "cwd", "action", "match", "report", "dir", "framework", "read", "scheme", "project", "configuration", "for", "script"]
 var rest = Array(arguments.dropFirst())
 // `exec ... -- PROGRAM ARGUMENTS`: what follows -- is the program, word for word.
 if let dashes = rest.firstIndex(of: "--") {

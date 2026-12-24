@@ -907,7 +907,9 @@ static void sayOpened(NSString *bid, NSString *result) {
       writeToFile:@"/private/var/idroid/open-result" atomically:YES encoding:NSUTF8StringEncoding error:nil];
 }
 
-static BOOL openUnlocking(NSString *bid) {
+// debugged: a new process of the app that is held before its first instruction, for a debugger
+// (tools/gdbserve), as Xcode has it: iOS then does not count how long it takes to start.
+static BOOL openUnlocking(NSString *bid, BOOL debugged) {
   static void *framework;
   if (!framework)
     framework = dlopen("/System/Library/PrivateFrameworks/FrontBoardServices.framework/FrontBoardServices", RTLD_LAZY);
@@ -915,7 +917,14 @@ static BOOL openUnlocking(NSString *bid) {
       ? (NSString *__unsafe_unretained const *)dlsym(framework, "FBSOpenApplicationOptionKeyUnlockDevice") : NULL;
   Class service = NSClassFromString(@"FBSSystemService");
   if (!unlock || !*unlock || ![service respondsToSelector:@selector(sharedService)]) return NO;
-  [[service sharedService] openApplication:bid options:@{*unlock: @YES} withResult:^(NSError *error) {
+  NSMutableDictionary *options = [@{*unlock: @YES} mutableCopy];
+  if (debugged) {
+    NSString *__unsafe_unretained const *debugging = (NSString *__unsafe_unretained const *)dlsym(framework, "FBSOpenApplicationOptionKeyDebuggingOptions");
+    NSString *__unsafe_unretained const *wait = (NSString *__unsafe_unretained const *)dlsym(framework, "FBSDebugOptionKeyWaitForDebugger");
+    if (!debugging || !*debugging || !wait || !*wait) return NO;
+    options[*debugging] = @{*wait: @YES};
+  }
+  [[service sharedService] openApplication:bid options:options withResult:^(NSError *error) {
     NSError *why = error.userInfo[NSUnderlyingErrorKey] ?: error;
     sayOpened(bid, error ? [NSString stringWithFormat:@"%@ (%@ %ld)",
         why.localizedFailureReason ?: why.localizedDescription, why.domain, (long)why.code] : @"ok");
@@ -1381,11 +1390,14 @@ static void openAppByte(char c) {
     NSLog(@"uninstall %@: %@", ident, why ?: @"removed");
     return;
   }
-  NSString *bid = [NSString stringWithUTF8String:line];
+  const bool debugged = !strncmp(line, "-debug ", 7);
+  NSString *bid = [NSString stringWithUTF8String:line + (debugged ? 7 : 0)];
   LSApplicationWorkspace *ws = [NSClassFromString(@"LSApplicationWorkspace") defaultWorkspace];
   if (![ws applicationIsInstalled:bid])
     sayOpened(bid, @"not installed");
-  else if (!openUnlocking(bid))
+  else if (debugged) {
+    if (!openUnlocking(bid, YES)) sayOpened(bid, @"this system does not hold an app for a debugger");
+  } else if (!openUnlocking(bid, NO))
     sayOpened(bid, [ws openApplicationWithBundleID:bid] ? @"ok" : @"iOS did not open it");
 }
 

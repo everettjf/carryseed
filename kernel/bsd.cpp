@@ -387,7 +387,7 @@ Sys do_mmap(const uint64_t* a) {
   if (flags & d::MAP_FIXED_) {
     if ((addr & (vm::kPage - 1)) || !vm::range_in_guest(addr, len)) return Sys::fail(d::EINVAL_);
     vm::note_ro_cache_write(addr, len);
-  } else if (!(addr && !(addr & (vm::kPage - 1)) && vm::is_free(addr, len))) {
+  } else if (!(addr && !(addr & (vm::kPage - 1)) && vm::claim(addr, len))) {
     bool heap = anon && vm::is_heap_tag(static_cast<uint32_t>(fd) >> 24);
     addr = vm::allocate(len, heap ? vm::kHeapRangeLo : (addr ? addr : vm::kAllocHint));
     if (!addr) return Sys::fail(d::ENOMEM_);

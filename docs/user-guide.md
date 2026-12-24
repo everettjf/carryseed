@@ -419,7 +419,8 @@ on **Develop on this device** in the device's **Settings > General** and see
 ## Develop apps
 
 `carryseed app run` in an app's folder builds its Xcode project, installs it on the device, opens it
-and says what it printed and whether it crashed (0.14). No Apple Account is needed: see
+and says what it printed and whether it crashed (0.14); `carryseed app debug` does it with lldb
+(0.14.1). No Apple Account is needed: see
 [Developing apps](app-development.md).
 
 ## Reach the device from the Mac

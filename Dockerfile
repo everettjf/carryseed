@@ -11,6 +11,9 @@ COPY kernel ./kernel
 RUN cmake -S . -B /build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
  && cmake --build /build \
  && strip /build/ikernel
+# The debugger's server for lldb (tools/gdbserve).
+COPY tools/gdbserve /src/tools/gdbserve
+RUN g++ -std=c++20 -O2 -Wall -Wextra -static -Ikernel tools/gdbserve/gdbserve.cpp -o /build/carryseed-gdb && strip /build/carryseed-gdb
 
 FROM golang:1.26 AS fwprep-builder
 RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends patch zlib1g-dev && rm -rf /var/lib/apt/lists/*
@@ -42,6 +45,7 @@ RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=ikernel-builder /build/ikernel /usr/local/bin/ikernel
+COPY --from=ikernel-builder /build/carryseed-gdb /usr/local/bin/carryseed-gdb
 COPY --from=fwprep-builder /build/fwprep /usr/local/bin/fwprep
 COPY --from=fwprep-builder /build/NOTICES.txt /usr/share/doc/idroid/NOTICES.txt
 COPY LICENSE /usr/share/doc/idroid/LICENSE

@@ -64,6 +64,10 @@ void clear_ro_cache_dirty();
 void mark(uint64_t addr, uint64_t len, bool used);
 bool is_free(uint64_t addr, uint64_t len);
 
+// Marks [addr, addr+len) used if it is free, in one step: false, and nothing marked, where part
+// of it is taken. (is_free and a mark after the mapping let two threads have the same range.)
+bool claim(uint64_t addr, uint64_t len);
+
 // Finds a free, page-aligned range of len bytes at or above hint (first fit), marks it
 // used and returns it; 0 if none. align is a power of two >= kPage.
 uint64_t allocate(uint64_t len, uint64_t hint = kAllocHint, uint64_t align = kPage);

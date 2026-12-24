@@ -18,6 +18,7 @@ import signal
 import socket
 import stat
 import struct
+import subprocess
 import tempfile
 import threading
 import time
@@ -1610,6 +1611,67 @@ def read_stacks(bundle=None, name=None, root=None, proc="/proc", wait=10.0, kill
     return {"processes": answer}
 
 
+def debug_app(bundle=None, start=False, name=None, proc="/proc", program="carryseed-gdb", waits=(2.5, 4, 6, 8), fifo=None, data=None):
+    """Stops an app for a debugger, and serves lldb at a port of the VM's 127.0.0.1 (tools/gdbserve).
+    start: a new process of the app, stopped before its first instruction; else the one there is.
+    name: instead, a program that runs (a daemon). The server ends, and the app goes on, when the
+    debugger leaves or none comes in a minute."""
+    if name:
+        pids = guest_processes(name, proc)
+        if not pids:
+            raise ValueError(f"{name} is not running")
+        return _serve_debugger(pids[-1], False, program)
+    _validate_bundle(bundle)
+    if not start:
+        pids = bundle_processes(bundle, proc)
+        if not pids:
+            raise ValueError(f"{bundle} is not running")
+        return _serve_debugger(pids[-1], False, program)
+    kill_app(bundle, fifo, data)
+    before = set(bundle_processes(bundle, proc))
+    result = Path(data or DATA) / "root/private/var/idroid/open-result"
+    why = f"{bundle} did not start"
+    # (SpringBoard drops a start that comes while it still puts the app that ended away: asked
+    # for again, but only once no process came, because the next request ends the one there is.)
+    for wait in waits:
+        try:
+            result.unlink()
+        except OSError:
+            pass
+        if not _send_app_command(b"-debug " + bundle.encode() + b"\n", fifo):
+            raise ValueError("iOS is not up")
+        deadline = time.monotonic() + wait
+        while time.monotonic() < deadline:
+            pids = [p for p in bundle_processes(bundle, proc) if p not in before]
+            if pids:
+                try:
+                    return _serve_debugger(pids[-1], True, program)
+                except ValueError as e:
+                    if pids[-1] in bundle_processes(bundle, proc):
+                        kill_app(bundle, fifo, data)  # (it would stay held)
+                        raise
+                    why = str(e)
+                    before.add(pids[-1])
+            try:
+                whose, _, said = result.read_text().strip().partition(" ")
+                if whose == bundle and said != "ok":
+                    raise ValueError(said)
+            except OSError:
+                pass
+            time.sleep(0.1)
+    raise ValueError(why)
+
+
+def _serve_debugger(pid, held, program):
+    server = subprocess.Popen([program, str(pid), "0"] + (["wait"] if held else []), stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, start_new_session=True)
+    said = server.stdout.readline().decode(errors="replace").strip()
+    threading.Thread(target=server.wait, daemon=True).start()
+    if not said.startswith("listening "):
+        raise ValueError(said.removeprefix("error: ") or "the debugger's server ended")
+    return {"process": pid, "port": int(said.split()[1])}
+
+
 def trim_logs(root=None, limit=LOG_LIMIT, keep=LOG_KEEP):
     """Cuts the logs that grew long to their last part. The writers append (O_APPEND), so they
     go on at the new end; a line written in the same instant can be lost."""
@@ -2377,6 +2439,8 @@ def make_handler(bridge: PanelBridge, battery: Battery, location: "Location" = N
             self.send_header("Content-Type", "application/json")
             self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Length", str(len(payload)))
+            if self.close_connection:  # (else the client sends its next request into a closed connection)
+                self.send_header("Connection", "close")
             self.end_headers()
             self.wfile.write(payload)
 
@@ -2410,6 +2474,8 @@ def make_handler(bridge: PanelBridge, battery: Battery, location: "Location" = N
                 return read_crash(data.get("file"), name=data.get("name"), frames=data.get("frames", 40))
             if what == "stacks":
                 return read_stacks(data.get("bundle"), data.get("name"))
+            if what == "debug":
+                return debug_app(data.get("bundle"), bool(data.get("start")), data.get("name"))
             if what == "log":
                 return read_log(data.get("bundle") or home_bundle(), data.get("lines", 200), data.get("match"), bool(data.get("previous")),
                                 since=data.get("since"), run=data.get("run"))

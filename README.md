@@ -83,8 +83,8 @@ app's window.
   hook, builds and installs it, and looks at the result. The device is saved before, so you can
   always go back ([guide](docs/tweak-development.md#say-what-you-want-your-agent-writes-it)).
 - Develop apps (0.14): `carryseed app run` in your project's folder builds it with Xcode, installs
-  it, opens it, and says what it printed and which line of yours crashed. No Apple Account, no
-  provisioning profile ([guide](docs/app-development.md)).
+  it, opens it, and says what it printed and which line of yours crashed. `carryseed app debug`
+  does it with lldb, breakpoints and all. No Apple Account, no provisioning profile ([guide](docs/app-development.md)).
 - Developer tools on the device (0.10): the open-source IDE
   [Apelin](https://github.com/owngoal-dev/Apelin) builds a tweak inside iOS, and a terminal
   (iGhostVT), a process viewer (Inspector) and a file manager (Fila) install from Irisin and
@@ -170,7 +170,7 @@ it helps others find the project.
 | 0.11 | Say it, and it is done: a beta of an assistant in the device's window that you talk to. It hears and speaks through GPT-Live, looks at the screen and operates it with GPT-6.1, on your own ChatGPT account ([docs/assistant.md](docs/assistant.md)) |
 | 0.12 | Go back: snapshots of a device as a tree. Save it while it runs, go back to any moment, branch off from there, or make a new device of it; agents save one before they try something ([guide](docs/user-guide.md#snapshots)) |
 | 0.13 | Your agent writes the tweak: say what should change, and your own coding agent finds the view (`carryseed views`, `classes`), makes a project (`tweak new`), builds and installs it (`tweak install dir=`) and looks at the result; the device is saved as a snapshot before ([guide](docs/tweak-development.md#say-what-you-want-your-agent-writes-it)) |
-| **0.14** | **Develop apps** (current): `carryseed app run` builds your Xcode project, installs and opens the app, shows its log as it comes (`log follow=true`) and names the line that crashed ([guide](docs/app-development.md)) |
+| **0.14** | **Develop apps** (current): `carryseed app run` builds your Xcode project, installs and opens the app, shows its log as it comes (`log follow=true`) and names the line that crashed; `app debug` is the same with lldb ([guide](docs/app-development.md)) |
 | 1.0 | Stable: the known issues that can be fixed, fixed |
 
 Details are in section 8 of [PLAN.md](PLAN.md).

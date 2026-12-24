@@ -228,6 +228,15 @@ bool is_free(uint64_t addr, uint64_t len) {
   return n == 0 || first_used_in_range(p, n) == UINT64_MAX;
 }
 
+bool claim(uint64_t addr, uint64_t len) {
+  if (!range_in_guest(addr, len)) return false;
+  Guard g;
+  const uint64_t p = (addr - kGuestLo) / kPage, n = round_up(len) / kPage;
+  if (n && first_used_in_range(p, n) != UINT64_MAX) return false;
+  set_range(p, n, true);
+  return true;
+}
+
 uint64_t allocate(uint64_t len, uint64_t hint, uint64_t align) {
   uint64_t n = round_up(len) / kPage;
   if (n == 0) return 0;
@@ -327,15 +336,17 @@ int map_anon(uint64_t* addr_io, uint64_t size, uint64_t mask, uint32_t flags, in
     return 1;  // KERN_INVALID_ADDRESS
   } else if (!range_in_guest(addr, len)) {
     return 3;  // KERN_NO_SPACE (e.g. macOS libmalloc 40-bit fixed pointer-range probe)
-  } else if (!(flags & 0x4000) && !is_free(addr, len)) {
+  } else if (!(flags & 0x4000) && !claim(addr, len)) {
     return 3;
   }
   if (!(flags & 1)) note_ro_cache_write(addr, len);
   memobj::on_unmap(addr, len);
   int lflags = MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED;
   if (len >= (256ull << 20)) lflags |= MAP_NORESERVE;
-  if (mmap(reinterpret_cast<void*>(addr), len, prot, lflags, -1, 0) == MAP_FAILED)
+  if (mmap(reinterpret_cast<void*>(addr), len, prot, lflags, -1, 0) == MAP_FAILED) {
+    if (!(flags & 0x4000) || (flags & 1)) mark(addr, len, false);  // (claimed or allocated above)
     return 3;
+  }
   mark(addr, len, true);
   *addr_io = addr;
   ILOG(kVm, "vm_map anon %#llx+%#llx flags %#x prot %d", (unsigned long long)addr,

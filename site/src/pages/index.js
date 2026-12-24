@@ -170,7 +170,8 @@ carryseed tweak install file=LockText.dylib`}</CodeBlock>
           <h3>Your own app too, from its Xcode project</h3>
           <p>
             New in 0.14. One command builds the project, installs the app on a device and opens it, then says what it
-            printed and which line crashed. No Apple Account and no provisioning profile.
+            printed and which line crashed. <code>carryseed app debug</code> gives you lldb with your breakpoints. No
+            Apple Account and no provisioning profile.
           </p>
           <CodeBlock language="bash">{`carryseed app run`}</CodeBlock>
           <YouTube {...videos.tweaks} />
@@ -285,7 +286,7 @@ carryseed tweak install file=LockText.dylib`}</CodeBlock>
             Next to Xcode’s Simulator: the Simulator runs an app built for it, against the iOS frameworks built for the
             Mac, so it needs Xcode and the app’s source. Carryseed runs what an iPhone runs: the .ipa you would put on
             a phone, Apple’s own Home Screen and system apps as the firmware has them, and tweaks loaded into them.
-            What the Simulator has and Carryseed lacks: Xcode’s debugger and Instruments, other iOS versions, and
+            What the Simulator has and Carryseed lacks: Instruments, Xcode’s Run button, other iOS versions, and
             speed.
           </p>
           <p className={styles.note}>

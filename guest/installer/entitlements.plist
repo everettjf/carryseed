@@ -9,6 +9,8 @@
   <key>com.apple.springboard.deliveropenurlusingworkspace</key><true/>
   <!-- Open an app for the Mac's "Open", unlocking iOS first (FBSSystemService). -->
   <key>com.apple.frontboard.launchapplications</key><true/>
+  <!-- Start an app held for a debugger (tools/gdbserve), on a device made for development. -->
+  <key>com.apple.frontboard.debugapplications</key><true/>
   <!-- Put the text an agent on the Mac types on the pasteboard without being an app in front,
        and let the app in front paste that one text without iOS asking (pasted). -->
   <key>com.apple.Pasteboard.background-access</key><true/>

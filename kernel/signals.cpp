@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "debuginfo.h"
 #include "signals.h"
 #include <climits>
 #include <cstdarg>
@@ -172,6 +173,13 @@ void live_remove(ThreadHost* th) {
   }
 }
 
+}  // namespace
+uint64_t live_threads_table() {
+  static_assert(sizeof g_live == DebugInfo::kMaxThreads * sizeof(uint64_t));
+  return reinterpret_cast<uint64_t>(g_live);
+}
+namespace {
+
 bool live_has(const ThreadHost* th) {
   for (auto& slot : g_live)
     if (slot.load(std::memory_order_acquire) == th) return true;
@@ -194,6 +202,41 @@ ThreadHost* live_find(uint32_t port) {
   }
   return nullptr;
 }
+
+}  // namespace
+
+extern char g_exe_path[1024];
+// (Initialized, so that it is in the data ikernel's file maps, where the debugger looks.)
+DebugInfo g_debug_info = {DebugInfo::kMagic1, DebugInfo::kMagic2, 0, 0, 0, 0, 0, 0, 0, "ios"};
+
+bool debugged(int32_t host_pid) {
+  char path[40], text[2048];
+  if (host_pid) snprintf(path, sizeof path, "/proc/%d/status", host_pid);
+  int fd = open(host_pid ? path : "/proc/self/status", O_RDONLY | O_CLOEXEC);
+  if (fd < 0) return false;
+  ssize_t n = read(fd, text, sizeof text - 1);
+  close(fd);
+  if (n <= 0) return false;
+  text[n] = 0;
+  const char* at = strstr(text, "TracerPid:");
+  return at && atoi(at + 10) > 0;
+}
+
+bool debugger_told(ucontext_t* uc, int dsig, int type, int64_t code, int64_t subcode) {
+  ThreadHost* th = g_tls_th;
+  if (!th || !debugged()) return false;
+  ucontext_t* was = th->in_call;
+  th->in_call = uc;
+  register uint64_t x0 asm("x0") = static_cast<uint64_t>(dsig);
+  register uint64_t x1 asm("x1") = static_cast<uint64_t>(type);
+  register uint64_t x2 asm("x2") = static_cast<uint64_t>(code);
+  register uint64_t x3 asm("x3") = static_cast<uint64_t>(subcode);
+  asm volatile("brk #0x7d8" : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3) : : "memory");
+  th->in_call = was;
+  return true;
+}
+
+namespace {
 
 long futex(int32_t* word, int op, int32_t val, const struct timespec* ts = nullptr) {
   return syscall(SYS_futex, word, op, val, ts, nullptr, 0);
@@ -1133,6 +1176,13 @@ bool exception_deliver(int sig, siginfo_t* si, ucontext_t* uc) {
       break;
     default:
       return false;
+  }
+  // A debugger first of all. Where it changed where the program goes on, that is done. (A brk of
+  // the program's own it has seen by itself.)
+  if (sig != SIGTRAP) {
+    const uint64_t pc = uc->uc_mcontext.pc;
+    const int dsig = type == 2 ? 4 : code[0] == 1 ? 11 : 10;
+    if (debugger_told(uc, dsig, type, code[0], code[1]) && uc->uc_mcontext.pc != pc) return true;
   }
   // The thread's own handler first, then the task's, as XNU asks them: the next is asked
   // where one is not there or does not take the exception.

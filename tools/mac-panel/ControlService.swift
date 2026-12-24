@@ -785,7 +785,7 @@ final class ControlService: @unchecked Sendable {
             let answer = try forward(request)
             log(op, request, ["state": answer["address"] ?? answer["removed"] ?? "done"])
             return answer
-        case "push", "pull", "exec", "kill", "tweak", "log", "crash", "stacks", "views", "classes":
+        case "push", "pull", "exec", "kill", "tweak", "log", "crash", "stacks", "debug", "views", "classes":
             guard Self.actions else {
                 throw ControlError(message: "Agents may look but not act: turn on \"Let agents control devices\" in Carryseed's Settings > Agents.")
             }
@@ -1066,29 +1066,33 @@ final class ControlService: @unchecked Sendable {
         var upload = URLRequest(url: url, timeoutInterval: 300)
         upload.httpMethod = "POST"
         upload.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
-        final class Box: @unchecked Sendable { var data: Data?; var status = 0 }
+        final class Box: @unchecked Sendable { var data: Data?; var status = 0; var error: Error? }
+        var box = Box()
         func send(_ task: (Box, DispatchSemaphore) -> URLSessionTask) -> (Int, [String: Any]) {
-            let box = Box(), done = DispatchSemaphore(value: 0)
+            box = Box()
+            let done = DispatchSemaphore(value: 0)
             task(box, done).resume()
             done.wait()
             return (box.status, (box.data.flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]) ?? [:])
         }
         let (status, job) = send { box, done in
-            URLSession.shared.uploadTask(with: upload, fromFile: file) { data, response, _ in
+            URLSession.shared.uploadTask(with: upload, fromFile: file) { data, response, error in
                 box.data = data
+                box.error = error
                 box.status = (response as? HTTPURLResponse)?.statusCode ?? 0
                 done.signal()
             }
         }
         guard status == 200, let entry = job["entry"] as? String else {
-            throw ControlError(message: job["error"] as? String ?? (status == 0 ? "\(device.name) does not answer." : "The device refused the file (\(status))."))
+            throw ControlError(message: job["error"] as? String ?? (status == 0 ? "\(device.name) does not answer" + (box.error.map { " (\($0.localizedDescription))" } ?? "") + "." : "The device refused the file (\(status))."))
         }
         let app = job["app"] as? String ?? file.deletingPathExtension().lastPathComponent
         let deadline = ProcessInfo.processInfo.systemUptime + 120
         while ProcessInfo.processInfo.systemUptime < deadline {
             let (status, receipt) = send { box, done in
-                URLSession.shared.dataTask(with: URLRequest(url: url.appendingPathComponent(entry), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)) { data, response, _ in
+                URLSession.shared.dataTask(with: URLRequest(url: url.appendingPathComponent(entry), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)) { data, response, error in
                     box.data = data
+                    box.error = error
                     box.status = (response as? HTTPURLResponse)?.statusCode ?? 0
                     done.signal()
                 }
@@ -1256,6 +1260,21 @@ final class ControlService: @unchecked Sendable {
             if let bundle = request["bundle"] as? String, !bundle.isEmpty { body["bundle"] = bundle }
             if let name = request["name"] as? String, !name.isEmpty { body["name"] = name }
             answer = try ask("stacks", body, timeout: 60)
+        case "debug":
+            // An app stopped for lldb (tools/gdbserve), at a port of this Mac.
+            let key = request["name"] is String ? "name" : "bundle"
+            guard let what = request[key] as? String, !what.isEmpty else { throw ControlError(message: "`debug` needs \"bundle\" (an app's), or \"name\" (a program that runs).") }
+            answer = try ask("debug", [key: what, "start": request["start"] as? Bool ?? false], timeout: 60)
+            guard let port = answer["port"] as? Double ?? (answer["port"] as? Int).map(Double.init) else { throw ControlError(message: "The device does not say where its debugger listens.") }
+            forwarding.lock()
+            defer { forwarding.unlock() }
+            var joined: [String: Any]?
+            for more in 0..<20 where joined == nil {
+                joined = try? forward(["device": device.id, "action": "add", "port": port, "local": port - Double(more) * 101])
+            }
+            guard let address = joined?["address"] as? String else { throw ControlError(message: "No port of this Mac is free for the debugger.") }
+            answer = [key: what, "process": answer["process"] ?? 0, "address": address,
+                      "note": "lldb: process connect connect://\(address). It stands until lldb leaves, a minute at most without one."]
         case "views", "classes":
             // What to hook: the views on the screen with their classes, and what a class has
             // (guest/look, by docker/web-panel.py).
@@ -1573,10 +1592,11 @@ final class ControlService: @unchecked Sendable {
             request.httpBody = try JSONSerialization.data(withJSONObject: post)
         }
         let done = DispatchSemaphore(value: 0)
-        final class Box: @unchecked Sendable { var data: Data?; var status = 0 }
+        final class Box: @unchecked Sendable { var data: Data?; var status = 0; var error: Error? }
         let box = Box()
-        URLSession.shared.dataTask(with: request) { data, response, _ in
+        URLSession.shared.dataTask(with: request) { data, response, error in
             box.data = data
+            box.error = error
             box.status = (response as? HTTPURLResponse)?.statusCode ?? 0
             done.signal()
         }.resume()
@@ -1588,7 +1608,7 @@ final class ControlService: @unchecked Sendable {
                 said = String(said[start.upperBound..<end.lowerBound])
                     .replacingOccurrences(of: "&#x27;", with: "'").replacingOccurrences(of: "&quot;", with: "\"").replacingOccurrences(of: "&amp;", with: "&")
             }
-            throw ControlError(message: box.status == 0 ? "\(device.name) does not answer." : "Refused (\(box.status)). \(said.prefix(300))")
+            throw ControlError(message: box.status == 0 ? "\(device.name) does not answer" + (box.error.map { " (\($0.localizedDescription))" } ?? "") + "." : "Refused (\(box.status)). \(said.prefix(300))")
         }
         return (box.data.flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]) ?? [:]
     }

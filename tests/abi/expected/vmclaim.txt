@@ -1,0 +1,5 @@
+vm_allocate: got it: yes, while another had it: no
+mach_vm_map: got it: yes, while another had it: no
+mmap: got it: yes, while another had it: no
+failed: 0
+end: reached

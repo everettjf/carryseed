@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "debuginfo.h"
 #include "proc.h"
 
 #include "battery.h"
@@ -113,6 +114,7 @@ struct Proc {
   int32_t task;
   int32_t status;
   int32_t suspend_count;          // > 0: held before entering guest code
+  int32_t pid_suspended;          // pid_suspend's, a hold of its own: pid_resume ends that alone
   std::atomic<uint32_t> suspend_seq;
   uint32_t execs;                 // EVFILT_PROC: images entered (NOTE_EXEC)
   uint32_t forks;                 // children created (NOTE_FORK)
@@ -168,6 +170,7 @@ static_assert(offsetof(Cred, ruid) == 0 && offsetof(Cred, euid) == 4 && offsetof
 // This process is the one in a slot from now on (its first program, a spawn's or a fork's child).
 void become(int slot) {
   g_self = slot;
+  g_debug_info.pid = g->procs[slot].pid;
   g_fast_proc = &g->procs[slot];
   g_fast_cred_assumed = 0;
 }
@@ -771,6 +774,7 @@ void exec_image(const char* path_in, const char* const* argv_in, const char* con
     cr.svgid = cr.egid;
     self().sugid = changed;
     self().dyld_info_addr = 0;  // the new image's dyld says where its own is
+    g_debug_info.dyld_infos = g_debug_info.entry = 0;
     self().dyld_info_size = 0;
     if (changed) ILOG(kLoad, "exec %s: set-id, euid %u egid %u", path_buf, cr.euid, cr.egid);
   }
@@ -810,12 +814,25 @@ void exec_image(const char* path_in, const char* const* argv_in, const char* con
   loader::Image dyld;
   if (int e = loader::map_dylinker("/usr/lib/dyld", &dyld)) fatal("cannot load dyld: errno %d", e);
 
+  g_debug_info.pid = self().pid;
+  g_debug_info.program = reinterpret_cast<uint64_t>(g_exe_path);
+  g_debug_info.threads = live_threads_table();
+  g_debug_info.guest_hi = vm::guest_hi();
+  const char* machine = identity::get().machine;
+  snprintf(g_debug_info.system, sizeof g_debug_info.system, "%s",
+           !strncmp(machine, "Watch", 5) ? "watchos" : !strncmp(machine, "RealityDevice", 13) ? "xros"
+           : !strncmp(machine, "AppleTV", 7) || !strncmp(machine, "HomeAccessory", 13) ? "tvos" : "ios");
+  __atomic_store_n(&g_debug_info.entry, dyld.entry, __ATOMIC_RELEASE);
+
   // posix_spawn with START_SUSPENDED: hold until task_resume/pid_resume.
   while (true) {
     uint32_t seq = self().suspend_seq.load();
-    if (__atomic_load_n(&self().suspend_count, __ATOMIC_ACQUIRE) <= 0) break;
-    shm::wait(&self().suspend_seq, seq, -1);
+    if (__atomic_load_n(&self().suspend_count, __ATOMIC_ACQUIRE) <= 0 &&
+        !__atomic_load_n(&self().pid_suspended, __ATOMIC_ACQUIRE)) break;
+    __atomic_store_n(&g_debug_info.hold, reinterpret_cast<uint64_t>(&self().suspend_count), __ATOMIC_RELEASE);
+    shm::wait(&self().suspend_seq, seq, 100'000'000);  // (a debugger outside does not wake it)
   }
+  g_debug_info.hold = 0;
 
   ILOG(kLoad, "exec %s: dyld %#llx sp %#llx", path_buf, (unsigned long long)dyld.entry,
        (unsigned long long)sp);
@@ -1284,6 +1301,9 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
       adopt_posix_cred(self(), posix_cred);
     }
     if (spawn_sandbox) self().sandboxed = true;
+    // POSIX_SPAWN_START_SUSPENDED holds a program put in place of this one too: xpcproxy starts
+    // an app that waits for a debugger so.
+    if (flags & 0x80) __atomic_store_n(&self().suspend_count, 1, __ATOMIC_RELEASE);
     if (spawn_container[0]) {
       shm::Hold h(g->lock);
       snprintf(self().container, sizeof self().container, "%s", spawn_container);
@@ -1646,6 +1666,7 @@ void set_sandboxed() { self().sandboxed = true; }
 bool issetugid() { return self().sugid; }
 void set_dyld_info(uint64_t addr, uint32_t size) {
   self().dyld_info_addr = addr;
+  g_debug_info.dyld_infos = addr;
   self().dyld_info_size = size;
 }
 bool dyld_info_of_pid(int32_t pid, uint64_t* addr, uint32_t* size) {
@@ -2143,29 +2164,31 @@ bool info_of_pid(int32_t pid, Info* out) {
 
 trap::Sys getppid() { return trap::Sys::ok(static_cast<uint64_t>(self().ppid)); }
 
+// pid_suspend and pid_resume. runningboardd resumes every app it starts this way, one that
+// waits for a debugger as well: that one stays held, by POSIX_SPAWN_START_SUSPENDED.
 trap::Sys suspend_resume(int32_t pid, bool suspend) {
   shm::Hold h(g->lock);
   Proc* p = by_pid(pid);
   if (!p) return trap::Sys::fail(d::ESRCH_);
-  if (suspend) {
-    __atomic_add_fetch(&p->suspend_count, 1, __ATOMIC_RELEASE);
-  } else if (p->suspend_count > 0) {
-    __atomic_sub_fetch(&p->suspend_count, 1, __ATOMIC_RELEASE);
-    shm::wake_all(&p->suspend_seq);
-  }
+  __atomic_store_n(&p->pid_suspended, suspend ? 1 : 0, __ATOMIC_RELEASE);
+  if (!suspend) shm::wake_all(&p->suspend_seq);
   return trap::Sys::ok();
 }
 
+// task_suspend and task_resume count.
 int task_suspend_resume(int task, bool suspend) {
-  int32_t pid = -1;
-  {
-    shm::Hold h(g->lock);
-    for (auto& p : g->procs)
-      if (p.used && !p.exited && p.task == task) pid = p.pid;
-    if (pid < 0) return 4;
+  shm::Hold h(g->lock);
+  for (auto& p : g->procs) {
+    if (!p.used || p.exited || p.task != task) continue;
+    if (suspend) {
+      __atomic_add_fetch(&p.suspend_count, 1, __ATOMIC_RELEASE);
+    } else if (p.suspend_count > 0) {
+      __atomic_sub_fetch(&p.suspend_count, 1, __ATOMIC_RELEASE);
+      shm::wake_all(&p.suspend_seq);
+    }
+    return 0;
   }
-  trap::Sys r = suspend_resume(pid, suspend);
-  return r.err ? 4 : 0;
+  return 4;
 }
 
 }  // namespace idroid::proc

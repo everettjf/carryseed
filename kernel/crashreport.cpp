@@ -29,6 +29,7 @@
 // read through process_vm_readv, which fails where a pointer is bad instead of faulting. The
 // state is static: one report a process (g_state). Whatever fails, the report is given up with
 // one log line and the process ends as it would have.
+#include "debuginfo.h"
 #include "crashreport.h"
 
 #include <atomic>
@@ -905,6 +906,7 @@ void signal_to_self(int dsig, uint32_t blocked, const ucontext_t* uc) {
        proc::self_pid());
   if (uc) log_guest_frames(uc->uc_mcontext.regs[29]);
   log_crash_messages();
+  if (uc) debugger_told(const_cast<ucontext_t*>(uc), dsig, 0, 0, 0);
   write_signal(dsig, uc);
   trap::guest_crashed(lsig);
 }

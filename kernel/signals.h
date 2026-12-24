@@ -101,6 +101,8 @@ struct LiveThread {
 // task_threads. The caller makes the send rights from the keys; a thread that ended since is
 // then simply not found by thread_info and the like.
 uint32_t live_threads(LiveThread* out, uint32_t max);
+// Where that table of threads is, for a debugger (kernel/debuginfo.h).
+uint64_t live_threads_table();
 // The name ikernel's own host threads go by (create_host_thread), which thread_list leaves out.
 inline constexpr char kHostThreadName[] = "ikernel";
 // proc_info's threads of a process (PROC_PIDLISTTHREADS, PROC_PIDLISTTHREADIDS): host_pid 0 for

@@ -14,6 +14,7 @@
 #include <cstring>
 #include <ctime>
 
+#include "debuginfo.h"
 #include "commpage.h"
 #include "darwin.h"
 #include "identity.h"
@@ -463,8 +464,12 @@ Sys proc_info(Ctx& c, const uint64_t* a) {
       proc::cred_of_pid(pid, &cr);  // the target's ids
       // struct proc_bsdinfo (136 bytes) and struct proc_taskinfo (96 bytes), as XNU lays them
       // out; PROC_PIDTASKALLINFO is the one followed by the other.
+      const auto traced_flag = [pid]() -> uint32_t {  // PROC_FLAG_TRACED: a debugger has it
+        const int32_t host = proc::host_pid_of(pid ? pid : proc::self_pid());
+        return host > 0 && debugged(host) ? 0x2 : 0;
+      };
       auto bsdinfo = [&](uint8_t* b) {
-        uint32_t v[12] = {0x10 /*LP64*/, 2 /*SRUN*/, 0, static_cast<uint32_t>(self),
+        uint32_t v[12] = {0x10 /*LP64*/ | traced_flag(), 2 /*SRUN*/, 0, static_cast<uint32_t>(self),
                           static_cast<uint32_t>(target_ppid), cr.euid, cr.egid, cr.ruid, cr.rgid, cr.svuid,
                           cr.svgid};
         memcpy(b, v, 48);
@@ -499,7 +504,7 @@ Sys proc_info(Ctx& c, const uint64_t* a) {
                            static_cast<uint32_t>(self), 2};
           memcpy(b, v, 16);
           strncpy(reinterpret_cast<char*>(b + 16), exe_name(target_path), 16);
-          uint32_t tail[7] = {0x10 /*LP64*/, cr.euid, cr.egid, cr.ruid, cr.rgid, cr.svuid, cr.svgid};
+          uint32_t tail[7] = {0x10 /*LP64*/ | traced_flag(), cr.euid, cr.egid, cr.ruid, cr.rgid, cr.svuid, cr.svgid};
           memcpy(b + 32, tail, sizeof tail);
           return copy_out(buf, cap, b, sizeof b);
         }

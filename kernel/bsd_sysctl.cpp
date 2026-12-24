@@ -10,6 +10,7 @@
 #include <cstring>
 #include <ctime>
 
+#include "debuginfo.h"
 #include "commpage.h"
 #include "darwin.h"
 #include "identity.h"
@@ -408,7 +409,8 @@ constexpr size_t kKinfoProcSize = 648;
 // One process's struct kinfo_proc into b (kKinfoProcSize bytes, zeroed).
 void fill_kinfo_proc(int32_t pid, const proc::Info& info, uint8_t* b) {
   auto put = [&](size_t off, uint32_t v) { memcpy(b + off, &v, 4); };
-  put(32, 0x4);                   // p_flag: P_LP64
+  const int32_t host = proc::host_pid_of(pid);
+  put(32, 0x4 | (host > 0 && debugged(host) ? 0x800 : 0));  // p_flag: P_LP64, P_TRACED
   b[36] = info.exited ? 5 : 2;    // p_stat: SZOMB until its parent reaps it, else SRUN
   put(40, static_cast<uint32_t>(pid));
   memcpy(b + 243, info.comm, sizeof info.comm);  // p_comm

@@ -1,0 +1,6 @@
+spawn: err=0
+spawned: held
+spawned, continued: exit 42
+in place: held
+in place, continued: exit 42
+end: reached

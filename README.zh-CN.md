@@ -77,7 +77,7 @@ Carryseed 只在 Apple Silicon 的 macOS 上运行。应用会启动自带的小
   视图、写 hook、构建安装、再看效果。动手前会自动存快照，随时能退回
   （[说明](docs/tweak-development.md#say-what-you-want-your-agent-writes-it)）。
 - 开发 App（0.14）：在项目目录里运行 `carryseed app run`，它用 Xcode 构建、安装、打开，并告诉你 App 打印了
-  什么、崩在你代码的哪一行。不需要 Apple 账号和描述文件（[说明](docs/app-development.md)）。
+  什么、崩在你代码的哪一行。`carryseed app debug` 用 lldb 打断点、单步、看变量。不需要 Apple 账号和描述文件（[说明](docs/app-development.md)）。
 - 设备上的开发工具（0.10）：开源 IDE [Apelin](https://github.com/owngoal-dev/Apelin) 能在 iOS 里构建插件，
   终端（iGhostVT）、进程查看器（Inspector）和文件管理器（Fila）可从 Irisin 安装使用
   （[安装和用法](docs/device-tools.md)）。
@@ -154,7 +154,7 @@ brew install --cask everettjf/tap/carryseed
 | 0.11 | 说一句就做好：设备窗口旁的助手（测试版），开口就能用。它用 GPT-Live 听和说，用 GPT-6.1 看屏幕和操作，走你自己的 ChatGPT 账号（[docs/assistant.md](docs/assistant.md)） |
 | 0.12 | 随时退回：设备快照，排成一棵树。运行中就能存，能退回任何一个、从那里另开分支，或用它新建一台设备；agent 动手前也可以先存一个（[说明](docs/user-guide.md#snapshots)） |
 | 0.13 | 让你的 agent 写插件：说出想改什么，你自己的编程 agent 找到屏幕上的视图（`carryseed views`、`classes`）、建项目（`tweak new`）、构建并安装（`tweak install dir=`）、再看效果；动手前自动给设备存一个快照（[说明](docs/tweak-development.md#say-what-you-want-your-agent-writes-it)） |
-| **0.14** | **开发 App**（当前）：`carryseed app run` 构建你的 Xcode 项目，安装并打开，日志随时跟着看（`log follow=true`），崩溃会指出是哪一行（[说明](docs/app-development.md)） |
+| **0.14** | **开发 App**（当前）：`carryseed app run` 构建你的 Xcode 项目，安装并打开，日志随时跟着看（`log follow=true`），崩溃会指出是哪一行；`app debug` 用 lldb 调试（[说明](docs/app-development.md)） |
 | 1.0 | 稳定版：能修的已知问题都修掉 |
 
 详情见 [PLAN.md](PLAN.md) 第 8 节。

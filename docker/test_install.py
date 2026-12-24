@@ -486,6 +486,30 @@ class DevelopTests(unittest.TestCase):
         self.assertEqual(panel.read_log("com.example.app", 50, "Demo", False, self.root)["lines"], ["Demo: hooked"])
         self.assertEqual(panel.read_log("com.example.app", 50, None, True, self.root)["lines"], ["before"])
 
+    def test_debug_app(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            server = d / "server"
+            server.write_text('#!/bin/sh\n[ "$1" = 13 ] && echo "error: a debugger is attached to it already" && exit 1\n'
+                              'echo "listening 4321"; echo "$@" > "$(dirname "$0")/asked"\n')
+            server.chmod(0o755)
+            running = []
+            with patch.object(panel, "bundle_processes", lambda bundle, proc="/proc": list(running)), \
+                    patch.object(panel, "kill_app", lambda *a: running.clear()), \
+                    patch.object(panel, "_send_app_command", lambda command, fifo=None: running.append(12) or command == b"-debug com.a.b\n"):
+                with self.assertRaisesRegex(ValueError, "is not running"):
+                    panel.debug_app("com.a.b", program=server, data=d)
+                self.assertEqual(panel.debug_app("com.a.b", True, program=server, data=d), {"process": 12, "port": 4321})
+                time.sleep(0.2)
+                self.assertEqual((d / "asked").read_text(), "12 0 wait\n")
+                asked = []  # a start SpringBoard drops is asked for again
+                with patch.object(panel, "_send_app_command", lambda command, fifo=None: asked.append(command) or len(asked) < 2 or running.append(12) or True):
+                    self.assertEqual(panel.debug_app("com.a.b", True, program=server, data=d, waits=(0.2, 1))["process"], 12)
+                    self.assertEqual(len(asked), 2)
+                running[:] = [13]
+                with self.assertRaisesRegex(ValueError, "^a debugger is attached to it already$"):
+                    panel.debug_app("com.a.b", program=server, data=d)
+
     def test_follow_log(self):
         panel.log_folder(self.root).mkdir(parents=True, exist_ok=True)
         file = panel.log_folder(self.root) / "com.example.app.log"
@@ -854,6 +878,9 @@ class InstallTests(unittest.TestCase):
         response = b"".join(call.args[0] for call in sock.sendall.call_args_list)
         self.assertTrue(response.startswith(b"HTTP/1.1 400"))
         self.assertEqual(json.loads(response.split(b"\r\n\r\n", 1)[1]), {"error": self.encrypted_message})
+        # (An upload's connection ends with its answer, which says so: a client that keeps it for
+        # its next request finds it closed.)
+        self.assertIn(b"\r\nConnection: close\r\n", response)
 
     def test_tracked_install(self):
         data = ipa({"Payload/X.app/Info.plist": plistlib.dumps({"CFBundleIdentifier": "dev.test.x"}),

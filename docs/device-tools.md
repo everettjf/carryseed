@@ -171,4 +171,4 @@ OpenSSH from RootHide's source, a login with a key, commands that ended at once,
 ## What does not work
 
 See [Known issues](../KNOWN-ISSUES.md#carryseed-on-the-mac). For these tools in short: the Home Screen widgets of
-package apps were not looked at, and there is no debugger yet.
+package apps were not looked at.

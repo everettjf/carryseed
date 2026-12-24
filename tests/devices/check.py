@@ -5,6 +5,7 @@
 A device is expected to do everything on the list; what a system has no way to do is in NONE
 below, with the reason. See README.md."""
 import json
+import socket
 import subprocess
 import sys
 import tempfile
@@ -161,6 +162,23 @@ class Check:
         if "check-tool Darwin" not in run.stdout or "works" not in run.stdout:
             raise Failed((run.stdout + run.stderr).strip()[:200])
 
+    def check_debug(self):
+        """An app started for lldb stands, says so in lldb's protocol, and goes on without it."""
+        host, port = self.do("debug", f"bundle={BUNDLE}", "start=true")["address"].split(":")
+        with socket.create_connection((host, int(port)), 10) as link:
+            link.settimeout(20)
+            for ask, want in ((b"$?#3f", b"$T"), (b"$D#44", b"$OK")):
+                link.sendall(ask)
+                got = b""
+                while b"#" not in got:
+                    more = link.recv(65536)
+                    if not more:
+                        raise Failed("the debugger's server ended")
+                    got += more
+                if want not in got:
+                    raise Failed(f"{ask} was answered {got[:80]}")
+        see(self.id, "Checking")
+
     def check_home_log(self):
         if not self.do("log", "lines=1").get("started"):
             raise Failed("nothing kept")
@@ -194,7 +212,7 @@ class Check:
 
 
 ORDER = ["system app", "refuses", "install", "touch", "type", "paste", "turn", "files",
-         "program", "home log", "home", "iphone app", "uninstall", "restart"]
+         "program", "debug", "home log", "home", "iphone app", "uninstall", "restart"]
 
 
 def main():

@@ -19,7 +19,7 @@ This is the first stage of [the plan](https://github.com/everettjf/carryseed/blo
 for Carryseed as a tweak development platform. Crash reports came in 0.9.11
 ([below](#reading-a-crash-report)) and an IDE on the device in 0.10.1
 ([below](#on-the-device-apelin)); tools for reading the system's own code are in
-[mtweak](https://mtweak.dev/docs/agent/), and a debugger is not there yet.
+[mtweak](https://mtweak.dev/docs/agent/), and [lldb](app-development.md#debug-it-with-lldb) can join any program of the device.
 
 ## Set up, once
 
@@ -214,7 +214,7 @@ Since 0.10.7 a program's own Mach exception handler gets its faults: a port set 
 breakpoint), and a handler that answers with success lets the thread go on, with the thread
 state it gives. That is what a tweak's hooks that work through breakpoints need, and an app's
 own crash reporter. Since 0.10.9 a thread's own handlers (`thread_set_exception_ports`) are
-asked first, then the task's. There is still no debugger.
+asked first, then the task's.
 
 ## Where a hang is
 
@@ -318,7 +318,8 @@ Carryseed devices and for jailbroken iPhones and iPads.
 
 - Pointer authentication is not enforced and code signatures are not checked beyond being
   present, so a hook that works here can still fail on a device for those reasons.
-- There is no debugger yet: `debugserver` and `lldb` cannot attach.
+- Apple's `debugserver` is not there. lldb joins a program through Carryseed's own server:
+  `carryseed debug name=SpringBoard` ([how](app-development.md#debug-it-with-lldb)).
 - A hook placed farther than 128 MB from its target relies on an exception ElleKit catches;
   hooks of system functions and Objective-C methods, the usual ones, do not.
 - RootHide: `tweak setup` and loose tweaks are for rootless. With RootHide, install packages

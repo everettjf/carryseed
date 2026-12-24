@@ -118,9 +118,7 @@ private func build(_ folder: URL, _ platform: Platform, _ request: [String: Any]
     }
 
     // Built in a folder of Carryseed's own, so that Xcode's own builds of the project stay as they are.
-    let caches = files.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("Carryseed/Builds")
-    let key = String(folder.path.utf8.reduce(UInt64(0xcbf29ce484222325)) { ($0 ^ UInt64($1)) &* 0x100000001b3 }, radix: 16)
-    let derived = caches.appendingPathComponent("\(folder.lastPathComponent)-\(key)")
+    let derived = builds(of: folder)
     note("Building \(scheme) (\(configuration)) for \(platform.name)…")
     let built = try xcodebuild(which + ["-scheme", scheme, "-configuration", configuration, "-destination", "generic/platform=\(platform.name)",
                                         "-derivedDataPath", derived.path, "-quiet", "CODE_SIGNING_ALLOWED=NO", "DEBUG_INFORMATION_FORMAT=dwarf-with-dsym", "ENABLE_DEBUG_DYLIB=NO", "build"], in: folder, together: true)
@@ -149,7 +147,8 @@ private func build(_ folder: URL, _ platform: Platform, _ request: [String: Any]
         }
     }
     // (Signed in a copy: the next build compares its product with what it made.)
-    let copy = files.temporaryDirectory.appendingPathComponent("carryseed-\(UUID().uuidString)/\(wrapper)")
+    let copy = derived.appendingPathComponent("Signed/\(wrapper)")
+    try? files.removeItem(at: copy.deletingLastPathComponent())
     try files.createDirectory(at: copy.deletingLastPathComponent(), withIntermediateDirectories: true)
     try files.copyItem(at: made, to: copy)
     for item in (try? files.contentsOfDirectory(at: made.deletingLastPathComponent(), includingPropertiesForKeys: nil)) ?? [] where item.pathExtension == "dSYM" {
@@ -157,6 +156,28 @@ private func build(_ folder: URL, _ platform: Platform, _ request: [String: Any]
     }
     try sign(copy, targets: targets, debug: configuration != "Release")
     return copy
+}
+
+/// Carryseed's folder for the builds of a project's folder.
+private func builds(of folder: URL) -> URL {
+    let key = String(folder.path.utf8.reduce(UInt64(0xcbf29ce484222325)) { ($0 ^ UInt64($1)) &* 0x100000001b3 }, radix: 16)
+    return FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("Carryseed/Builds/\(folder.lastPathComponent)-\(key)")
+}
+
+/// What was installed last from a folder for a system, with its dSYMs: `app debug attach=true`
+/// needs the very build that runs on the device, not one of the sources as they are by now.
+private func installed(_ folder: URL, _ platform: Platform) -> URL { builds(of: folder).appendingPathComponent("Installed-\(platform.sdk)") }
+
+private func keep(_ app: URL, _ folder: URL, _ platform: Platform) throws -> URL {
+    let files = FileManager.default, place = installed(folder, platform)
+    try? files.removeItem(at: place)
+    try files.createDirectory(at: place, withIntermediateDirectories: true)
+    let kept = place.appendingPathComponent(app.lastPathComponent)
+    try files.copyItem(at: app, to: kept)
+    for item in try files.contentsOfDirectory(at: app.deletingLastPathComponent(), includingPropertiesForKeys: nil) where item.pathExtension == "dSYM" {
+        try files.copyItem(at: item.resolvingSymlinksInPath(), to: place.appendingPathComponent(item.lastPathComponent))
+    }
+    return kept
 }
 
 /// The code inside a bundle that has a signature of its own, the innermost first.
@@ -247,8 +268,8 @@ func appCommand(_ request: [String: Any]) throws -> Never {
         let ipa = place(request["file"] as? String ?? app.deletingPathExtension().lastPathComponent + ".ipa")
         try pack(app, to: ipa)
         say(["ok": true, "made": ipa.path, "bundle": (NSDictionary(contentsOf: app.appendingPathComponent("Info.plist"))?["CFBundleIdentifier"] as? String) ?? ""])
-    case "run": try runApp(folder, request)
-    default: throw Failure(message: "`app` takes new, build or run.")
+    case "run", "debug": try runApp(folder, request)
+    default: throw Failure(message: "`app` takes new, build, run or debug.")
     }
 }
 
@@ -266,8 +287,22 @@ private func runApp(_ folder: URL, _ request: [String: Any]) throws -> Never {
     guard let id = looked["device"] as? String,
           let device = (try ask(["op": "devices"])["devices"] as? [[String: Any]])?.first(where: { $0["id"] as? String == id }),
           let family = device["family"] as? String else { throw Failure(message: "Carryseed does not say what the device is.") }
-    let app = try build(folder, .of(family), request)
+    let debugged = request["action"] as? String == "debug", attached = debugged && request["attach"] as? Bool == true
+    let app: URL
+    if attached {
+        let place = installed(folder, .of(family))
+        guard let last = ((try? FileManager.default.contentsOfDirectory(at: place, includingPropertiesForKeys: nil)) ?? []).first(where: { $0.pathExtension == "app" }) else {
+            throw Failure(message: "Nothing was installed from \(folder.path) yet: `app run` or `app debug` first.")
+        }
+        app = last
+    } else {
+        app = try keep(build(folder, .of(family), request), folder, .of(family))
+    }
     let bundle = NSDictionary(contentsOf: app.appendingPathComponent("Info.plist"))?["CFBundleIdentifier"] as? String ?? ""
+    if attached {
+        let stands = try ask(["op": "debug", "bundle": bundle, "device": id])
+        try debug(app, at: stands["address"] as? String ?? "", request, "The app stands where it was.")
+    }
     let ipa = FileManager.default.temporaryDirectory.appendingPathComponent(app.deletingPathExtension().lastPathComponent + "-\(UUID().uuidString.prefix(8)).ipa")
     defer { try? FileManager.default.removeItem(at: ipa) }
     try pack(app, to: ipa)
@@ -275,6 +310,10 @@ private func runApp(_ folder: URL, _ request: [String: Any]) throws -> Never {
     note("Installing on \(device["name"] ?? id)…")
     _ = try ask(["op": "install", "file": ipa.path, "device": id])
     try? FileManager.default.removeItem(at: ipa)
+    if debugged {
+        let stands = try ask(["op": "debug", "bundle": bundle, "device": id, "start": true])
+        try debug(app, at: stands["address"] as? String ?? "", request, "The app stands before its first instruction: set breakpoints, then `continue`.")
+    }
     let opened = try ask(["op": "open", "bundle": bundle, "device": id])
     if request["follow"] as? Bool == true { try followLog(["op": "log", "bundle": bundle, "device": id, "since": 0]) }
     // What it printed in its first seconds, and whether it is still there.
@@ -299,6 +338,34 @@ private func runApp(_ folder: URL, _ request: [String: Any]) throws -> Never {
         answer["log"] = failure.message
     }
     say(answer)
+}
+
+/// This command becomes lldb, joined to the app on the device (tools/gdbserve), with the build
+/// here for its source lines. With script=FILE it runs those commands and ends.
+private func debug(_ app: URL, at address: String, _ request: [String: Any], _ hint: String) throws -> Never {
+    func quoted(_ path: String) -> String { "\"" + path.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\"" }
+    // (complete: the names of the system's functions, read from the app's memory; lldb needs
+    // libobjc's to step into a call.)
+    var commands = ["settings set target.memory-module-load-level complete"]
+    for (index, bundle) in ([app] + nested(app)).enumerated() where index == 0 || ["framework", "dylib"].contains(bundle.pathExtension) {
+        let name = NSDictionary(contentsOf: bundle.appendingPathComponent("Info.plist"))?["CFBundleExecutable"] as? String ?? bundle.deletingPathExtension().lastPathComponent
+        let program = bundle.pathExtension == "dylib" ? bundle : bundle.appendingPathComponent(name)
+        let symbols = symbols(program, app).map { "--symfile " + quoted($0) + " " } ?? ""
+        commands.append((index == 0 ? "target create " : "target modules add ") + symbols + quoted(program.path))
+    }
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent("carryseed-\(UUID().uuidString.prefix(8)).lldb")
+    try (commands.joined(separator: "\n") + "\n").write(to: file, atomically: true, encoding: .utf8)
+    var arguments = ["xcrun", "lldb", "-o", "command source -e false -s true " + quoted(file.path),
+                     "-o", "process connect connect://\(address)"]
+    if let script = request["script"] as? String {
+        guard FileManager.default.isReadableFile(atPath: place(script).path) else { throw Failure(message: "Cannot read \(place(script).path).") }
+        arguments += ["-b", "-s", place(script).path]
+    }
+    note(hint)
+    fflush(stdout)
+    var words = arguments.map { strdup($0) } + [nil]
+    execv("/usr/bin/xcrun", &words)
+    throw Failure(message: "Cannot start lldb: \(String(cString: strerror(errno))).")
 }
 
 /// A crash's lines, the frames in the app's own code with their function, file and line, as the

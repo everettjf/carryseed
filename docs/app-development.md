@@ -81,6 +81,47 @@ A crash later on is in `carryseed crash list` and `crash show`
 ([reading one](tweak-development.md#reading-a-crash-report)), and `carryseed stacks bundle=BUNDLE`
 shows where an app that hangs is.
 
+## Debug it with lldb
+
+```sh
+carryseed app debug
+```
+
+Since 0.14.1 this builds and installs the app as `app run` does, then starts it held before its
+first instruction and gives you lldb, joined to it. Set breakpoints and `continue`:
+
+```text
+(lldb) breakpoint set -f ContentView.swift -l 17
+(lldb) continue
+* thread #1, stop reason = breakpoint 1.1
+    frame #0: 0x0000000100006280 MyApp`closure #1 in ContentView.body.getter at ContentView.swift:17:25
+(lldb) frame variable
+(lldb) p count
+(lldb) next
+```
+
+It is the lldb of your Xcode, with what it always does: breakpoints with conditions, `step`,
+`finish`, `p` and `po`, `expression` to change a value, every thread's `bt`. Control-C stops the
+app where it is. A crash, a failed `precondition` or an uncaught exception stops there too, before
+the app is gone. iOS leaves an app alone while it stands in the debugger, however long. Leave with
+`quit`, and the app goes on.
+
+| Option | What it does |
+| --- | --- |
+| `attach=true` | Join the app that runs already, as it was last installed from this folder, without a new build |
+| `script=FILE` | Run lldb's commands from a file, print what they say, and end: for scripts and agents |
+
+The options of `app run` that say what to build work here too. Joining takes about ten seconds: lldb
+reads the names of iOS's functions from the device.
+
+For an lldb you start yourself, or one in an editor, `carryseed debug bundle=BUNDLE` stops the
+app (`start=true`: starts a new one, held) and answers the address for
+`process connect connect://127.0.0.1:PORT`. `name=PROGRAM` takes a program that runs, SpringBoard
+or a daemon for one. Set `target.memory-module-load-level` to `complete` first. If no lldb comes
+within a minute, it goes on.
+
+This needs **Develop on this device**. It works on every system Carryseed runs.
+
 ## Have your agent do it
 
 A coding agent with [the skill](agents.md) runs this loop by itself: change the code, `app run`,
@@ -100,4 +141,5 @@ after one.
 - **Previews' helper library** is left out of the build (`ENABLE_DEBUG_DYLIB=NO`).
 - **Hardware** is the Mac's: see [Known issues](https://github.com/everettjf/carryseed/blob/main/KNOWN-ISSUES.md)
   for the camera, motion, location and Wi-Fi. Speed is the Mac's too: measure on a phone.
-- There is no debugger yet.
+- **The debugger** has no watchpoints. Many of the system's own functions have no name in the firmware, so
+  lldb shows an address there, and a breakpoint cannot name them.
