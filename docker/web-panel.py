@@ -1004,6 +1004,14 @@ def _ask_installd(command, answer, fifo=None, data=None, wait=3.0):
     return None
 
 
+def open_and_ask(bundle, fifo=None, data=None, wait=6.0):
+    """open_app, and what iOS said to it: "ok", or why not; None where it said nothing in time."""
+    _validate_bundle(bundle)
+    answer = _ask_installd(bundle.encode() + b"\n", "open-result", fifo, data, wait)
+    whose, _, result = (answer or "").partition(" ")
+    return result if whose == bundle else None
+
+
 def front_app(fifo=None, data=None, wait=2.0):
     """The bundle identifier of the app in front; "" on the Home or Lock Screen, None where it
     is not known (iOS not up yet)."""
@@ -2578,7 +2586,11 @@ def make_handler(bridge: PanelBridge, battery: Battery, location: "Location" = N
                 return
             if self.path == "/api/open":
                 try:
-                    self._json({"opened": open_app(data.get("bundle"))})
+                    # {"bundle": ..., "wait": true}: with iOS's own answer.
+                    if data.get("wait") is True:
+                        self._json({"opened": True, "result": open_and_ask(data.get("bundle"))})
+                    else:
+                        self._json({"opened": open_app(data.get("bundle"))})
                 except ValueError as e:
                     self.send_error(HTTPStatus.BAD_REQUEST, str(e))
                 return

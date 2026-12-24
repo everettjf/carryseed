@@ -892,12 +892,20 @@ static void runAction(char command) {
 // Open an app as the Mac's "Open" asks, unlocking iOS first as a phone does for an app opened
 // from outside while it is locked (LSApplicationWorkspace's open leaves it behind the Lock
 // Screen, where it never comes up): FrontBoard's system service with its unlock option. NO when
-// FrontBoardServices is not there to ask; the result is only logged.
+// FrontBoardServices is not there to ask; the result goes to sayOpened.
 @interface FBSSystemService : NSObject
 + (instancetype)sharedService;
 - (void)openApplication:(NSString *)bundleID options:(NSDictionary *)options
              withResult:(void (^)(NSError *))result;
 @end
+
+// What became of an open, for the host (docker/web-panel.py): "BUNDLE RESULT" in open-result,
+// where RESULT is "ok" or why not.
+static void sayOpened(NSString *bid, NSString *result) {
+  NSLog(@"open %@: %@", bid, result);
+  [[NSString stringWithFormat:@"%@ %@", bid, result]
+      writeToFile:@"/private/var/idroid/open-result" atomically:YES encoding:NSUTF8StringEncoding error:nil];
+}
 
 static BOOL openUnlocking(NSString *bid) {
   static void *framework;
@@ -908,7 +916,9 @@ static BOOL openUnlocking(NSString *bid) {
   Class service = NSClassFromString(@"FBSSystemService");
   if (!unlock || !*unlock || ![service respondsToSelector:@selector(sharedService)]) return NO;
   [[service sharedService] openApplication:bid options:@{*unlock: @YES} withResult:^(NSError *error) {
-    if (error) NSLog(@"open %@: %@", bid, error);
+    NSError *why = error.userInfo[NSUnderlyingErrorKey] ?: error;
+    sayOpened(bid, error ? [NSString stringWithFormat:@"%@ (%@ %ld)",
+        why.localizedFailureReason ?: why.localizedDescription, why.domain, (long)why.code] : @"ok");
   }];
   return YES;
 }
@@ -1374,11 +1384,9 @@ static void openAppByte(char c) {
   NSString *bid = [NSString stringWithUTF8String:line];
   LSApplicationWorkspace *ws = [NSClassFromString(@"LSApplicationWorkspace") defaultWorkspace];
   if (![ws applicationIsInstalled:bid])
-    NSLog(@"open %@: not installed", bid);
-  else if (openUnlocking(bid))
-    NSLog(@"open %@: asked FrontBoard", bid);
-  else
-    NSLog(@"open %@: %@", bid, [ws openApplicationWithBundleID:bid] ? @"opened" : @"failed");
+    sayOpened(bid, @"not installed");
+  else if (!openUnlocking(bid))
+    sayOpened(bid, [ws openApplicationWithBundleID:bid] ? @"ok" : @"iOS did not open it");
 }
 
 // The host closes its writer after each action. Keep a reader alive across every

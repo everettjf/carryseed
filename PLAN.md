@@ -907,8 +907,8 @@ GitHub 现状（2026-12-20）：没有开着的 issue、PR 和讨论；最近 12
 - [ ] Duo 内屏相机预览（`&8f0`；映射到 420f 的做法会让前置和录像变绿，已撤回），相机界面文字在内屏上是侧着的。
 - [x] 退出后几秒内重开，设备不会自动启动（上一个虚拟机还没退完）：0.8.15，启动最多等 30 秒。
 - [ ] 地图的卫星图；定位权限弹窗里的小地图。
-- [ ] Duo 启动时 backboardd 的 ikernel 偶发 host fault（约 14 次启动见到 2 次，`pc` 在 malloc 的 tcache 里，调用链是 `iokit::load` → `add_haptics` 的 `push_back`：堆在此之前已损坏；launchd 会重新拉起 backboardd，用户看不出来）。
-- [ ] iPad 启动时 `cameracaptured` `abort()` 一次（CoreAnimation 查不到显示，backboardd 还没起来），launchd 重新拉起后正常。
+- [x] （2026-12-24 重启 20 多次未再出现）Duo 启动时 backboardd 的 ikernel 偶发 host fault（约 14 次启动见到 2 次，`pc` 在 malloc 的 tcache 里，调用链是 `iokit::load` → `add_haptics` 的 `push_back`：堆在此之前已损坏；launchd 会重新拉起 backboardd，用户看不出来）。
+- [x] （2026-12-24 重启 12 次未再出现）iPad 启动时 `cameracaptured` `abort()` 一次（CoreAnimation 查不到显示，backboardd 还没起来），launchd 重新拉起后正常。
 - [ ] iPad mini 首次启动后的那一轮里，切到前置后预览黑过一次，没复现；再遇到时带 `REIMS_VGPU_LOG=warn` 抓日志。
 - [ ] 浏览器面板里 Duo 的内屏是侧着的。
 
@@ -955,9 +955,11 @@ GitHub 现状（2026-12-20）：没有开着的 issue、PR 和讨论；最近 12
 - [x] 0.12.5（build 135，2026-12-24）稳：程序给系统调用传了坏指针时得到 `EFAULT`，不再被杀掉（`kernel/args.cpp` 一张表管所有 BSD 调用，和 XNU 逐项对过）；`sigwait`、`sendfile` 照 XNU 做；容器数据库被断电清零时先移开，不再卡在启动；每台新建或复制的设备有自己的序列号、UDID、网卡地址（`fwprep registry -unit`，老设备不变）。
 - [x] 0.13.0（build 136，2026-12-24）让 AI 写 tweak：用户自己的编程 agent 通过 `carryseed` 命令来做，不需要应用内的模型和额度。新增 `views`（屏幕上的视图、类名和控制器，可按坐标查）、`classes`（类和它的方法）、`tweak new`（项目模板）、`tweak install dir=`（构建并安装）；第一次装某个 tweak 前自动存快照“Before 名字”。skill 重写成从一句话到成品的步骤，并让一个没看过仓库的 agent 只照 skill 写过两个 tweak 来验证。
 - [x] 0.13.1（build 137，2026-12-24）修 0.12.5 带来的回归：新建或复制的 iPhone 14 第一次之后再启动就起不来（issue 32）。发版清单加了一项：关机再开机。
+- [x] 0.13.2（build 138，2026-12-24）稳：`open` 现在等 iOS 自己的回答，打不开会说原因并再试一次（以前问一次“谁在前台”超时后，30 秒内不再核对）；用 0.11.7 和 0.12.5 建的设备升级后，App、文件、再次启动都正常，写进发版清单；反复重启 30 多次，backboardd 和 cameracaptured 没再崩过。
 - [ ] 0.14 App 开发：一条命令编译、安装、打开、看日志；断点调试先探路。
-- [ ] 0.15 Wi-Fi 显示已连接；Mac 和 iOS 互传文件。
-- [ ] 1.0 稳定版：不加新功能，全部设备过一遍清单。
+- [ ] 0.15 Mac 和 iOS 互传文件（2026-12-24 提到 Wi-Fi 前面：天天用得上，风险小）。
+- [ ] 0.16 Wi-Fi 显示已连接；全部机型过一遍清单，已知问题能修的修完。
+- [ ] 1.0 稳定版：不加新功能；连续两周没有新的严重问题再发。
 
 **风险和怎么先排除**
 

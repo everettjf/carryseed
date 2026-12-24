@@ -1414,7 +1414,7 @@ final class ControlService: @unchecked Sendable {
     /// device does not tell (an Apple Watch, iOS still starting).
     private func frontApp(_ device: ControlDevice) -> String? {
         lock.lock()
-        let silent = frontSilent[device.id].map { ProcessInfo.processInfo.systemUptime - $0 < 30 } ?? false
+        let silent = frontSilent[device.id].map { ProcessInfo.processInfo.systemUptime - $0 < 5 } ?? false
         lock.unlock()
         guard !silent, !Self.notIOS.contains(device.family) else { return nil }
         if let bundle = (try? fetch(device, "api/front"))?["bundle"] as? String { return bundle }
@@ -1543,6 +1543,17 @@ final class ControlService: @unchecked Sendable {
             answer["mime"] = "image/jpeg"
         }
         return answer
+    }
+
+    /// Has iOS open an app, and throws what iOS says where it does not (after a second try: an app
+    /// just installed may not be known yet, and a system still starting is busy).
+    private func askOpen(_ device: ControlDevice, _ bundle: String) throws {
+        for last in [false, true] {
+            let result = try fetch(device, "api/open", post: ["bundle": bundle, "wait": true])["result"] as? String
+            guard let result, result != "ok" else { return }  // (nil: iOS said nothing in time)
+            if last { throw ControlError(message: "iOS did not open \(bundle): \(result)") }
+            Thread.sleep(forTimeInterval: 1)
+        }
     }
 
     private func fetch(_ device: ControlDevice, _ path: String, post: [String: Any]? = nil, timeout: TimeInterval = 15) throws -> [String: Any] {
@@ -1971,7 +1982,11 @@ final class ControlService: @unchecked Sendable {
                 Thread.sleep(forTimeInterval: 1)
             }
             watching = link.watch()
-            _ = try fetch(device, "api/open", post: ["bundle": bundle])
+            if device.family == "watch" {
+                _ = try fetch(device, "api/open", post: ["bundle": bundle])
+            } else {
+                try askOpen(device, bundle)
+            }
             // A watch whose screen sleeps opens the app and stays dark: the crown's button wakes it.
             // (Not pressed first: on the watch face it goes to the apps, which takes the open's place.)
             if device.family == "watch", let (page, usage) = Self.keys["home"] {
@@ -1994,8 +2009,8 @@ final class ControlService: @unchecked Sendable {
             return answer
         }
         var (after, still) = link.settle(since: watching, first: op == "open" || op == "hinge" ? 3 : 1.2)
-        // Now and then iOS lets an open go by (seen right after an app's install): what is in front
-        // says whether it did, where the device tells, and it is asked once more.
+        // iOS may say it opened an app that is not in front then (seen right after an app's
+        // install): what is in front tells, where the device says, and it is asked once more.
         if op == "open", let bundle = request["bundle"] as? String {
             func arrived(_ seconds: Double) -> Bool? {
                 let end = ProcessInfo.processInfo.systemUptime + seconds
@@ -2008,7 +2023,7 @@ final class ControlService: @unchecked Sendable {
             }
             if arrived(1.5) == false {
                 watching = link.watch()
-                _ = try fetch(device, "api/open", post: ["bundle": bundle])
+                try askOpen(device, bundle)
                 (after, still) = link.settle(since: watching, first: 3)
                 if arrived(3) == false {
                     answer["note"] = "\(bundle) did not come to the front, asked twice: look with `screen`, and at `crash list` if it was there for a moment."

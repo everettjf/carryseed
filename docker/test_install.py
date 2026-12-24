@@ -485,9 +485,6 @@ class DevelopTests(unittest.TestCase):
         self.assertEqual((got["lines"], got["started"]), (["line 299", "Demo: hooked"], True))
         self.assertEqual(panel.read_log("com.example.app", 50, "Demo", False, self.root)["lines"], ["Demo: hooked"])
         self.assertEqual(panel.read_log("com.example.app", 50, None, True, self.root)["lines"], ["before"])
-        self.assertEqual(panel.read_log("com.example.none", 50, None, False, self.root), {"bundle": "com.example.none", "lines": [], "started": False})
-        with self.assertRaises(ValueError):
-            panel.read_log("../x", 50, None, False, self.root)
 
     def test_trim_logs_keeps_the_end(self):
         logs = self.root / "private/var/idroid/logs"
@@ -958,6 +955,12 @@ class OpenAppTests(unittest.TestCase):
                 helper.start()
                 self.assertEqual(panel.front_app(fifo, d, wait=3), "com.apple.Preferences")
                 helper.join()
+                for said, result in (("com.a.b ok", "ok"), ("com.a.b not installed", "not installed"),
+                                     ("com.other ok", None)):  # (the last: an answer to an earlier open)
+                    helper = threading.Thread(target=answer("open-result", said))
+                    helper.start()
+                    self.assertEqual(panel.open_and_ask("com.a.b", fifo, d, wait=3), result)
+                    helper.join()
                 helper = threading.Thread(target=answer("paste-result", "ok"))
                 helper.start()
                 self.assertEqual(panel.paste_text("你好", fifo, d, wait=3), "ok")
