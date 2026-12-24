@@ -12,7 +12,7 @@ opening Contacts restarted iOS).
 **Works** (opens to its normal first screen; what needs an account, a SIM or hardware says so):
 App Store (opens, but says "Cannot Connect"; no Apple Account), Books, Calculator, Calendar, Camera (photos from the Mac's camera or a movie; see below),
 Clock, Compass (heading from Settings > Device), Contacts, FaceTime (asks for an Apple Account), Feedback, Files, Find My (asks to
-sign in), Fitness, Freeform, Games (opens; its service needs an account), Health, Home, Journal, Magnifier (no camera), Mail (add an account),
+sign in), Fitness, Freeform, Games (opens; its service needs an account), Health, Home, Magnifier (no camera), Mail (add an account),
 Maps, Messages, Music, News, Notes, Passwords, Phone, Photos, Podcasts, Preview, Reminders, Remote (needs
 Wi-Fi), Safari, Settings, Shortcuts, Stocks, Tips, Translate, TV, Voice Memos, Wallet, Watch,
 Weather (no forecasts; see below), iTunes Store.
@@ -42,11 +42,12 @@ Maps or Safari with little memory free were enough. Fixed in 0.10.52.
 small part of the firmware (the App cryptex) Carryseed did not install. A device made before gets
 it, 9 MB from Apple, the next time it starts with a network.
 
-**After some thousands of programs started in one run, new ones crash** ("Unable to make memory
-port"), until the device is restarted. Seen with shell loops run through `carryseed exec`, about
-4000 programs; ordinary use is far from it. iOS's log service keeps 256 KB for every program that
-has ended, because it is not told that the program is gone: a port that has received a message
-never reports that nobody can send to it any more.
+**After some thousands of programs started in one run, new ones crashed** ("Unable to make memory
+port"), until the device was restarted: iOS's log service kept 256 KB for every program that had
+ended, because it was not told that the program was gone. Fixed in 0.12.1: a port that had received
+a message never reported that nobody could send to it any more, and now it does.
+
+**Journal closes as it opens** on an iPhone (seen on an iPhone 18 Pro and an iPhone Duo, on 0.12.0 too).
 
 **Weather shows no forecasts.** It opens and draws its sky, but the app and its widget say
 "Weather Unavailable": every request to Apple's weather service is signed with FairPlay ("Mescal"),

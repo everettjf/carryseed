@@ -1,0 +1,28 @@
+copy send: kr=0
+copy send, taken: kr=0
+copy send, taken, senders: kr=0 srights 1 queued 0 nsrequest 1
+copy send, taken, right kept: kr=0x10004003
+copy send, taken, right given up: id=70 mscount=1
+copy send, at the end: kr=0 srights 0 queued 0 nsrequest 0
+queued, right given up: kr=0x10004003
+queued, senders: kr=0 srights 1 queued 1 nsrequest 1
+queued, then taken: id=70 mscount=1
+two of three taken: kr=0x10004003
+three of three taken: id=70 mscount=1
+move send: kr=0
+move send, queued: kr=0x10004003
+move send, taken: id=70 mscount=1
+no sender yet: id=70 mscount=0
+make send: kr=0
+make send, queued: kr=0x10004003
+make send, taken: id=70 mscount=2
+make send-once: kr=0
+send-once message queued, right given up: id=70 mscount=1
+too large: kr=0x10004004
+too large, destroyed: id=70 mscount=1
+reply right to the same port: kr=0x10004003
+reply right to the same port, senders: kr=0 srights 1 queued 0 nsrequest 1
+reply right to the same port, given up: id=70 mscount=2
+carried by a queued message: kr=0x10004003
+carried by a message whose port died: id=70 mscount=1
+end: reached

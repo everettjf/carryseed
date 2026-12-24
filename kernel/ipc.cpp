@@ -58,6 +58,7 @@ struct Msg {
   uint32_t bits;
   uint32_t id;
   uint32_t dest_right;
+  uint32_t dest_held;  // the port it was sent to, while it holds the send right it was sent with
   uint32_t reply_port;
   uint8_t reply_right;
   uint64_t io_notifier;  // the weak notifier reference carried by an IOKit callback
@@ -130,6 +131,8 @@ struct Port {
   uint8_t el_assoc;
   uint32_t el_assoc_gen;
   bool el_waiting;
+  bool kept;  // named by id outside the names (a task's special, registered or exception port,
+              // the host's special ports): forget_kept() when it dies, before the id is reused
   NotifyRef pd_notify;  // MACH_NOTIFY_PORT_DESTROYED: where the receive right goes when it would die
   int32_t owner_task;  // kernel objects that are a task's (its threads, its semaphores): that
                        // task; they end with it. -1: none
@@ -739,8 +742,24 @@ void release_right(uint32_t id, uint8_t right) {
   else if (right == R_SEND_ONCE) notify_send_once(id);
 }
 
+// The send right a message was sent with is the message's own until it is received or
+// destroyed; then it goes, and the port's receiver can hear that no senders are left. (It
+// was never given up before 0.12.1: a port that had received one message had a sender for
+// ever, and logd kept the log buffer of every program that had ended.)
+void hold_dest(Msg* m, uint32_t id, uint8_t right) {
+  m->dest_right = right;
+  if (right == R_SEND) m->dest_held = id;
+}
+
+void drop_dest(Msg* m) {
+  const uint32_t id = m->dest_held;
+  m->dest_held = 0;
+  if (id && g->ports[id].used && g->ports[id].alive) drop_send(id);
+}
+
 void destroy_msg(Msg* m) {
   if (!m) return;
+  drop_dest(m);
   if (m->io_notifier) {
     // An unread callback gone: the next change sends another.
     if (const uint32_t id = port_for_key(m->io_notifier)) g->ports[id].interest_queued = false;
@@ -822,6 +841,20 @@ void enqueue(uint32_t id, Msg* m) {
 
 // The receive right is gone: queued messages are destroyed, names holding send rights
 // in every task become dead names (with dead-name notifications where requested).
+// Port `id` dies: who kept it by id has a dead name from now on, and does not drop its right
+// to whatever port has the id next.
+void forget_kept(uint32_t id) {
+  auto forget = [id](uint32_t& slot) { if (slot == id) slot = kDead; };
+  for (uint32_t& slot : g->host_special) forget(slot);
+  for (uint32_t t = 0; t < g->task_hi; ++t) {
+    Task& tk = g->tasks[t];
+    if (!tk.used) continue;
+    for (uint32_t& slot : tk.special) forget(slot);
+    for (uint32_t& slot : tk.registered) forget(slot);
+    for (auto& x : tk.exc) forget(x.port);
+  }
+}
+
 void kill_port(uint32_t id, bool wake_self) {
   Port& p = g->ports[id];
   if (!p.used || !p.alive) return;
@@ -867,6 +900,7 @@ void kill_port(uint32_t id, bool wake_self) {
   }
   p.alive = false;
   p.recv_task = -1;
+  if (p.kept) forget_kept(id);
   while (Msg* m = p.head) {
     p.head = m->next;
     destroy_msg(m);
@@ -1257,6 +1291,7 @@ CopyoutMeta prepare_copyout_msg(Msg* m, uint32_t dest_id) {
   meta.local_name = idx ? name_of(idx) : 0;
   meta.seqno = dp.seqno++;
   meta.context = dp.context;
+  drop_dest(m);
   if (m->bits & 0x80000000u) {
     for (uint32_t i = 0; i < m->ndesc; ++i) {
       Desc& d = m->descs[i];
@@ -1887,6 +1922,7 @@ int special_port_set(int t, int which, uint32_t name) {
     if (!e || (!e->send_urefs && !e->recv)) return 17;
     id = e->port;
     g->ports[id].srights++;
+    g->ports[id].kept = true;
   }
   drop_send(g->tasks[t].special[which]);
   g->tasks[t].special[which] = id;
@@ -1917,6 +1953,7 @@ int host_special_set(int which, uint32_t name) {
     if (!e || (!e->send_urefs && !e->recv)) return 17;
     id = e->port;
     g->ports[id].srights++;
+    g->ports[id].kept = true;
   }
   drop_send(g->host_special[which]);
   g->host_special[which] = id;
@@ -1944,6 +1981,7 @@ int registered_set(int t, int which, uint32_t name) {
     if (!e || (!e->send_urefs && !e->recv)) return 17;
     id = e->port;
     g->ports[id].srights++;
+    g->ports[id].kept = true;
   }
   drop_send(g->tasks[t].registered[which]);
   g->tasks[t].registered[which] = id;
@@ -1989,7 +2027,10 @@ int exception_set(int t, uint32_t mask, uint32_t name, uint32_t behavior, uint32
     auto& x = g->tasks[t].exc[i];
     drop_send(x.port);
     x = {id, behavior, flavor};
-    if (id) g->ports[id].srights++;
+    if (id) {
+      g->ports[id].srights++;
+      g->ports[id].kept = true;
+    }
   }
   return 0;
 }
@@ -2810,6 +2851,7 @@ uint64_t kernel_send(uint32_t dest_name, uint32_t dest_disposition, const uint8_
   Msg* m;
   uint64_t r = copyin_msg(msg, size, bits & ~0x1F1Fu, 0, id, &m);
   if (r) {
+    release_right(dest_id, right);
     drop_send(notifier);
     return r;
   }
@@ -2818,7 +2860,7 @@ uint64_t kernel_send(uint32_t dest_name, uint32_t dest_disposition, const uint8_
   m->sender_ruid = m->sender_rgid = 0;
   m->sender_auid = -1;
   m->sender_asid = 100000;
-  m->dest_right = right;
+  hold_dest(m, dest_id, right);
   if (notifier) {
     m->descs[0].port = notifier;
     m->starts_io_interest = true;
@@ -2855,8 +2897,11 @@ uint64_t mach_msg(trap::Ctx& c, const MsgArgs& a) {
           Msg* m;
           send_err = copyin_msg(buf, a.send_size, a.bits, a.local, a.id, &m, &deallocs);
           if (!send_err) {
-            m->dest_right = right == R_RECEIVE ? R_SEND : right;
+            m->dest_right = R_SEND;  // (what a receive right as the destination is read as)
+            if (right != R_RECEIVE) hold_dest(m, dest_id, right);
             enqueue(dest_id, m);
+          } else if (right != R_RECEIVE) {
+            release_right(dest_id, right);
           }
         }
       }
