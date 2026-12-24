@@ -773,6 +773,16 @@ final class ControlService: @unchecked Sendable {
             let answer = try alone(request) { try snapshot(action, $0) }
             log(op, request, ["state": action + " done"])
             return answer
+        case "files":
+            let action = request["action"] as? String ?? "list"
+            if action == "list" { return try files(action, request) }
+            guard Self.actions else {
+                throw ControlError(message: "Agents may look but not act: turn on \"Let agents control devices\" in Carryseed's Settings > Agents.")
+            }
+            guard !stopped else { throw ControlError(message: Self.stoppedMessage) }
+            let answer = try alone(request) { try files(action, $0) }
+            log(op, request, ["state": action + " done"])
+            return answer
         case "forward":
             guard Self.actions else {
                 throw ControlError(message: "Agents may look but not act: turn on \"Let agents control devices\" in Carryseed's Settings > Agents.")
@@ -1112,6 +1122,82 @@ final class ControlService: @unchecked Sendable {
             Thread.sleep(forTimeInterval: 1)
         }
         throw ControlError(message: "\(app) was not installed within two minutes.")
+    }
+
+    // MARK: The user's files (DeviceFiles.swift)
+
+    private final class FilesAnswer<Answer>: @unchecked Sendable { var result: Result<Answer, Error>? }
+
+    /// `carryseed files`: what is in Files, in an app's Documents or in Photos; one put there, saved on
+    /// the Mac or deleted. Unlike `push` and `pull` it needs no "Develop on this device".
+    private func files(_ action: String, _ request: [String: Any]) throws -> [String: Any] {
+        let device = try device(request)
+        guard let base = device.web else { throw ControlError(message: "\(device.name) is not running: `start` it first.") }
+        let files = DeviceFiles(base: base)
+        let path = request["path"] as? String ?? ""
+        let place = (request["place"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        func now<Answer>(_ work: @escaping @Sendable () async throws -> Answer) throws -> Answer {
+            let box = FilesAnswer<Answer>(), done = DispatchSemaphore(value: 0)
+            Task.detached {
+                do { box.result = .success(try await work()) } catch { box.result = .failure(error) }
+                done.signal()
+            }
+            done.wait()
+            do { return try box.result!.get() } catch { throw ControlError(message: error.localizedDescription) }
+        }
+        func local() throws -> URL {
+            guard let file = request["file"] as? String, !file.isEmpty else { throw ControlError(message: "`files \(action)` needs \"file\": a file on this Mac.") }
+            return URL(fileURLWithPath: (file as NSString).expandingTildeInPath)
+        }
+        func named() throws -> String {
+            guard !path.isEmpty else { throw ControlError(message: "`files \(action)` needs \"path\": what to \(action), as `files list` names it.") }
+            return path
+        }
+        switch action {
+        case "list":
+            guard let place else { return ["device": device.id, "places": try now { try await files.places() }.map { ["place": $0.place, "name": $0.name] }] }
+            let entries = try now { try await files.list(place, path) }
+            return ["device": device.id, "place": place, "path": path, "entries": entries.map { entry -> [String: Any] in
+                var told: [String: Any] = ["name": entry.name, "kind": entry.kind]
+                if let size = entry.size { told["size"] = size }
+                if let modified = entry.modified { told["modified"] = ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: modified)) }
+                return told
+            }]
+        case "put":
+            let file = try local()
+            guard FileManager.default.isReadableFile(atPath: file.path) else { throw ControlError(message: "Cannot read \(file.path).") }
+            // A picture goes to Photos and any other file to Files, as one dropped on the window does.
+            let to = place ?? (DeviceFiles.isPicture(file) && path.isEmpty ? DeviceFiles.photos : DeviceFiles.files)
+            show(device, ControlMark(text: "Add \(file.lastPathComponent)", from: nil, to: nil))
+            let (added, failed) = try now { try await files.add([file], to: to, path) { _, _, _, _ in } }
+            if let first = failed.first { throw ControlError(message: first + (failed.count > 1 ? " (and \(failed.count - 1) more)" : "")) }
+            if added == 0, to == DeviceFiles.photos { throw ControlError(message: "Photos takes pictures and videos.") }
+            return ["device": device.id, "place": to, "added": added]
+        case "get":
+            let path = try named(), place = place ?? DeviceFiles.files
+            var file = try local(), isFolder: ObjCBool = false
+            let name = (path as NSString).lastPathComponent, above = (path as NSString).deletingLastPathComponent
+            guard let entry = try now({ try await files.list(place, above) }).first(where: { $0.name == name }) else { throw ControlError(message: "There is no \(path) in \(place).") }
+            if FileManager.default.fileExists(atPath: file.path, isDirectory: &isFolder), isFolder.boolValue { file.appendPathComponent(name) }
+            guard !FileManager.default.fileExists(atPath: file.path) else { throw ControlError(message: "\(file.path) is there already.") }
+            show(device, ControlMark(text: "Save \(name)", from: nil, to: nil))
+            let target = file
+            try now { try await files.getAll(place, path, folder: entry.isFolder, to: target) }
+            return ["device": device.id, "file": file.path]
+        case "folder":
+            let path = try named()
+            try now { try await files.makeFolder(place ?? DeviceFiles.files, path) }
+            return ["device": device.id, "path": path]
+        case "delete":
+            let path = try named()
+            var asked = request
+            if (asked["risk"] as? String ?? "").isEmpty { asked["risk"] = "It deletes \(path), which cannot be undone." }
+            try permit(device, "delete \((path as NSString).lastPathComponent)", asked, label: nil)
+            try now { try await files.delete(place ?? DeviceFiles.files, path) }
+            return ["device": device.id, "deleted": path]
+        default:
+            throw ControlError(message: "`files` takes the action list, put, get, folder or delete.")
+        }
     }
 
     // MARK: Developing (push, pull, exec, kill, tweak)

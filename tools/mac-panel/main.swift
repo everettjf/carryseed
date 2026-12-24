@@ -1328,21 +1328,33 @@ private final class PanelView: NSView {
     private var pointerButtons: UInt32 = 0
     private var pointerTracking: NSTrackingArea?
     private let setup: SetupView
-    var dropIPAs: (([URL]) -> Bool)?
+    var drop: (([URL]) -> Bool)?
 
-    // Every dragged item must be an .ipa file; they install one after another.
+    // Apps (.ipa) are installed; on a system with Files and Photos any other file, or a folder, is added
+    // to those. One item that has no place here refuses the drop.
     private func droppedFiles(_ sender: NSDraggingInfo) -> [URL] {
         let urls = sender.draggingPasteboard.readObjects(forClasses: [NSURL.self],
                                                          options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
-        let ipas = urls.filter {
-            $0.pathExtension.lowercased() == "ipa"
-                && (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
-        }
-        return ipas.count == urls.count ? ipas : []
+        return vm.device.model.hasFilesAndPhotos || urls.allSatisfy(Self.isApp) ? urls : []
+    }
+
+    static func isApp(_ file: URL) -> Bool {
+        file.pathExtension.lowercased() == "ipa" && (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
+    }
+
+    // Where the files go, said while they are held over the window.
+    private static func dropText(_ urls: [URL]) -> String {
+        let others = urls.filter { !isApp($0) }
+        guard !others.isEmpty else { return "Drop to install" }
+        let pictures = others.filter(DeviceFiles.isPicture).count
+        let to = pictures == 0 ? "Files" : pictures == others.count ? "Photos" : "Files and Photos"
+        return others.count == urls.count ? "Drop to add to \(to)" : "Drop to install and add to \(to)"
     }
 
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
-        guard !droppedFiles(sender).isEmpty else { return [] }
+        let files = droppedFiles(sender)
+        guard !files.isEmpty else { return [] }
+        dropTarget.label.stringValue = Self.dropText(files)
         dropTarget.isHidden = false
         return .copy
     }
@@ -1353,7 +1365,7 @@ private final class PanelView: NSView {
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
         dropTarget.isHidden = true
         let files = droppedFiles(sender)
-        return !files.isEmpty && dropIPAs?(files) == true
+        return !files.isEmpty && drop?(files) == true
     }
 
     init(link: PanelLink, vm: GuestVM) {
@@ -3724,8 +3736,8 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
         view.userActed = { ControlService.shared.userActed(id) }
         view.agentBar.toggle = { [weak self] in self?.toggleAgentsStopped(nil) }
         view.agentBar.setStopped(ControlService.shared.stopped)
-        view.dropIPAs = { [weak self] files in
-            self?.install(files)
+        view.drop = { [weak self] files in
+            self?.take(files)
             return self != nil
         }
         window.contentView = view
@@ -3916,7 +3928,7 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
         // notification dev.carryseed.panel.paste stands for Command-V, or with the object
         // "button" for the toolbar's Paste; "copy" for Command-C typed into iOS; "front" and
         // "leave" for the window's becoming the key window and ceasing to be it; "drop PATH" for
-        // a file dropped on it.)
+        // a file dropped on it; "files" for Device > Files….)
         if pasteHook == nil, ProcessInfo.processInfo.environment["CARRYSEED_TEST_PASTE"] == "1" {
             pasteHook = DistributedNotificationCenter.default().addObserver(
                 forName: Notification.Name("dev.carryseed.panel.paste"), object: nil, queue: .main) { [weak self] note in
@@ -3925,7 +3937,8 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
                 if what == "copy" { self.view.iosCopied() }
                 else if what == "front" { self.view.noteIOSClipboard() }
                 else if what == "leave" { self.view.takeIOSClipboard() }
-                else if let what, what.hasPrefix("drop ") { _ = self.view.dropIPAs?([URL(fileURLWithPath: String(what.dropFirst(5)))]) }
+                else if what == "files" { self.app.showFiles(of: self.vm.device) }
+                else if let what, what.hasPrefix("drop ") { _ = self.view.drop?([URL(fileURLWithPath: String(what.dropFirst(5)))]) }
                 else { fputs("paste hook: \(self.view.pasteMacClipboard(always: what == "button"))\n", stderr) }
             }
         }
@@ -4687,6 +4700,50 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
         view.installStatus.isHidden = false
     }
 
+    // What was dropped on the window: apps are installed, pictures and videos go to Photos, the rest
+    // to Files ("On My iPhone").
+    func take(_ files: [URL]) {
+        let apps = files.filter(PanelView.isApp), others = files.filter { !PanelView.isApp($0) }
+        if !apps.isEmpty { install(apps) }
+        guard !others.isEmpty, !closing else { return }
+        guard let device = deviceFiles, vm.device.model.hasFilesAndPhotos else {
+            view.confirmation.showTemporarily("\(vm.device.name) takes files once it is running")
+            return
+        }
+        let before = addTask, installs = apps.isEmpty ? nil : installTask
+        addTask = Task {
+            await installs?.value
+            await before?.value
+            hideStatus?.cancel()
+            var said: [String] = [], failed: [String] = []
+            let pictures = others.filter(DeviceFiles.isPicture), documents = others.filter { !DeviceFiles.isPicture($0) }
+            for (urls, place, name) in [(pictures, DeviceFiles.photos, "Photos"), (documents, DeviceFiles.files, "Files")] where !urls.isEmpty {
+                do {
+                    let (added, wrong) = try await device.add(urls, to: place) { [weak self] file, index, count, done in
+                        let text = "Adding \(file)" + (count > 1 ? " (\(index) of \(count))" : "") + (done > 0 && done < 1 ? " \(Int(done * 100))%" : "")
+                        Task { @MainActor in self?.showAdding(text) }
+                    }
+                    if added > 0 || wrong.isEmpty { said.append(added == 1 && urls.count == 1 ? "\(urls[0].lastPathComponent) to \(name)" : "\(added) to \(name)") }
+                    failed += wrong
+                } catch { failed.append(error.localizedDescription) }
+            }
+            adding = false
+            showInstall((said.isEmpty ? "" : "Added " + said.joined(separator: ", ") + (failed.isEmpty ? "" : ". ")) + (failed.isEmpty ? "" : "Not added: " + failed.joined(separator: "; ")))
+            hideStatus = Task {
+                try? await Task.sleep(nanoseconds: failed.isEmpty ? 6_000_000_000 : 20_000_000_000)
+                if !Task.isCancelled { view.installStatus.isHidden = true }
+            }
+        }
+        adding = true
+    }
+
+    private var addTask: Task<Void, Never>?
+    private var adding = false
+    private func showAdding(_ text: String) { if adding { showInstall(text) } }
+
+    /// The device's files, while it runs.
+    var deviceFiles: DeviceFiles? { vm.webPanelURL.map { DeviceFiles(base: $0) } }
+
     // Files join a queue and install one at a time, in order; a failure does not stop the rest.
     func install(_ files: [URL]) {
         guard !closing else { return }
@@ -4939,6 +4996,7 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
             return vm.device.model.family == .tv
         case #selector(chooseApp): return vm.device.model.supportsAppInstall
         case #selector(showSnapshots(_:)): return vm.device.installed
+        case #selector(showFiles(_:)): return vm.device.installed && vm.webPanelURL != nil
         case #selector(restartSpringBoard): return vm.device.model.capabilities.packages && vm.webPanelURL != nil
         default: break
         }
@@ -4946,6 +5004,7 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
     }
 
     @objc func showSnapshots(_ sender: Any?) { app.showSnapshots(of: vm.device) }
+    @objc func showFiles(_ sender: Any?) { app.showFiles(of: vm.device) }
 
     @objc func restartSpringBoard() {
         guard let base = vm.webPanelURL else { NSSound.beep(); return }
@@ -5385,6 +5444,15 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, HomeWindowDele
         return keeper
     }()
     private var snapshotWindows = [String: SnapshotsWindow]()
+    private var filesWindows = [String: FilesWindow]()
+
+    func showFiles(of device: Device) {
+        let window = filesWindows[device.id] ?? FilesWindow(system: device.model.os, deviceName: { device.name }, files: { [weak self] in
+            self?.controllers[device.id]?.deviceFiles
+        })
+        filesWindows[device.id] = window
+        window.show()
+    }
 
     func showSnapshots(of device: Device) {
         let window = snapshotWindows[device.id] ?? SnapshotsWindow(device: device, keeper: keeper, store: store,
@@ -5775,6 +5843,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, HomeWindowDele
         let snapshots = device.addItem(withTitle: "Snapshots…", action: #selector(DeviceController.showSnapshots(_:)), keyEquivalent: "s")
         snapshots.keyEquivalentModifierMask = [.command, .shift]
         snapshots.image = NSImage(systemSymbolName: "clock.arrow.trianglehead.counterclockwise.rotate.90", accessibilityDescription: "Snapshots")
+        let files = device.addItem(withTitle: "Files…", action: #selector(DeviceController.showFiles(_:)), keyEquivalent: "f")
+        files.keyEquivalentModifierMask = [.command, .shift]
+        files.image = NSImage(systemSymbolName: "folder", accessibilityDescription: "Files")
         device.addItem(withTitle: "Restart SpringBoard", action: #selector(DeviceController.restartSpringBoard),
                        keyEquivalent: "")
         device.addItem(.separator())

@@ -1,0 +1,10 @@
+folder: errno 0, returned 0x80000000 0 0 0 0xf0
+folder, path: at 20, its length counts the end: 1, the file's: 1
+folder, ids: file 1, device 1, volume 1
+folder, whole length: 1
+file: errno 0, returned 0x80000000 0 0 0 0xf0
+file, path: at 20, its length counts the end: 1, the file's: 1
+file, ids: file 1, device 1, volume 1
+file, whole length: 1
+without the option: errno 22
+end: reached

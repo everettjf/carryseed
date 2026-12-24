@@ -10,6 +10,7 @@ module_cache=$(mktemp -d "$source_dir/.module-cache.XXXXXXXX")
 trap 'rm -rf "$module_cache"' EXIT
 swiftc -O -target arm64-apple-macos27 -framework AVFoundation -framework WebKit -module-cache-path "$module_cache" \
     "$source_dir/Models.swift" "$source_dir/Devices.swift" "$source_dir/Snapshots.swift" "$source_dir/SnapshotsWindow.swift" "$source_dir/HomeWindow.swift" \
+    "$source_dir/DeviceFiles.swift" "$source_dir/FilesWindow.swift" \
     "$source_dir/GuestVM.swift" "$source_dir/MapPicker.swift" "$source_dir/MotionSensors.swift" "$source_dir/SeedView.swift" \
     "$source_dir/CameraLink.swift" "$source_dir/ControlService.swift" "$source_dir/Assistant.swift" "$source_dir/AssistantRecord.swift" \
     "$source_dir/AssistantVoice.swift" "$source_dir/AssistantPanel.swift" "$source_dir/main.swift" -o "$output_dir/mac-panel"

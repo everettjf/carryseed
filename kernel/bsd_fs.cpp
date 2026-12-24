@@ -358,9 +358,14 @@ Sys do_getattrlist(const char* host_path, const char* guest_path, uint64_t alist
          common & ~kCmnKnown, vol & ~vol_known, dir & ~kDirKnown, file & ~kFileKnown);
     return Sys::fail(d::EINVAL_);
   }
+  if (al[5] && !(options & 0x20)) return Sys::fail(d::EINVAL_);
   bool is_dir = S_ISDIR(st.st_mode);
   uint32_t rc = common & kCmnKnown, rv = vol & vol_known, rd = is_dir ? dir & kDirKnown : 0,
            rf = is_dir ? 0 : file & kFileKnown;
+  // FSOPT_ATTR_CMN_EXTENDED: the fork group's bits are more attributes of any file. LINKID,
+  // NOFIRMLINKPATH, REALDEVID and REALFSID; FSEventStreamCreate takes the folder it is to watch
+  // from the second, and watches everything where there is none.
+  const uint32_t rx = (options & 0x20) ? al[5] & 0xf0u : 0;
   // Size of the fixed part, to place variable data after it.
   uint32_t fixed = 4 + (returned ? 20 : 0);
   for (int b = 0; b < 31; ++b)
@@ -378,6 +383,7 @@ Sys do_getattrlist(const char* host_path, const char* guest_path, uint64_t alist
   static const uint8_t kFile[14] = {4, 8, 8, 4, 4, 4, 4, 4, 8, 8, 8, 0, 8, 8};
   for (int b = 0; b < 14; ++b)
     if (rf & (1u << b)) fixed += kFile[b];
+  fixed += (rx & 0x10 ? 8 : 0) + (rx & 0x20 ? 8 : 0) + (rx & 0x40 ? 4 : 0) + (rx & 0x80 ? 8 : 0);
 
   AttrOut o{gp<uint8_t>(buf), static_cast<uint32_t>(size), 4, fixed, false};
   // ATTR_CMN_ERROR comes right after the returned set, out of bit order, and only when
@@ -386,7 +392,7 @@ Sys do_getattrlist(const char* host_path, const char* guest_path, uint64_t alist
   // its four bytes stay counted in the fixed part (XNU's attr_pack_common).
   const bool error_packed = (rc & 0x20000000u) && (!returned || (options & 0x8 /*FSOPT_PACK_INVAL_ATTRS*/));
   if (returned) {
-    uint32_t set[5] = {(error_packed ? rc : rc & ~0x20000000u) | 0x80000000u, rv, rd, rf, 0};
+    uint32_t set[5] = {(error_packed ? rc : rc & ~0x20000000u) | 0x80000000u, rv, rd, rf, rx};
     o.put(set, 20);
   }
   if (error_packed) o.put32(0);
@@ -563,6 +569,10 @@ Sys do_getattrlist(const char* host_path, const char* guest_path, uint64_t alist
       }
     }
   }
+  if (rx & 0x10) o.put64(st.st_ino);
+  if (rx & 0x20) o.ref(guest_path, static_cast<uint32_t>(strlen(guest_path) + 1));
+  if (rx & 0x40) o.put32(static_cast<uint32_t>(mnt.fsid));
+  if (rx & 0x80) { int32_t f[2] = {mnt.fsid, 0x1a}; o.put(f, 8); }
   uint32_t total = o.var;
   if (o.overflow && !(options & 0x4 /*FSOPT_REPORT_FULLSIZE*/)) total = static_cast<uint32_t>(size);
   if (size >= 4) memcpy(gp<uint8_t>(buf), &total, 4);

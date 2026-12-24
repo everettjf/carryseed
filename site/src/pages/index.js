@@ -46,7 +46,8 @@ const roadmap = [
   ['0.11', 'Say it, and it is done: a beta of an assistant beside the device’s window. You talk or type; it looks at the screen, taps and types, answers aloud, and can be corrected or stopped midway, on your own ChatGPT account.'],
   ['0.12', 'Go back: snapshots of a device as a tree. Save it while it runs, go back to any moment, branch off from there or make a new device of it; agents can save one before they try something.'],
   ['0.13', 'Your agent writes the tweak: say what should change, and your own coding agent finds the view on the screen, writes the hook, builds and installs it, and looks at the result. The device is saved as a snapshot before.'],
-  ['0.14', 'Develop apps (current): one command builds your Xcode project, installs and opens the app on a device, shows its log as it comes, and names the line that crashed. No Apple Account.', true],
+  ['0.14', 'Develop apps: one command builds your Xcode project, installs and opens the app on a device, shows its log as it comes, and names the line that crashed. No Apple Account.'],
+  ['0.15', 'Files and photos, in and out (current): drop them on a device’s window and they are in Files or Photos; the Files window brings them back to the Mac; your agent does both with one command.', true],
   ['1.0', 'Stable: the known issues that can be fixed, fixed.'],
 ];
 
@@ -114,6 +115,10 @@ export default function Home() {
             Vision Pro and an Apple HomeView, each from Apple’s own firmware and in a window of its own, several at a
             time as far as your Mac’s memory goes. Touch with the mouse and trackpad, type with the keyboard, turn it,
             fold it, use the TV’s remote or the Vision Pro’s Digital Crown.
+          </p>
+          <p>
+            Drop a file on the window and it is in the Files app; a picture goes to Photos, an .ipa is installed. Device
+            &gt; Files… brings them back to the Mac. (<Link to="/docs/#files-and-photos">Files and photos</Link>, new in 0.15)
           </p>
           <div className={styles.pair}>
             <figure>

@@ -55,6 +55,7 @@ Carryseed 只在 Apple Silicon 的 macOS 上运行。应用会启动自带的小
 - 原生 Mac 窗口（`mac-panel`）：用鼠标触摸，用妙控鼠标或触控板拖动和捏合（或按住 Option 拖动），
   Mac 键盘作为硬件键盘，Home / 电源 / 音量按键，声音从 Mac 扬声器输出，设置窗口里可以调电量和充电状态。
 - 把未加密的 `.ipa` 拖到窗口上即可安装自己的应用，每种设备都可以。
+- 把其他任何文件拖到窗口上：图片和视频进“照片”，其余进“文件”；Device > Files… 能把它们取出来（[说明](docs/user-guide.md#files-and-photos)）。
 - 49 个系统自带应用都能打开，主屏幕有壁纸。
 - 多台设备并排（0.6 起）：iPhone、iPhone Duo（可折叠，铰链可停在任意角度）、iPad 和 Apple Watch，
   主窗口列出所有设备。
@@ -154,7 +155,8 @@ brew install --cask everettjf/tap/carryseed
 | 0.11 | 说一句就做好：设备窗口旁的助手（测试版），开口就能用。它用 GPT-Live 听和说，用 GPT-6.1 看屏幕和操作，走你自己的 ChatGPT 账号（[docs/assistant.md](docs/assistant.md)） |
 | 0.12 | 随时退回：设备快照，排成一棵树。运行中就能存，能退回任何一个、从那里另开分支，或用它新建一台设备；agent 动手前也可以先存一个（[说明](docs/user-guide.md#snapshots)） |
 | 0.13 | 让你的 agent 写插件：说出想改什么，你自己的编程 agent 找到屏幕上的视图（`carryseed views`、`classes`）、建项目（`tweak new`）、构建并安装（`tweak install dir=`）、再看效果；动手前自动给设备存一个快照（[说明](docs/tweak-development.md#say-what-you-want-your-agent-writes-it)） |
-| **0.14** | **开发 App**（当前）：`carryseed app run` 构建你的 Xcode 项目，安装并打开，日志随时跟着看（`log follow=true`），崩溃会指出是哪一行；`app debug` 用 lldb 调试（[说明](docs/app-development.md)） |
+| 0.14 | 开发 App：`carryseed app run` 构建你的 Xcode 项目，安装并打开，日志随时跟着看（`log follow=true`），崩溃会指出是哪一行；`app debug` 用 lldb 调试（[说明](docs/app-development.md)） |
+| **0.15** | **文件和照片进出**（当前）：拖到窗口上就进去，用 Device > Files… 取出来，agent 用 `carryseed files`；“文件”App 立刻就能看到（[说明](docs/user-guide.md#files-and-photos)） |
 | 1.0 | 稳定版：能修的已知问题都修掉 |
 
 详情见 [PLAN.md](PLAN.md) 第 8 节。

@@ -16,7 +16,7 @@
 import AppKit
 import Foundation
 
-let serverVersion = "0.14.1"
+let serverVersion = "0.15.0"
 
 var socketPath: String {
     if let path = ProcessInfo.processInfo.environment["CARRYSEED_CONTROL_SOCKET"], !path.isEmpty { return path }
@@ -168,6 +168,12 @@ let tools: [[String: Any]] = [
          required: ["action"]),
     tool("install", "Install an app", "Install an .ipa file of this Mac on a running device, and answer with the app's bundle identifier for `open`. Apps from the App Store, which are encrypted, do not run. The app must be made for the device's system: an iPhone app goes on iPhones, iPads and Apple Vision Pro; Apple TV and HomeView take tvOS apps, Apple Watch watchOS apps.",
          ["file": ["type": "string", "description": "The .ipa file's path on this Mac."] as [String: Any]], required: ["file"]),
+    tool("files", "Files in and out", "The user's files on a running device. A `place` is files (what the Files app keeps on the device), photos (Photos), or app:BUNDLE (an installed app's Documents folder); action=list without one gives those there are, and with one what the folder `path` in it holds. action=put copies `file` of this Mac, a file or a folder, into the folder `path` of `place`; without a place a picture or video goes to Photos and anything else to Files. action=get saves `path` of `place` as `file` on this Mac. action=folder makes a folder, action=delete deletes (the user is asked first).",
+         ["action": ["type": "string", "enum": ["list", "put", "get", "folder", "delete"]] as [String: Any],
+          "place": ["type": "string", "description": "files (the default), photos, or app:BUNDLE."] as [String: Any],
+          "path": ["type": "string", "description": "A path in the place, for example \"Reports/May.pdf\"."] as [String: Any],
+          "file": ["type": "string", "description": "A path on this Mac: what to put, or where to save (a folder, or the file's new name)."] as [String: Any]],
+         required: ["action"]),
     tool("uninstall", "Uninstall an app", "Remove an app that was installed (not one of the system's own), with its data. The user is asked first.",
          ["bundle": ["type": "string", "description": "The app's bundle identifier, from `apps` or `install`."] as [String: Any]], required: ["bundle"]),
     tool("apps", "List apps", "The apps on a running device: name, bundle identifier, and whether it is iOS's own or installed.", readOnly: true),
@@ -448,6 +454,12 @@ func usage() -> Never {
       stop [device=NAME]                        shut a device down
       install file=APP.ipa                      install an app on a running device
       uninstall bundle=BUNDLE                   remove an installed app and its data (the user is asked)
+      files list [place=PLACE] [path=FOLDER]    the user's files: places are files (the Files app), photos,
+                                                app:BUNDLE (an app's Documents)
+      files put file=FILE [place=…] [path=…]    copy a file or folder of this Mac in: pictures and videos to
+                                                Photos, others to Files, unless a place is named
+      files get path=PATH file=FILE [place=…]   save one on this Mac
+      files folder path=PATH, files delete path=PATH
       snapshot save [name=NAME]                 keep the whole device as it is, running or not
       snapshot list                             its snapshots, the tree they make (`parent`)
       snapshot restore name=NAME                go back to one; what is there now is saved first
@@ -538,7 +550,7 @@ if command == "fold" || command == "unfold" {
 }
 var out: String?
 // Values that are text whatever they look like.
-let textual: Set<String> = ["text", "device", "bundle", "name", "to", "file", "risk", "path", "filter", "sh", "user", "owner", "mode", "cwd", "action", "match", "report", "dir", "framework", "read", "scheme", "project", "configuration", "for", "script"]
+let textual: Set<String> = ["text", "device", "bundle", "name", "to", "file", "risk", "path", "filter", "sh", "user", "owner", "mode", "cwd", "action", "match", "report", "dir", "framework", "read", "scheme", "project", "configuration", "for", "script", "place"]
 var rest = Array(arguments.dropFirst())
 // `exec ... -- PROGRAM ARGUMENTS`: what follows -- is the program, word for word.
 if let dashes = rest.firstIndex(of: "--") {
@@ -547,7 +559,7 @@ if let dashes = rest.firstIndex(of: "--") {
 }
 // `tweak install|list|remove|setup`, `crash list|show`, `forward add|list|remove`, `snapshot save|…`: the first
 // word is what to do.
-if command == "tweak" || command == "crash" || command == "forward" || command == "snapshot" || command == "app", let action = rest.first, !action.contains("=") {
+if command == "tweak" || command == "crash" || command == "forward" || command == "files" || command == "snapshot" || command == "app", let action = rest.first, !action.contains("=") {
     request["action"] = action
     rest.removeFirst()
 }

@@ -6,10 +6,12 @@ A device is expected to do everything on the list; what a system has no way to d
 below, with the reason. See README.md."""
 import json
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
 import time
+import zlib
 from pathlib import Path
 
 BUILD = Path(__file__).resolve().parents[2] / "build/devices"
@@ -57,6 +59,15 @@ def see(device, word, seconds=20):
         if time.time() > end:
             raise Failed(f"no {word!r} on the screen: {seen[:6]}")
         time.sleep(1)
+
+
+def png(width, height):
+    """A picture of one colour."""
+    def part(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    rows = (b"\0" + b"\x30\x90\x60" * width) * height
+    return (b"\x89PNG\r\n\x1a\n" + part(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+            + part(b"IDAT", zlib.compress(rows)) + part(b"IEND", b""))
 
 
 class Check:
@@ -162,6 +173,35 @@ class Check:
         if "check-tool Darwin" not in run.stdout or "works" not in run.stdout:
             raise Failed((run.stdout + run.stderr).strip()[:200])
 
+    def check_watch(self):
+        """A program that watches a folder hears of the file made in it, and of no other."""
+        run = subprocess.run(["carryseed", "exec", f"device={self.id}", "--", "/private/var/mobile/check-tool", "watch"],
+                             capture_output=True, text=True, timeout=100)
+        if "heard inside" not in run.stdout or "heard outside" in run.stdout:
+            raise Failed((run.stdout + run.stderr).strip()[-300:])
+
+    def check_user_files(self):
+        """Files in and out: an app's Documents on every system, Files and Photos where they are."""
+        places = [p["place"] for p in self.do("files", "action=list")["places"]]
+        wanted = [f"app:{BUNDLE}"] + (["files", "photos"] if self.family in ("phone", "pad", "vision") else [])
+        if missing := [p for p in wanted if p not in places]:
+            raise Failed(f"no {missing} in {places}")
+        with tempfile.TemporaryDirectory() as folder:
+            file = Path(folder, "Über + 1%.txt")
+            file.write_text("out and back")
+            for place in wanted[:2]:
+                self.do("files", "action=put", f"file={file}", f"place={place}", "path=check folder")
+                self.do("files", "action=get", f"place={place}", "path=check folder", f"file={folder}/{place[:3]}")
+                if Path(folder, place[:3], file.name).read_text() != "out and back":
+                    raise Failed(f"{place}: it came back different")
+                self.do("files", "action=delete", f"place={place}", "path=check folder")
+                if "check folder" in [e["name"] for e in self.do("files", "action=list", f"place={place}")["entries"]]:
+                    raise Failed(f"{place}: it is not deleted")
+            if "photos" in wanted:
+                picture = Path(folder, "check.png")
+                picture.write_bytes(png(64, 64))
+                self.do("files", "action=put", f"file={picture}", "place=photos")
+
     def check_debug(self):
         """An app started for lldb stands, says so in lldb's protocol, and goes on without it."""
         host, port = self.do("debug", f"bundle={BUNDLE}", "start=true")["address"].split(":")
@@ -212,7 +252,7 @@ class Check:
 
 
 ORDER = ["system app", "refuses", "install", "touch", "type", "paste", "turn", "files",
-         "program", "debug", "home log", "home", "iphone app", "uninstall", "restart"]
+         "program", "watch", "user files", "debug", "home log", "home", "iphone app", "uninstall", "restart"]
 
 
 def main():

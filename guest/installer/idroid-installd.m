@@ -1141,6 +1141,56 @@ static void pasteNow(BOOL image, NSData *png, NSString *text) {
   [result writeToFile:kPasteResult atomically:YES encoding:NSUTF8StringEncoding error:nil];
 }
 
+// "-photo TOKEN": adds the pictures and videos the host left in photos/TOKEN to Photos, and says in
+// photos/TOKEN.result "ok", or why not. Photos' own classes, looked up as they are used: not every
+// system has them.
+static NSString *const kPhotos = @"/private/var/idroid/photos";
+
+@protocol IDroidPhotoLibrary <NSObject>
++ (id)sharedPhotoLibrary;
+- (BOOL)performChangesAndWait:(dispatch_block_t)change error:(NSError **)error;
+@end
+@protocol IDroidPhotoCreation <NSObject>
++ (id)creationRequestForAsset;
+- (void)addResourceWithType:(NSInteger)type fileURL:(NSURL *)url options:(id)options;
+@end
+
+static NSString *addPhotos(NSString *folder) {
+  dlopen("/System/Library/Frameworks/Photos.framework/Photos", RTLD_LAZY);
+  Class library = NSClassFromString(@"PHPhotoLibrary"), creation = NSClassFromString(@"PHAssetCreationRequest");
+  if (!library || !creation) return @"this system has no Photos";
+  NSArray *names = [NSFileManager.defaultManager contentsOfDirectoryAtPath:folder error:nil];
+  if (!names.count) return @"no picture";
+  for (NSString *name in names) {
+    NSURL *url = [NSURL fileURLWithPath:[folder stringByAppendingPathComponent:name]];
+    const BOOL movie = [@[ @"mov", @"mp4", @"m4v" ] containsObject:name.pathExtension.lowercaseString];
+    NSError *error = nil;
+    @try {
+      if (![(id<IDroidPhotoLibrary>)[library sharedPhotoLibrary] performChangesAndWait:^{
+            // (PHAssetResourceTypePhoto 1, PHAssetResourceTypeVideo 2)
+            [(id<IDroidPhotoCreation>)[creation creationRequestForAsset] addResourceWithType:movie ? 2 : 1 fileURL:url options:nil];
+          } error:&error])
+        return [NSString stringWithFormat:@"Photos did not take it: %@", error.localizedDescription ?: @"no reason given"];
+    } @catch (NSException *e) {
+      return [@"exception " stringByAppendingString:e.reason ?: e.name];
+    }
+  }
+  return @"ok";
+}
+
+static void addPhotosForHost(NSString *token) {
+  static dispatch_queue_t queue;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{ queue = dispatch_queue_create("dev.idroid.installd.photo", DISPATCH_QUEUE_SERIAL); });
+  if (!token.length || [token containsString:@"/"] || [token hasPrefix:@"."]) return;
+  dispatch_async(queue, ^{ @autoreleasepool {
+    NSString *folder = [kPhotos stringByAppendingPathComponent:token];
+    NSString *result = addPhotos(folder);
+    NSLog(@"photo for the host: %@", result);
+    [result writeToFile:[folder stringByAppendingString:@".result"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+  } });
+}
+
 // "-copied N": what was copied in iOS, for the Mac's pasteboard. kCopied then holds a JSON
 // object: "count", the pasteboard's change count, and where that is not N (what the host saw
 // last; none given: only the count is wanted) and the host did not put it there itself, "text", or
@@ -1368,6 +1418,10 @@ static void openAppByte(char c) {
   }
   if (!strncmp(line, "-copied", 7) && (line[7] == 0 || line[7] == ' ')) {
     copiedForHost(line[7] ? line + 8 : "");
+    return;
+  }
+  if (!strncmp(line, "-photo ", 7)) {
+    addPhotosForHost([NSString stringWithUTF8String:line + 7]);
     return;
   }
   if (!strcmp(line, "-run")) {

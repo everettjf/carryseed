@@ -83,6 +83,18 @@ carryseed install file=/path/App.ipa  # install an app; answers with its bundle 
 carryseed uninstall bundle=BUNDLE    # remove an installed app and its data; the user is asked
 ```
 
+Files in and out (Carryseed 0.15), for example a document the task needs, or a result to hand back:
+
+```sh
+carryseed files put file=/path/Report.pdf            # to the Files app (On My iPhone); pictures and videos to Photos
+carryseed files put file=/path/data.json place=app:BUNDLE   # into an installed app's Documents
+carryseed files list                                 # the places there are; place=files path=FOLDER: what is in one
+carryseed files get path=Reports/May.pdf file=/path/to/save  # place=files unless you name another
+```
+
+A name that is taken gets a number (`Report 2.pdf`): nothing is overwritten. The Files app
+shows it at once. `files delete` asks the user.
+
 Snapshots (Carryseed 0.12): the whole device, its apps, files, settings and tweaks, as it is now.
 
 ```sh

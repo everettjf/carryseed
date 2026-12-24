@@ -107,6 +107,8 @@ Also known:
 - Since 0.6.0 apps in the background are closed when memory runs low, as on an iPhone: an app
   you go back to may start again. Before, every app opened stayed in memory, and after a few
   dozen Safari could no longer load pages.
+- Until 0.15 the Files app, and any other program that watches a folder (FSEvents), did not hear of files
+  that another program made or changed: they came up when it looked again.
 - Wi-Fi shows as off in Settings, and apps that ask the Wi-Fi service itself (Remote) say to
   turn it on: no Wi-Fi chip is emulated, so its daemon does not run. The network works (it is
   the Mac's), and apps that ask which kind of network they are on are told Wi-Fi.
@@ -259,7 +261,7 @@ Also known:
   seconds.
 - Copy on the Mac, paste in iOS (since 0.8.15, from #8): text and pictures, with Command-V or
   Paste in the toolbar. The other way since 0.12.2: what you copy in iOS is on the Mac's clipboard
-  after Command-C, or once you go to another window. Files and other kinds do not go across. Not on
+  after Command-C, or once you go to another window. Files go by drag and drop instead (since 0.15). Not on
   Apple Watch, Apple TV or HomeView.
 - Ports (since 0.10.2): what listens in iOS is reached from the Mac only through
   `carryseed forward` ([guide](docs/packages.md#reach-a-port-of-the-device-from-the-mac)), TCP

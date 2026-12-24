@@ -19,6 +19,7 @@ import socket
 import stat
 import struct
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -30,6 +31,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 from xml.parsers.expat import ExpatError
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # (the entrypoint loads this file by its path)
+import devicefiles  # noqa: E402
 
 FRAME, POWER, TOUCH, KEY = 0x42464449, 0x57504449, 0x43544449, 0x594B4449
 PICTURES = 0x504E4449  # which pictures the link sends ('IDNP')
@@ -1003,6 +1007,11 @@ def _ask_installd(command, answer, fifo=None, data=None, wait=3.0):
         except OSError:
             time.sleep(0.02)
     return None
+
+
+def add_photo(token, fifo=None, data=None, wait=120.0):
+    """Has iOS add the pictures and videos in photos/TOKEN (devicefiles.put) to its Photos."""
+    return _ask_installd(b"-photo " + token.encode() + b"\n", f"photos/{token}.result", fifo, data, wait) or "iOS does not answer"
 
 
 def open_and_ask(bundle, fifo=None, data=None, wait=6.0):
@@ -2496,6 +2505,8 @@ def make_handler(bridge: PanelBridge, battery: Battery, location: "Location" = N
                     self._json({"error": "Cannot read receipt"}, HTTPStatus.INTERNAL_SERVER_ERROR)
             elif self.path == "/api/apps":
                 self._json({"apps": installed_apps()})
+            elif self.path.partition("?")[0] in ("/api/files", "/api/files/list", "/api/files/get"):
+                self._files_get()
             elif self.path == "/api/ready":
                 # The Home Screen is up (idroid-installd's home-ready, gone before each boot).
                 self._json({"ready": (DATA / "root/private/var/idroid/home-ready").exists()})
@@ -2575,6 +2586,53 @@ def make_handler(bridge: PanelBridge, battery: Battery, location: "Location" = N
             else:
                 self.send_error(HTTPStatus.NOT_FOUND)
 
+        def _files_get(self):
+            """The user's files (devicefiles.py): the places, a folder's entries, a file's bytes."""
+            what, _, query = self.path.partition("?")
+            asked = {k: v[0] for k, v in parse_qs(query, keep_blank_values=True).items()}
+            place, path, root = asked.get("place", ""), asked.get("path", ""), DATA / "root"
+            try:
+                if what == "/api/files":
+                    self._json({"places": devicefiles.places(root, installed_apps())})
+                    return
+                if what == "/api/files/list":
+                    self._json({"entries": devicefiles.listing(root, place, path)})
+                    return
+                source, size = devicefiles.open_file(root, place, path)
+            except (OSError, ValueError) as e:
+                self._json({"error": devicefiles.why(e)}, HTTPStatus.BAD_REQUEST)
+                return
+            with source:
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Length", str(size))
+                self.end_headers()
+                while size:
+                    chunk = source.read(min(size, 1024 * 1024))
+                    if not chunk:  # made shorter meanwhile: the client sees that bytes are missing
+                        self.close_connection = True
+                        return
+                    self.wfile.write(chunk)
+                    size -= len(chunk)
+
+        def _files_put(self):
+            self.close_connection = True  # as in _install
+            asked = {k: v[0] for k, v in parse_qs(urlparse(self.path).query, keep_blank_values=True).items()}
+            if not self._same_origin_ok("application/octet-stream"):
+                self._json({"error": "Expected same-origin binary upload"}, HTTPStatus.FORBIDDEN)
+                return
+            length = self.headers.get("Content-Length", "")
+            if self.headers.get("Transfer-Encoding") or not re.fullmatch(r"[0-9]{1,20}", length):
+                self._json({"error": "Expected Content-Length"}, HTTPStatus.LENGTH_REQUIRED)
+                return
+            try:
+                name = devicefiles.put(DATA / "root", asked.get("place"), asked.get("path"), self.rfile, int(length),
+                                       asked.get("replace") == "1", add_photo)
+            except (OSError, ValueError) as e:
+                self._json({"error": devicefiles.why(e)}, HTTPStatus.BAD_REQUEST)
+                return
+            self._json({"name": name})
+
         def _install(self):
             self.close_connection = True  # An early rejection leaves unread body bytes.
             if not self._same_origin_ok("application/octet-stream"):
@@ -2618,6 +2676,9 @@ def make_handler(bridge: PanelBridge, battery: Battery, location: "Location" = N
         def do_POST(self):
             if self.path.partition("?")[0] == "/api/install":
                 self._install()
+                return
+            if self.path.partition("?")[0] == "/api/files/put":
+                self._files_put()
                 return
             if not self._same_origin_ok():
                 self.send_error(HTTPStatus.FORBIDDEN, "cross-origin or non-JSON control request rejected")
@@ -2731,6 +2792,14 @@ def make_handler(bridge: PanelBridge, battery: Battery, location: "Location" = N
                     self.send_error(HTTPStatus.BAD_REQUEST, str(e))
                 except OSError:
                     self.send_error(HTTPStatus.INTERNAL_SERVER_ERROR, "could not save the apps")
+                return
+            if self.path in ("/api/files/folder", "/api/files/delete"):
+                change = devicefiles.make_folder if self.path.endswith("folder") else devicefiles.remove
+                try:
+                    change(DATA / "root", data.get("place"), data.get("path"))
+                    self._json({"ok": True})
+                except (OSError, ValueError) as e:
+                    self._json({"error": devicefiles.why(e)}, HTTPStatus.BAD_REQUEST)
                 return
             if self.path == "/api/uninstall":
                 try:

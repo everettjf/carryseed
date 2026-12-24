@@ -66,6 +66,8 @@ struct DeviceModel: Decodable, Hashable {
     var supportsRotation: Bool { capabilities.rotation }
     var supportsCamera: Bool { capabilities.camera }
     var supportsAppInstall: Bool { capabilities.appInstall }
+    /// Whether the system has the Files app and Photos, for files dropped on the window.
+    var hasFilesAndPhotos: Bool { family == .phone || family == .pad || family == .vision }
     @MainActor var defaultMemory: Int { memoryMB > 0 ? memoryMB : GuestVM.defaultMemory }
 
     /// The CPU features the model's generation needs of the Mac and this one has not

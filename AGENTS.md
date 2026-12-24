@@ -70,7 +70,7 @@ Linux VM (libkrun) the Mac app starts:
 | `guest/` | iDroid code running inside iOS (arm64e, iOS SDK): speaker audio and haptics plugin (`guest/audio/`), IPv4 DNS bridge (`guest/dns/`), IPA installer daemon (`guest/installer/`), what `carryseed views` and `classes` look with (`guest/look/`) |
 | `tools/fwprep/` | Firmware preparation tool (Go + cgo LZFSE), built for the VM and the host |
 | `tools/gdbserve/` | The debugger's server for lldb (C++20, ptrace), run in the VM on an iOS process (`carryseed app debug`, `debug`) |
-| `tools/mac-panel/` | The Mac app (Swift, `build.sh`): windows, VM, devices, the assistant (`Assistant*.swift`), snapshots of a device (`Snapshots*.swift`), and the device control service for agents (`ControlService.swift`) with its `carryseed` command and MCP server (`cli/`) |
+| `tools/mac-panel/` | The Mac app (Swift, `build.sh`): windows, VM, devices, the assistant (`Assistant*.swift`), snapshots of a device (`Snapshots*.swift`), its files (`DeviceFiles.swift`, `FilesWindow.swift`; the VM's side is `docker/devicefiles.py`), and the device control service for agents (`ControlService.swift`) with its `carryseed` command and MCP server (`cli/`) |
 | `tools/` | `panel.py` (panel/audio client), `gen_*_names.py` |
 | `fw/` | Firmware analysis (`isa_census.py`) |
 | `scripts/` | Build, test and symbolication scripts |

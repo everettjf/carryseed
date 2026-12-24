@@ -72,7 +72,7 @@ export default {
           items: [
             { label: 'Blog', to: '/blog/' },
             { label: 'GitHub', href: github },
-            { label: 'Modern Tweaks: techniques and a package source', href: 'https://mtweak.dev/' },
+            { label: 'Modern Tweaks', href: 'https://mtweak.dev/' },
             { label: 'iDroid, where it comes from', href: 'https://github.com/tiann/iDroid' },
             { label: 'llms.txt (for AI agents)', href: 'https://carryseed.com/llms.txt' },
           ],

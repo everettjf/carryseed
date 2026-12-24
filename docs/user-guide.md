@@ -362,6 +362,32 @@ iPhone Duo (folded) and the iPads have a camera.
 - **None** sends no frames. This is the default when the Mac has no camera,
   and the Mac camera option is then disabled.
 
+## Files and photos
+
+Move files between the Mac and a running device (since 0.15):
+
+- **In:** drop files or folders on the device's window. Pictures and videos go to Photos,
+  everything else to the Files app (On My iPhone, or iPad, or Apple Vision Pro), and `.ipa` files
+  are installed. The window says which while you hold them over it. A file of a name that is
+  there already gets a number ("Report 2.pdf"); nothing is written over.
+- **Out:** choose Device > Files… (Command-Shift-F). The window lists what is in Files, the
+  camera's pictures in Photos, and the Documents folder of each app you installed. Drag what
+  you want to the Finder, or select it and click **Save to Mac…**. A double-click opens a copy on the Mac.
+- The same window takes files too: drop them on a folder, or click **Add Files…**. That is how
+  a file gets into one app's Documents. **Delete…** removes at once, without a trash.
+
+Apple Watch, Apple TV and HomeView have neither Files nor Photos to put things in: there the
+window shows the Documents of the apps you installed, and a drop on the device's window takes apps only.
+
+From a shell, or for your agent:
+
+```sh
+carryseed files put file=~/Desktop/Report.pdf           # to Files; a picture goes to Photos
+carryseed files list                                    # the places: files, photos, app:BUNDLE
+carryseed files list place=files path=Reports
+carryseed files get path=Reports/May.pdf file=~/Desktop
+```
+
 ## Install an app
 
 Carryseed installs unencrypted `.ipa` files: apps you build yourself or open-source apps. Apps

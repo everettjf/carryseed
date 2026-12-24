@@ -33,6 +33,7 @@
 #include "commpage.h"
 #include "crashreport.h"
 #include "fileport.h"
+#include "fsevents.h"
 #include "hostlink.h"
 #include "identity.h"
 #include "iokit.h"
@@ -1773,6 +1774,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       }
       Sys net_res;
       if (net_ioctl(fd, req, a[2], &net_res)) return net_res;
+      if ((req & 0xff00u) == ('s' << 8) && fsevents::handle_ioctl(fd, req, a[2], &net_res)) return net_res;
       switch (req) {
         case 0x800c6502u:  // SIOCSKEVFILT: the kernel event socket's filter
           return Sys::ok();
@@ -1781,21 +1783,6 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
           const char* name = gp<char>(a[2]) + 4;
           uint32_t id = !strncmp(name, "com.apple.network.statistics", 96) ? 2u : 1u;
           memcpy(gp<void>(a[2]), &id, 4);
-          return Sys::ok();
-        }
-        case 0x80187301u: {  // FSEVENTS_CLONE: struct fsevent_clone_args { list, n, depth, int32_t *fd }
-          if (!a[2]) return Sys::fail(d::EFAULT_);
-          uint64_t out_fd_ptr = 0;
-          memcpy(&out_fd_ptr, gp<uint8_t>(a[2]) + 16, 8);
-          if (!out_fd_ptr) return Sys::fail(d::EINVAL_);
-          int pfd[2];
-          if (pipe2(pfd, O_CLOEXEC) != 0) return Sys::fail(d::err(errno));
-          // Keep the write end open so the fsevents reader thread blocks idle instead of spinning on EOF.
-          static int g_fsevents_wr[8];
-          static int g_fsevents_n = 0;
-          if (g_fsevents_n < 8) g_fsevents_wr[g_fsevents_n++] = pfd[1];
-          int32_t rfd = pfd[0];
-          memcpy(gp<uint8_t>(out_fd_ptr), &rfd, 4);
           return Sys::ok();
         }
         case 0x8004667eu: {  // FIONBIO

@@ -60,6 +60,8 @@ app's window.
   your Mac's keyboard as a hardware keyboard, Home / power / volume buttons, sound through the
   Mac's speakers, and a settings window for the battery level and charging.
 - Install your own unencrypted `.ipa` apps by dropping them on the window, on every model.
+- Drop any other file on the window: pictures and videos go to Photos, the rest to the Files app; Device > Files… takes
+  them out again ([guide](docs/user-guide.md#files-and-photos)).
 - All 49 built-in apps open, and the Home Screen has its wallpaper.
 - Say what you want done (0.11, beta, off until you agree to it): an assistant beside the device's window hears you, looks at the
   screen, taps and types, and answers aloud; change your mind or say "stop" while it works. It uses
@@ -170,7 +172,8 @@ it helps others find the project.
 | 0.11 | Say it, and it is done: a beta of an assistant in the device's window that you talk to. It hears and speaks through GPT-Live, looks at the screen and operates it with GPT-6.1, on your own ChatGPT account ([docs/assistant.md](docs/assistant.md)) |
 | 0.12 | Go back: snapshots of a device as a tree. Save it while it runs, go back to any moment, branch off from there, or make a new device of it; agents save one before they try something ([guide](docs/user-guide.md#snapshots)) |
 | 0.13 | Your agent writes the tweak: say what should change, and your own coding agent finds the view (`carryseed views`, `classes`), makes a project (`tweak new`), builds and installs it (`tweak install dir=`) and looks at the result; the device is saved as a snapshot before ([guide](docs/tweak-development.md#say-what-you-want-your-agent-writes-it)) |
-| **0.14** | **Develop apps** (current): `carryseed app run` builds your Xcode project, installs and opens the app, shows its log as it comes (`log follow=true`) and names the line that crashed; `app debug` is the same with lldb ([guide](docs/app-development.md)) |
+| 0.14 | Develop apps: `carryseed app run` builds your Xcode project, installs and opens the app, shows its log as it comes (`log follow=true`) and names the line that crashed; `app debug` is the same with lldb ([guide](docs/app-development.md)) |
+| **0.15** | **Files and photos, in and out** (current): drop them on the window, or take them out with Device > Files…, `carryseed files` for your agent; the Files app shows a change at once ([guide](docs/user-guide.md#files-and-photos)) |
 | 1.0 | Stable: the known issues that can be fixed, fixed |
 
 Details are in section 8 of [PLAN.md](PLAN.md).

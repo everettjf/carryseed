@@ -10,7 +10,7 @@ build() {  # system sdk target platform families extra-key
   app="$O/$1/Payload/Check.app"
   mkdir -p "$app"
   xcrun -sdk "$2" swiftc -parse-as-library -O -target "$3" tests/devices/Check.swift -o "$app/Check"
-  xcrun -sdk "$2" clang -target "$3" -O1 -Wall tests/devices/tool.c -o "$O/$1.tool"
+  xcrun -sdk "$2" clang -target "$3" -O1 -Wall -framework CoreFoundation tests/devices/tool.c -o "$O/$1.tool"
   codesign -f -s - "$O/$1.tool" 2>/dev/null
   cat > "$app/Info.plist" <<P
 <?xml version="1.0" encoding="UTF-8"?>

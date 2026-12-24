@@ -19,6 +19,10 @@
   <key>com.apple.Pasteboard.paste-unchecked</key><true/>
   <!-- Give locationd the host's position (CLSimulationManager). -->
   <key>com.apple.locationd.simulation</key><true/>
+  <key>com.apple.private.tcc.allow</key><array>
+    <string>kTCCServicePhotos</string>
+    <string>kTCCServicePhotosAdd</string>
+  </array>
   <key>platform-application</key><true/>
   <key>com.apple.private.security.no-sandbox</key><true/>
   <key>com.apple.private.security.container-manager</key><true/>

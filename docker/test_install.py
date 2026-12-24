@@ -866,6 +866,35 @@ class InstallTests(unittest.TestCase):
                     "Payload/X.app/Frameworks/past-end": fat_macho(macho32(0), macho(1))[:-1]})
         self.assertEqual(panel.extract_ipa(data, self.out), ("X.app", None))
 
+    def test_files_put_list_and_delete(self):
+        group = self.out / "root/private/var/mobile/Containers/Shared/AppGroup/A"
+        storage = group / "File Provider Storage"
+        storage.mkdir(parents=True)
+        (self.out / "root/Applications/Files.app").mkdir(parents=True)
+        (group / ".com.apple.mobile_container_manager.metadata.plist").write_bytes(
+            plistlib.dumps({"MCMMetadataIdentifier": "group.com.apple.FileProvider.LocalStorage"}))
+
+        def ask(head, body=b""):
+            sock = Mock()
+            sock.makefile.return_value = io.BytesIO(
+                f"{head} HTTP/1.0\r\nHost: localhost\r\nContent-Length: {len(body)}\r\n".encode()
+                + b"Content-Type: " + (b"application/json" if body[:1] == b"{" else b"application/octet-stream")
+                + b"\r\n\r\n" + body)
+            panel.make_handler(None, None)(sock, ("127.0.0.1", 1234), None)
+            return b"".join(call.args[0] for call in sock.sendall.call_args_list).split(b"\r\n\r\n", 1)[1]
+
+        with patch.object(panel, "DATA", self.out), \
+                patch.object(panel.devicefiles, "MOBILE", os.getuid()), patch.object(panel.devicefiles.os, "chown"), \
+                patch.object(panel.devicefiles.os, "fchown"), patch.object(panel.devicefiles, "KEEP_FREE", 0):
+            self.assertEqual(json.loads(ask("POST /api/files/put?place=files&path=a/b%20c.txt", b"hello")), {"name": "b c.txt"})
+            self.assertEqual(json.loads(ask("POST /api/files/put?place=files&path=a/b%20c.txt", b"again")), {"name": "b c 2.txt"})
+            self.assertEqual(ask("GET /api/files/get?place=files&path=a/b%20c.txt"), b"hello")
+            self.assertEqual([e["name"] for e in json.loads(ask("GET /api/files/list?place=files&path=a"))["entries"]],
+                             ["b c 2.txt", "b c.txt"])
+            self.assertEqual(json.loads(ask("POST /api/files/delete", b'{"place": "files", "path": "a"}')), {"ok": True})
+            self.assertIn(b"no such file", ask("GET /api/files/get?place=files&path=a/b%20c.txt"))
+        self.assertEqual(list(storage.iterdir()), [])
+
     def test_encrypted_upload(self):
         body = ipa({"Payload/X.app/X": macho(1)}).getvalue()
         sock = Mock()
