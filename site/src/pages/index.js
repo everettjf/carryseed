@@ -45,7 +45,7 @@ const roadmap = [
   ['0.10', 'Developer tools on the device itself: Irisin is the package manager for new setups, the on-device IDE Apelin builds a tweak, a terminal, a process viewer and a file manager work, carryseed forward joins a port of the Mac to one in the device, ssh reaches the OpenSSH package’s server, sudo works, the calls these tools make most are answered as XNU does, a program’s own crash-signal handler is called (0.10.16), carryseed stacks shows where a process hangs (0.10.30), and an Apple Vision Pro with its Environments, an Apple TV 4K and an Apple HomeView run beside the iPhones and iPads.'],
   ['0.11', 'Say it, and it is done: a beta of an assistant beside the device’s window. You talk or type; it looks at the screen, taps and types, answers aloud, and can be corrected or stopped midway, on your own ChatGPT account.'],
   ['0.12', 'Go back (current): snapshots of a device as a tree. Save it while it runs, go back to any moment, branch off from there or make a new device of it; agents can save one before they try something.', true],
-  ['1.0', 'Stable: updates itself, and the fixable known issues fixed.'],
+  ['1.0', 'Stable: the known issues that can be fixed, fixed.'],
 ];
 
 export default function Home() {

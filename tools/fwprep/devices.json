@@ -164,7 +164,7 @@
    "panel": {"width": 1398, "height": 2034, "ppi": 460, "scale": 3},
    "firstStart": {"downloadGB": 12, "diskGB": 36},
    "memoryMB": 0,
-   "capabilities": {"rotation": false, "camera": true, "appInstall": false, "packages": true, "homeSwipe": false}
+   "capabilities": {"rotation": false, "camera": true, "appInstall": true, "packages": true, "homeSwipe": false}
   },
   {
    "identifier": "iPad14,1",

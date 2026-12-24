@@ -1,0 +1,132 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Everett <everettjf@live.com>
+Date: Wed, 23 Dec 2026 20:18:43 -0800
+Subject: [PATCH] metal: a render pipeline that reads an attachment its pass
+ has not
+
+visionOS's QuartzCore draws a path with the function that keeps a layer's
+depth (it reads colour attachment 2, R32Float) in a pass that keeps none.
+Metal refuses the pipeline, QuartzCore aborts backboardd, and every app
+goes with it: about one time in two after opening some twenty apps. The
+make is tried once more with a stand-in format for that attachment, which
+nothing writes; the read gives zero and the other attachments are right.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+Signed-off-by: Everett <everettjf@live.com>
+---
+ crates/reims-vgpu-metal/src/gpu/device.rs | 92 ++++++++++++++++++++++-
+ 1 file changed, 91 insertions(+), 1 deletion(-)
+
+diff --git a/crates/reims-vgpu-metal/src/gpu/device.rs b/crates/reims-vgpu-metal/src/gpu/device.rs
+index f8802e1566fea7f6d8b868482c6bc36b0e3cd009..ba28a85a04e9ad1a831153ec3bd4dca5706c1051 100644
+--- a/crates/reims-vgpu-metal/src/gpu/device.rs
++++ b/crates/reims-vgpu-metal/src/gpu/device.rs
+@@ -999,10 +999,71 @@ fn icb_with_descriptor(
+     .map(created)
+ }
+ 
+-/// `newRenderPipelineStateWithDescriptor:error:`.
++/// `newRenderPipelineStateWithDescriptor:error:`, and where Metal refuses it for a colour
++/// attachment its fragment function reads and the pass has not, once more with a stand-in there.
+ fn render_pipeline_state_with_descriptor(
+     device: &MetalDevice,
+     descriptor: &MetalRenderPipelineDescriptor,
++) -> Result<Option<MetalRenderPipeline>, NsErrorText> {
++    match make_render_pipeline_state(device, descriptor) {
++        Err(refused) if reads_missing_attachment(&refused) => {
++            with_missing_attachment(device, descriptor).map_or(Err(refused), |made| Ok(Some(made)))
++        }
++        answer => answer,
++    }
++}
++
++/// Whether Metal's compiler refused a render pipeline because its fragment function reads a
++/// colour attachment that the descriptor gives no pixel format.
++fn reads_missing_attachment(refused: &NsErrorText) -> bool {
++    refused
++        .description
++        .contains("color attachment whose pixel format is MTLPixelFormatInvalid")
++}
++
++/// `descriptor` with a pixel format for the colour attachment its fragment function reads and it
++/// has none for: the first index and format Metal takes, written by nothing. The passes it draws
++/// in have no such attachment; on an Apple GPU the read there gives tile memory no attachment
++/// lies in, zero, and the other attachments are written as they should be (measured on an M6: 554
++/// and 115 in the pass, 55 the stand-in). visionOS's QuartzCore asks for one: a path drawn with
++/// the function that keeps a layer's depth (attachment 2, R32Float), in a pass that keeps none.
++/// It ends the display server where the pipeline is refused.
++fn with_missing_attachment(
++    device: &MetalDevice,
++    descriptor: &MetalRenderPipelineDescriptor,
++) -> Option<MetalRenderPipeline> {
++    let attachments = msg::get("colorAttachments", || descriptor.colorAttachments());
++    for index in 0..8 {
++        // SAFETY: one of the eight colour attachments.
++        let attachment = msg::get("objectAtIndexedSubscript:", || unsafe {
++            attachments.objectAtIndexedSubscript(index)
++        });
++        if msg::get("pixelFormat", || attachment.pixelFormat()) != MTLPixelFormat::Invalid {
++            continue;
++        }
++        let mask = msg::get("writeMask", || attachment.writeMask());
++        msg::get("setWriteMask:", || {
++            attachment.setWriteMask(objc2_metal::MTLColorWriteMask::None)
++        });
++        // A function reads a float of the one, or a half4 or float4 of the other.
++        for format in [MTLPixelFormat::R32Float, MTLPixelFormat::RGBA16Float] {
++            msg::get("setPixelFormat:", || attachment.setPixelFormat(format));
++            if let Ok(Some(made)) = make_render_pipeline_state(device, descriptor) {
++                return Some(made);
++            }
++        }
++        msg::get("setPixelFormat:", || {
++            attachment.setPixelFormat(MTLPixelFormat::Invalid)
++        });
++        msg::get("setWriteMask:", || attachment.setWriteMask(mask));
++    }
++    None
++}
++
++/// `newRenderPipelineStateWithDescriptor:error:`.
++fn make_render_pipeline_state(
++    device: &MetalDevice,
++    descriptor: &MetalRenderPipelineDescriptor,
+ ) -> Result<Option<MetalRenderPipeline>, NsErrorText> {
+     let d = device.get();
+     // SAFETY: `create_or_die`'s out-parameter.
+@@ -2239,6 +2300,35 @@ vertex void vvoid(uint v [[vertex_id]]) {}
+         )
+     }
+ 
++    /// A fragment function that reads a colour attachment the descriptor has not is made all the
++    /// same, of either of the stand-in's formats; one refused for another reason stays refused.
++    #[test]
++    fn reads_of_a_missing_attachment_are_made() {
++        let d = dev();
++        let source = "#include <metal_stdlib>\nusing namespace metal;\n\
++            vertex float4 v(uint i [[vertex_id]]) { return float4(0, 0, 0, 1); }\n\
++            fragment half4 one(float a [[color(2)]]) { return half4(a); }\n\
++            fragment half4 four(half4 a [[color(1)]]) { return a; }\n\
++            struct Two { half4 a [[color(0)]]; uint b [[color(1)]]; };\n\
++            fragment Two other() { return {half4(1), 1}; }\n\
++            fragment uint4 wrong() { return uint4(1); }\n";
++        let library: MetalLibrary = Obj::from_retained(
++            objc2_metal::MTLDevice::newLibraryWithSource_options_error(
++                d.get(),
++                &NSString::from_str(source),
++                None,
++            )
++            .expect("the functions compile"),
++        );
++        let v = function(&library, "v");
++        for name in ["one", "four", "other"] {
++            let f = function(&library, name);
++            assert!(rasterizing_state(&d, &v, Some(&f), None).is_ok(), "{name}");
++        }
++        let wrong = function(&library, "wrong");
++        assert!(rasterizing_state(&d, &v, Some(&wrong), None).is_err());
++    }
++
+     /// A rasterizing render pipeline of `vertex` and `fragment` into one RGBA8 colour, of the
+     /// private state `private`: made, or the `NSError`'s code.
+     fn rasterizing_state(

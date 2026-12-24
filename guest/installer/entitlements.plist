@@ -13,6 +13,8 @@
        and let the app in front paste that one text without iOS asking (pasted). -->
   <key>com.apple.Pasteboard.background-access</key><true/>
   <key>com.apple.Pasteboard.proxy-paste-authorization</key><true/>
+  <!-- Read what an app copied, for the Mac's pasteboard, without iOS asking on the screen. -->
+  <key>com.apple.Pasteboard.paste-unchecked</key><true/>
   <!-- Give locationd the host's position (CLSimulationManager). -->
   <key>com.apple.locationd.simulation</key><true/>
   <key>platform-application</key><true/>

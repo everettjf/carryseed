@@ -285,6 +285,39 @@ bool sha3(mcontext_t& m, uint32_t insn) {
   return true;
 }
 
+// Two vector instructions of Apple's own, in the space the architecture leaves undefined. A Mac runs
+// them natively, but not in a virtual machine, where they are undefined. iOS's advertising framework
+// (APFoundation) has them, and its daemon ended at the first. What they do was measured on a Mac's
+// processor, over every pair of bytes and over random vectors; it is what x86's GFNI does:
+//   0x00201800 | Vm << 5 | Vd: of each 64-bit half, bit 7 - r of byte i of Vd becomes the parity of
+//     that byte and byte r of Vm (a product of 8 x 8 matrices of bits: GF2P8AFFINEQB);
+//   0x00201c00 | Vm << 5 | Vd: each byte of Vd is multiplied by Vm's in GF(2^8) with the polynomial
+//     0x11b (GF2P8MULB).
+bool apple_gf(mcontext_t& m, uint32_t insn) {
+  auto* fp = fp_context(m);
+  if (!fp) return false;
+  uint8_t d[16], b[16], out[16];
+  memcpy(d, &fp->vregs[insn & 31], sizeof d);
+  memcpy(b, &fp->vregs[(insn >> 5) & 31], sizeof b);
+  for (unsigned i = 0; i < 16; i++) {
+    unsigned value = 0;
+    if (insn & 0x400u) {
+      unsigned x = d[i];
+      for (unsigned bit = 0; bit < 8; bit++) {
+        if (b[i] >> bit & 1) value ^= x;
+        x = x << 1 ^ (x & 0x80 ? 0x11b : 0);
+      }
+    } else {
+      for (unsigned r = 0; r < 8; r++)
+        value |= (std::popcount(static_cast<unsigned>(d[i] & b[(i & 8) + r])) & 1u) << (7 - r);
+    }
+    out[i] = static_cast<uint8_t>(value);
+  }
+  memcpy(&fp->vregs[insn & 31], out, sizeof out);
+  m.pc += 4;
+  return true;
+}
+
 // FEAT_PAuth_LR and FEAT_CPA: an iPhone 18 Pro's generation is built with both, and of Apple's
 // processors only those of its own generation have them (a Mac's M6; not an M5, which has
 // everything else that generation uses). With the address keys off and CPA's checks off they do
@@ -429,6 +462,7 @@ bool emulate(ucontext_t* uc) {
     return true;
   }
   if (emulate_cssc(insn, m)) return true;
+  if ((insn & 0xfffff800u) == 0x00201800u) return apple_gf(m, insn);
   if (!g_jscvt && !g_address_pac && !g_generic_pac && !g_rcpc && !g_sha3 && !g_pauth_lr && !g_cpa) return false;
   if (plain_forms::plain_form(insn, lacks()) && rewrite_page(m.pc)) return true;
   if (g_jscvt && (insn & 0xfffffc00u) == 0x1e7e0000u)

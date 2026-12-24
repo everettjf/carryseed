@@ -148,7 +148,7 @@ brew install --cask everettjf/tap/carryseed
 | 0.10 | 设备上的开发工具：新设置的设备用 Irisin 作包管理器（0.10.0）；设备上的 IDE Apelin 能构建插件（0.10.1）；`carryseed forward` 把 Mac 的端口接到设备里（0.10.2）；终端 iGhostVT、进程查看器 Inspector、文件管理器 Fila 可用（0.10.3、0.10.4），它们的扩展也能运行（0.10.5）；终端有自己的名字（0.10.6）；程序出错时会询问它自己的 Mach 异常处理者（0.10.7、0.10.9）；OpenSSH 包的服务在 22 端口应答（0.10.10）；set-user-ID 程序和 `sudo`（0.10.11）；程序自己的崩溃信号处理函数会被调用（0.10.16）；Apple Vision Pro（0.10.20，来自 PR #14）和 tvOS 27.3 的 Apple TV 4K（0.10.29）；`carryseed stacks` 显示进程卡在哪里（0.10.30）；Vision Pro 的 Environments 和数码表冠（0.10.36，[说明](docs/vision-environments.md)）；Apple HomeView（0.10.38） |
 | 0.11 | 说一句就做好：设备窗口旁的助手（测试版），开口就能用。它用 GPT-Live 听和说，用 GPT-6.1 看屏幕和操作，走你自己的 ChatGPT 账号（[docs/assistant.md](docs/assistant.md)） |
 | **0.12** | **随时退回**（当前）：设备快照，排成一棵树。运行中就能存，能退回任何一个、从那里另开分支，或用它新建一台设备；agent 动手前也可以先存一个（[说明](docs/user-guide.md#snapshots)） |
-| 1.0 | 稳定版：自动更新，能修的已知问题都修掉 |
+| 1.0 | 稳定版：能修的已知问题都修掉 |
 
 详情见 [PLAN.md](PLAN.md) 第 8 节。
 

@@ -1368,7 +1368,7 @@ private final class PanelView: NSView {
         screenLayer.contentsGravity = .resizeAspect
         screenLayer.cornerCurve = .continuous
         screenLayer.masksToBounds = true
-        if vm.device.model.supportsAppInstall { registerForDraggedTypes([.fileURL]) }
+        registerForDraggedTypes([.fileURL])  // (a model that takes no apps says so: install)
         addSubview(setup)
         hud.label.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
         dropTarget.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.74).cgColor
@@ -1865,7 +1865,7 @@ private final class PanelView: NSView {
         userActed?()
         guard !event.isARepeat else { return }
         if event.modifierFlags.contains(.command) {
-            // What iOS copies or cuts is newer than what the Mac's pasteboard holds.
+            // What iOS copies or cuts is newer than what the Mac's pasteboard holds, and goes there.
             if [kVK_ANSI_C, kVK_ANSI_X].contains(Int(event.keyCode)) { iosCopied() }
             for code in [kVK_Command, kVK_RightCommand] {
                 if modifierDown(code, event) { setKey(code, down: true) }
@@ -1970,7 +1970,71 @@ private final class PanelView: NSView {
         return true
     }
 
-    func iosCopied() { seenMacClipboard = macPasteboard.changeCount }
+    // The other way: what was copied in iOS goes to the Mac's pasteboard, after Command-C or
+    // Command-X, and when the window is left for another (a copy made by touch, with iOS's own
+    // menu). iOS's change count tells whether anything was; what the Mac itself put there (a
+    // paste, an agent's typing) does not come back.
+    private var iosClipboard: (panel: URL, count: Int)?
+    private var takesFromIOS: Bool {
+        ![.watch, .tv, .home].contains(vm.device.model.family) && setup.isHidden && vm.active
+    }
+
+    func iosCopied() {
+        seenMacClipboard = macPasteboard.changeCount
+        takeIOSClipboard(tries: 6)
+    }
+
+    /// The window is in front: from here on, a copy in iOS is a new one.
+    func noteIOSClipboard() {
+        guard takesFromIOS, let base = vm.webPanelURL, iosClipboard?.panel != base else { return }
+        Task {
+            guard let count = await askCopied(base, since: nil)?["count"] as? Int, iosClipboard?.panel != base else { return }
+            iosClipboard = (base, count)
+        }
+    }
+
+    /// Takes what iOS copied since it was last looked at, asking up to `tries` times, 0.25 s apart
+    /// (an app takes a moment to copy).
+    func takeIOSClipboard(tries: Int = 1) {
+        guard takesFromIOS, let base = vm.webPanelURL else { return }
+        let known = iosClipboard?.panel == base ? iosClipboard?.count : nil
+        guard known != nil || tries > 1 else { return }  // left before it was looked at: not known to be new
+        let macCount = macPasteboard.changeCount
+        Task {
+            for _ in 0..<tries {
+                if tries > 1 { try? await Task.sleep(nanoseconds: 250_000_000) }
+                guard let answer = await askCopied(base, since: known ?? -1), let count = answer["count"] as? Int else { return }
+                guard count != known else { continue }
+                iosClipboard = (base, count)
+                // Copied on the Mac meanwhile: that is the newer one.
+                guard macPasteboard.changeCount == macCount else { return }
+                if let text = answer["text"] as? String {
+                    macPasteboard.clearContents()
+                    macPasteboard.setString(text, forType: .string)
+                } else if let image = answer["image"] as? String, let png = Data(base64Encoded: image) {
+                    macPasteboard.clearContents()
+                    macPasteboard.setData(png, forType: .png)
+                } else {
+                    if tries > 1, let problem = answer["problem"] as? String {
+                        confirmation.showTemporarily("Not copied to the Mac: \(problem)")
+                    }
+                    return
+                }
+                seenMacClipboard = macPasteboard.changeCount
+                return
+            }
+        }
+    }
+
+    private func askCopied(_ base: URL, since: Int?) async -> [String: Any]? {
+        var request = URLRequest(url: base.appendingPathComponent("api/copied"), timeoutInterval: 10)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try? JSONSerialization.data(withJSONObject: since.map { ["since": $0] } ?? [:])
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+        return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+    }
 
     /// Command-V on the device's keyboard, whatever keys the Mac's user holds.
     private func pressCommandV() {
@@ -3849,13 +3913,18 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
         if ProcessInfo.processInfo.environment["CARRYSEED_ASSISTANT_DEMO"] != nil { assistantPanel.open() }
         // (CARRYSEED_TEST_PASTE=1, for tests that cannot press keys in the window: the
         // notification dev.carryseed.panel.paste stands for Command-V, or with the object
-        // "button" for the toolbar's Paste; "copy" for Command-C typed into iOS.)
+        // "button" for the toolbar's Paste; "copy" for Command-C typed into iOS; "front" and
+        // "leave" for the window's becoming the key window and ceasing to be it; "drop PATH" for
+        // a file dropped on it.)
         if pasteHook == nil, ProcessInfo.processInfo.environment["CARRYSEED_TEST_PASTE"] == "1" {
             pasteHook = DistributedNotificationCenter.default().addObserver(
                 forName: Notification.Name("dev.carryseed.panel.paste"), object: nil, queue: .main) { [weak self] note in
                 guard let self else { return }
                 let what = note.object as? String
                 if what == "copy" { self.view.iosCopied() }
+                else if what == "front" { self.view.noteIOSClipboard() }
+                else if what == "leave" { self.view.takeIOSClipboard() }
+                else if let what, what.hasPrefix("drop ") { _ = self.view.dropIPAs?([URL(fileURLWithPath: String(what.dropFirst(5)))]) }
                 else { fputs("paste hook: \(self.view.pasteMacClipboard(always: what == "button"))\n", stderr) }
             }
         }
@@ -3997,11 +4066,13 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
     func windowDidBecomeKey(_ notification: Notification) {
         window.makeFirstResponder(view)
         app.focus(self)
+        view.noteIOSClipboard()
     }
     func windowDidResignKey(_ notification: Notification) {
         app.focus(nil)
         view.releaseKeys()
         view.cancelTouch()
+        view.takeIOSClipboard()
     }
 
     func releaseKeys() { view.releaseKeys() }
@@ -4601,7 +4672,11 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
 
     // Files join a queue and install one at a time, in order; a failure does not stop the rest.
     func install(_ files: [URL]) {
-        guard vm.device.model.supportsAppInstall, !closing else { return }
+        guard !closing else { return }
+        guard vm.device.model.supportsAppInstall else {
+            view.confirmation.showTemporarily("Apps cannot be installed on \(vm.device.name)")
+            return
+        }
         let new = files.filter { file in !installQueue.contains(file) }
         guard !new.isEmpty else { return }
         installQueue += new
@@ -4683,11 +4758,13 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
                                   cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
             let deadline = ProcessInfo.processInfo.systemUptime + 60
             repeat {
-                let (data, response) = try await URLSession.shared.data(for: poll)
-                guard (response as? HTTPURLResponse)?.statusCode == 200 else {
-                    return fail("Cannot read installation status for \(job.app)")
+                // (While it installs, a busy device may not answer at once: ask again.)
+                guard let (data, response) = try? await URLSession.shared.data(for: poll),
+                      (response as? HTTPURLResponse)?.statusCode == 200,
+                      let result = try? decoder.decode(Receipt.self, from: data) else {
+                    try await Task.sleep(nanoseconds: 1_000_000_000)
+                    continue
                 }
-                let result = try decoder.decode(Receipt.self, from: data)
                 let detail = result.detail ?? ""
                 let message = "\(job.app): \(result.state)" + (detail.isEmpty ? "" : " — " + detail)
                 if result.done == true {

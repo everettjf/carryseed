@@ -47,7 +47,17 @@ port"), until the device was restarted: iOS's log service kept 256 KB for every 
 ended, because it was not told that the program was gone. Fixed in 0.12.1: a port that had received
 a message never reported that nobody could send to it any more, and now it does.
 
-**Journal closes as it opens** on an iPhone (seen on an iPhone 18 Pro and an iPhone Duo, on 0.12.0 too).
+**Journal closed as it opened** on an iPhone 18 Pro and an iPhone Duo. Fixed in 0.12.2: iOS took
+the screen for one without wide color, and Journal's pictures exist in wide color alone.
+
+**An `.ipa` dropped on an iPhone Duo's window did nothing**, and Device > Install App… was gray: the
+Duo was marked as a model that takes no apps, though its iOS installs them. Fixed in 0.12.2; before
+it, `carryseed install file=…` works ([docs/agents.md](docs/agents.md)).
+
+**Every app closed at once on an Apple Vision Pro** after some twenty of them had been opened.
+Fixed in 0.12.2: the display server asked for a drawing the Mac's Metal refuses, and ended.
+
+**Podcasts closes the first time it is opened on an Apple Watch.** Open it again.
 
 **Weather shows no forecasts.** It opens and draws its sky, but the app and its widget say
 "Weather Unavailable": every request to Apple's weather service is signed with FairPlay ("Mescal"),
@@ -235,9 +245,9 @@ Also known:
   virtual machines were still shutting down); since 0.8.15 a start waits for that, up to 30
   seconds.
 - Copy on the Mac, paste in iOS (since 0.8.15, from #8): text and pictures, with Command-V or
-  Paste in the toolbar. Nothing goes from iOS to the Mac, files and other kinds do not go
-  across, and a copy made by touch inside iOS (Copy in a menu) is not noticed: Command-V then
-  pastes the Mac's if that changed since. Not on Apple Watch.
+  Paste in the toolbar. The other way since 0.12.2: what you copy in iOS is on the Mac's clipboard
+  after Command-C, or once you go to another window. Files and other kinds do not go across. Not on
+  Apple Watch, Apple TV or HomeView.
 - Ports (since 0.10.2): what listens in iOS is reached from the Mac only through
   `carryseed forward` ([guide](docs/packages.md#reach-a-port-of-the-device-from-the-mac)), TCP
   only, until the device stops; there is no window for it yet. The OpenSSH package's server

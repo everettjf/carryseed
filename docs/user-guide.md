@@ -42,7 +42,7 @@ the space of what was deleted on it, the firmware of its installation above all.
 ## Update Carryseed
 
 Carryseed tells you when a newer version is out (it looks once a day as it opens;
-**Carryseed > Check for Updates…** looks now), but it does not install it yet. Quit
+**Carryseed > Check for Updates…** looks now), but it does not install it. Quit
 Carryseed, then:
 
 - With Homebrew: `brew update`, then `brew upgrade --cask everettjf/tap/carryseed`.
@@ -284,9 +284,13 @@ window where it should go, and press Command-V: Carryseed puts it on iOS's clipb
 pastes it, without anything coming to the front. Command-V pastes whatever was copied last:
 if you copied inside iOS with Command-C or Command-X after copying on the Mac, it is iOS's own
 that is pasted. **Paste** in the toolbar always takes the Mac's. Text up to 64 KB and pictures
-up to 16 MB (as PNG) go across; files and other kinds do not, and nothing goes from iOS to the
-Mac. Copying by touch inside iOS (Copy in a menu) is not noticed, so after that use iOS's own
-Paste menu rather than Command-V if the Mac's clipboard has changed too. Not on Apple Watch.
+up to 16 MB (as PNG) go across; files and other kinds do not.
+
+**Copy in iOS, paste on the Mac** (since 0.12.2). Copy text or a picture in iOS, with Command-C or
+with Copy in a menu, and go to another window on the Mac: it is on the Mac's clipboard. If you
+copied something on the Mac in the meantime, that stays. After Copy in a menu, paste inside iOS with
+iOS's own Paste menu rather than Command-V if the Mac's clipboard has changed too. Neither way works
+on Apple Watch, Apple TV and HomeView.
 
 ## Snapshots
 

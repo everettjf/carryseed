@@ -1062,7 +1062,11 @@ final class ControlService: @unchecked Sendable {
                     done.signal()
                 }
             }
-            guard status == 200 else { throw ControlError(message: "Cannot read how the installation of \(app) goes.") }
+            // (While it installs, a busy device may not answer at once: ask again.)
+            guard status == 200 else {
+                Thread.sleep(forTimeInterval: 1)
+                continue
+            }
             let state = receipt["state"] as? String ?? "", detail = receipt["detail"] as? String ?? ""
             if receipt["done"] as? Bool == true {
                 guard state == "installed" else { throw ControlError(message: "\(app): \(state)" + (detail.isEmpty ? "" : " (\(detail))")) }

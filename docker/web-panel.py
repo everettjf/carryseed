@@ -1004,6 +1004,25 @@ def paste_image(png, fifo=None, data=None, wait=5.0):
     return "iOS does not answer" if answer is None else answer
 
 
+def copied(since=None, fifo=None, data=None, wait=5.0):
+    """What was copied in iOS (idroid-installd): {"count": the pasteboard's change count}, with
+    "text" or "image" (a PNG in base64) where the count is not since, the one the host saw last,
+    and the host did not put it there. Without since, only the count. {} when iOS does not answer."""
+    if since is not None and (isinstance(since, bool) or not isinstance(since, int) or abs(since) >= 1 << 53):
+        raise ValueError("since must be a change count")
+    line = b"-copied\n" if since is None else b"-copied %d\n" % since
+    answer = _ask_installd(line, "copied", fifo, data, wait)
+    try:
+        (Path(data or DATA) / "root/private/var/idroid/copied").unlink()
+    except OSError:
+        pass
+    try:
+        answer = json.loads(answer or "{}")
+    except ValueError:
+        return {}
+    return answer if isinstance(answer, dict) else {}
+
+
 def restart_springboard(fifo=None):
     """Ask idroid-installd to restart SpringBoard (Device > Restart SpringBoard), as Sileo's
     sbreload does. False when iOS is not up."""
@@ -2429,6 +2448,12 @@ def make_handler(bridge: PanelBridge, battery: Battery, location: "Location" = N
                     self.send_error(HTTPStatus.BAD_REQUEST, str(e))
                 except OSError:
                     self.send_error(HTTPStatus.INTERNAL_SERVER_ERROR, "could not leave the text")
+                return
+            if self.path == "/api/copied":
+                try:
+                    self._json(copied(data.get("since") if isinstance(data, dict) else None))
+                except ValueError as e:
+                    self.send_error(HTTPStatus.BAD_REQUEST, str(e))
                 return
             if develop:
                 try:

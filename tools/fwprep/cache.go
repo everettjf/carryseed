@@ -797,6 +797,15 @@ var duoCodePatches = []codePatch{
 	// SpringBoard shows both displays' widgets, more than that. Nine covers are three times the
 	// two displays together (mov w0, #3 is the units at its start).
 	{addr: 0x204098AD8, expect: []uint32{0x52800060}, words: []uint32{0x52800120}},
+	x1GamutPatch(0x184327E84),
+}
+
+// CADisplayMode.colorGamut, as in iosCodePatches: both of the Duo's screens and the iPhone 18
+// Pro's are P3, and the method says sRGB since CAEnableDeepFramebuffer=false (data.go). UIKit then
+// finds no picture an app's catalog has for P3 alone, and one that unwraps it ends (Journal, at
+// its empty list). Its choice, csel x0, x9 (P3), x8 (sRGB), ne, becomes mov x0, x9.
+func x1GamutPatch(addr uint64) codePatch {
+	return codePatch{addr: addr, expect: []uint32{0x9A881120}, words: []uint32{0xAA0903E0}}
 }
 
 // CMCapture's plug-in for an AppleCamera service, "/System/Library/MediaCapture/
@@ -807,7 +816,7 @@ var duoCodePatches = []codePatch{
 var x1ProviderPatch = codePatch{addr: 0x1B0C7E8C4, expect: []uint32{0x656D2E50}, words: []uint32{0x656D2E48}}
 
 // The iPhone 18 Pro's cache (iPhone19,2 and its kin, 24B156).
-var pro18CodePatches = []codePatch{x1ProviderPatch}
+var pro18CodePatches = []codePatch{x1ProviderPatch, x1GamutPatch(0x184300E90)}
 
 // 24B156 main cache UUIDs (iDroid tools/fwprep/cache.go). A family name alone cannot
 // identify the code or the data referenced by a patch.

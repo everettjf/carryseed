@@ -1004,10 +1004,12 @@ static void frontAppForHost(void) {
   });
 }
 
+@class UIImage;
 @interface UIPasteboard : NSObject
 + (instancetype)generalPasteboard;
 @property (nonatomic, copy) NSString *string;
 @property (nonatomic, readonly) NSInteger changeCount;
+@property (nonatomic, readonly) UIImage *image;
 - (void)setData:(NSData *)data forPasteboardType:(NSString *)type;
 @end
 
@@ -1067,6 +1069,20 @@ static NSString *const kPasteResult = @"/private/var/idroid/paste-result";
 // is removed at once.
 static void pasteNow(BOOL image, NSData *png, NSString *text);
 
+// What reads and writes the pasteboard for the host, one at a time, in the order asked.
+static dispatch_queue_t pasteQueue(void) {
+  static dispatch_queue_t queue;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    queue = dispatch_queue_create("dev.idroid.installd.paste", DISPATCH_QUEUE_SERIAL);
+    dlopen("/System/Library/Frameworks/UIKit.framework/UIKit", RTLD_LAZY);
+  });
+  return queue;
+}
+
+// The pasteboard's change count after the host's own last paste (on pasteQueue).
+static NSInteger gHostChange = -1;
+
 static void pasteFromHost(BOOL image) {
   NSString *file = image ? kPasteImage : kPasteText;
   NSData *png = image ? [NSData dataWithContentsOfFile:file] : nil;
@@ -1074,18 +1090,13 @@ static void pasteFromHost(BOOL image) {
   unlink(file.fileSystemRepresentation);
   // The rest asks SpringBoard which app is in front (allowFrontAppToPaste), so it runs on a queue
   // of its own, as "-run" does: a SpringBoard that hangs would otherwise hold the reader of the
-  // host's commands. One paste at a time, in the order they came.
-  static dispatch_queue_t queue;
-  static dispatch_once_t once;
-  dispatch_once(&once, ^{ queue = dispatch_queue_create("dev.idroid.installd.paste", DISPATCH_QUEUE_SERIAL); });
-  dispatch_async(queue, ^{ @autoreleasepool { pasteNow(image, png, text); } });
+  // host's commands.
+  dispatch_async(pasteQueue(), ^{ @autoreleasepool { pasteNow(image, png, text); } });
 }
 
 static void pasteNow(BOOL image, NSData *png, NSString *text) {
   NSString *result = image ? @"no picture" : @"no text";
   if (image ? png.length > 0 : text.length > 0) {
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ dlopen("/System/Library/Frameworks/UIKit.framework/UIKit", RTLD_LAZY); });
     @try {
       UIPasteboard *board = [NSClassFromString(@"UIPasteboard") generalPasteboard];
       if (!board) result = @"no pasteboard";
@@ -1097,6 +1108,7 @@ static void pasteNow(BOOL image, NSData *png, NSString *text) {
         else board.string = text;
         if (board.changeCount == before) result = @"not kept";
         else {
+          gHostChange = board.changeCount;
           // (When this fails the text is still there: iOS then asks before the app pastes.)
           NSString *allowed = allowFrontAppToPaste(board.changeCount);
           result = [allowed isEqualToString:@"ok"] ? @"ok" : [@"ok, to be asked: " stringByAppendingString:allowed];
@@ -1108,6 +1120,51 @@ static void pasteNow(BOOL image, NSData *png, NSString *text) {
   }
   NSLog(@"paste for the host: %@", result);
   [result writeToFile:kPasteResult atomically:YES encoding:NSUTF8StringEncoding error:nil];
+}
+
+// "-copied N": what was copied in iOS, for the Mac's pasteboard. kCopied then holds a JSON
+// object: "count", the pasteboard's change count, and where that is not N (what the host saw
+// last; none given: only the count is wanted) and the host did not put it there itself, "text", or
+// "image" (a PNG in base64). The host removes the file.
+static NSString *const kCopied = @"/private/var/idroid/copied";
+static const NSUInteger kCopiedTextLimit = 1 << 20, kCopiedImageLimit = 16 << 20;
+
+static NSDictionary *copiedSince(NSInteger since, BOOL wanted) {
+  UIPasteboard *board = [NSClassFromString(@"UIPasteboard") generalPasteboard];
+  if (!board) return @{};
+  NSInteger count = board.changeCount;
+  NSMutableDictionary *answer = [@{@"count": @(count)} mutableCopy];
+  if (!wanted || count == since || count == gHostChange) return answer;
+  // (com.apple.Pasteboard.paste-unchecked, in entitlements.plist: iOS does not ask about this.)
+  NSString *text = board.string;
+  if (text.length) {
+    if ([text lengthOfBytesUsingEncoding:NSUTF8StringEncoding] <= kCopiedTextLimit) answer[@"text"] = text;
+    else answer[@"problem"] = @"the text is too long";
+    return answer;
+  }
+  UIImage *image = board.image;
+  NSData *(*pngOf)(UIImage *) = dlsym(RTLD_DEFAULT, "UIImagePNGRepresentation");
+  NSData *png = image && pngOf ? pngOf(image) : nil;
+  if (png.length > kCopiedImageLimit) answer[@"problem"] = @"the picture is too large";
+  else if (png.length) answer[@"image"] = [png base64EncodedStringWithOptions:0];
+  return answer;
+}
+
+static void copiedForHost(const char *since) {
+  BOOL wanted = *since != 0;
+  NSInteger seen = wanted ? strtol(since, NULL, 10) : 0;
+  dispatch_async(pasteQueue(), ^{ @autoreleasepool {
+    NSDictionary *answer;
+    @try { answer = copiedSince(seen, wanted); }
+    @catch (NSException *e) { answer = @{@"problem": e.name}; }
+    NSData *json = [NSJSONSerialization dataWithJSONObject:answer options:0 error:nil];
+    NSString *part = [kCopied stringByAppendingString:@".part"];
+    unlink(part.fileSystemRepresentation);
+    int fd = open(part.fileSystemRepresentation, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    if (fd < 0) return;
+    NSFileHandle *file = [[NSFileHandle alloc] initWithFileDescriptor:fd closeOnDealloc:YES];
+    if ([file writeData:json error:nil]) rename(part.fileSystemRepresentation, kCopied.fileSystemRepresentation);
+  }});
 }
 
 // "-run": the host (the web panel, for `carryseed exec` and `carryseed tweak`) left a command
@@ -1288,6 +1345,10 @@ static void openAppByte(char c) {
   }
   if (!strcmp(line, "-paste") || !strcmp(line, "-paste-image")) {
     pasteFromHost(line[6] != 0);
+    return;
+  }
+  if (!strncmp(line, "-copied", 7) && (line[7] == 0 || line[7] == ' ')) {
+    copiedForHost(line[7] ? line + 8 : "");
     return;
   }
   if (!strcmp(line, "-run")) {
@@ -2198,21 +2259,26 @@ int main(void) {
     }
     int fd = open(wake.fileSystemRepresentation, O_RDWR | O_CLOEXEC);
     if (fd < 0) NSLog(@"%@: %s; looking every 10 s", wake, strerror(errno));
-    while (true) {
-      @synchronized(installLock()) { scan(); }
-      char buf[64];
-      if (fd < 0) sleep(10);
-      else {
-        ssize_t n = read(fd, buf, sizeof buf);
-        if (n < 0 && errno != EINTR) return 1;  // launchd starts it again
-        // Guest apps can write the IPA inbox, so it can only open our own app and never carries text.
-        // Only the host can write open-app.fifo, and ikernel gives its read end only to this daemon.
-        if (n > 0 && memchr(buf, 'C', n)) @autoreleasepool {
-          LSApplicationWorkspace *ws = [NSClassFromString(@"LSApplicationWorkspace") defaultWorkspace];
-          if ([ws respondsToSelector:@selector(openApplicationWithBundleID:)])
-            [ws openApplicationWithBundleID:@"dev.idroid.clip"];
+    // The inbox has a queue of its own: iOS tells the main one that the pasteboard changed, and
+    // UIPasteboard goes on answering with what it knew until that is heard.
+    dispatch_async(dispatch_queue_create("dev.idroid.installd.inbox", DISPATCH_QUEUE_SERIAL), ^{
+      while (true) {
+        @synchronized(installLock()) { @autoreleasepool { scan(); } }
+        char buf[64];
+        if (fd < 0) sleep(10);
+        else {
+          ssize_t n = read(fd, buf, sizeof buf);
+          if (n < 0 && errno != EINTR) exit(1);  // launchd starts it again
+          // Guest apps can write the IPA inbox, so it can only open our own app and never carries text.
+          // Only the host can write open-app.fifo, and ikernel gives its read end only to this daemon.
+          if (n > 0 && memchr(buf, 'C', n)) @autoreleasepool {
+            LSApplicationWorkspace *ws = [NSClassFromString(@"LSApplicationWorkspace") defaultWorkspace];
+            if ([ws respondsToSelector:@selector(openApplicationWithBundleID:)])
+              [ws openApplicationWithBundleID:@"dev.idroid.clip"];
+          }
         }
       }
-    }
+    });
   }
+  dispatch_main();
 }
