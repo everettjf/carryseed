@@ -3880,7 +3880,7 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
             var primary: [NSToolbarItem] = []
             for id in toolbarDefaultItemIdentifiers(toolbar) {
                 guard let item = self.toolbar(toolbar, itemForItemIdentifier: id, willBeInsertedIntoToolbar: false) else { continue }
-                if id == Self.home.id || id == Self.assistantItem {
+                if Self.headerItems.contains(id) {
                     primary.append(item)
                     continue
                 }
@@ -3894,7 +3894,11 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
                 entry.image = button?.image ?? item.image
                 menu.addItem(entry)
             }
-            chrome = DeviceChrome(window: window, panel: view, shape: initialSize, primary: primary, menu: menu)
+            menu.addItem(.separator())
+            menu.addItem(withTitle: "Always Show Controls", action: #selector(toggleControls(_:)), keyEquivalent: "")
+                .target = self
+            chrome = DeviceChrome(window: window, panel: view, name: device.name, shape: initialSize,
+                                  primary: primary, menu: menu)
         } else {
             window.titleVisibility = .visible
             window.toolbarStyle = device.model.family == .phone || device.model.family == .watch ? .expanded : .unifiedCompact
@@ -3905,7 +3909,10 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
         }
         setPanelShape(initialSize)
         let frame = device.legacy ? "CarryseedMain" : "CarryseedDevice-" + device.id
+        // The upright minimum would cut a frame saved turned: it is read without, and has it after.
+        if chrome != nil { window.contentMinSize = .zero }
         let restored = window.setFrameUsingName(frame)
+        if chrome != nil { setPanelShape(initialSize) }
         if !restored {
             let startWidth: CGFloat = switch device.model.family {
             case .watch: pixels.width
@@ -3921,10 +3928,12 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
         } else {
             // A saved frame keeps neither the shape nor the minimum (one saved turned to
             // landscape, or by an older build), and the setup page does not fit a short one:
-            // keep its width and top, take the device's shape.
+            // keep its width and top, take the device's shape. One saved turned to landscape
+            // keeps the picture's scale: its height is the upright width.
             var content = window.contentRect(forFrameRect: window.frame).size
             content.width -= padding.width
             content.height -= padding.height
+            if chrome != nil, content.width > content.height { content.width = content.height }
             let height = content.width * initialSize.height / initialSize.width
             if abs(content.height - height) > 1 || content.width < window.contentMinSize.width - padding.width {
                 let top = window.frame.maxY
@@ -3934,6 +3943,9 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
                                 display: false)
             }
         }
+        // Naming the frame reads the saved one again: without this, one saved turned to landscape
+        // comes back over the shape just given.
+        window.saveFrame(usingName: frame)
         window.setFrameAutosaveName(frame)
         // An iPhone Duo's window was saved in the shape of the screen it was on, at a scale
         // of its panels and about a middle: its screens come back at that scale and about
@@ -3965,6 +3977,11 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
         RunLoop.main.add(timer, forMode: .common)
         vm.changed = { [weak self] in self?.vmChanged() }
         view.showStart { [weak self] in self?.startVM() }
+    }
+
+    func nameChanged() {
+        window.title = Self.title(vm.device.name)
+        chrome?.name = vm.device.name
     }
 
     /// What the control service knows of this device (ControlService.swift).
@@ -4343,6 +4360,7 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
             let text = "\(image.width) × \(image.height)   \(fps) fps"
             if view.hud.label.stringValue != text { view.hud.label.stringValue = text }
         }
+        chrome?.waiting = latestImage == nil
         let hideHUD = !showHUD || latestImage == nil || wasDark
         if view.hud.isHidden != hideHUD { view.hud.isHidden = hideHUD }
     }
@@ -4383,6 +4401,13 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
         resizeWindow(width: sender.tag == 0 ? actual : view.bounds.width * (sender.tag > 0 ? 1.1 : 1/1.1))
         scaleChosen()
     }
+
+    @objc func toggleControls(_ sender: Any?) {
+        UserDefaults.standard.set(!DeviceChrome.always, forKey: DeviceChrome.alwaysKey)
+        app.controlsChanged()
+    }
+
+    func controlsChanged() { chrome?.alwaysChanged() }
 
     @objc func toggleHUD(_ sender: NSMenuItem) {
         showHUD.toggle()
@@ -5140,8 +5165,14 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
     // Sileo's respring does, so that tweaks installed since load without restarting iOS.
     // Restart SpringBoard needs iOS running; the other items are as before (enabled).
     @objc func validateMenuItem(_ item: NSMenuItem) -> Bool {
-        guard window.isKeyWindow else { return false }
+        // The menu bar's items are the key window's; those of the window's own menu are its own,
+        // key or not (it opens before a window of an app in the background has become key).
+        guard window.isKeyWindow || chrome?.owns(item) == true else { return false }
         switch item.action {
+        case #selector(toggleControls(_:)):
+            // Only an iPhone's or iPad's window hides them.
+            item.state = chrome == nil || DeviceChrome.always ? .on : .off
+            return chrome != nil
         case #selector(toggleHUD(_:)): item.state = showHUD ? .on : .off
         case #selector(togglePinchDrags(_:)): item.state = view.pinchDrags ? .on : .off
         case #selector(chooseLocation(_:)):
@@ -5213,6 +5244,10 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
     static let playPause = Command(title: "Play/Pause", symbol: "playpause", key: "p",
                                    action: #selector(pressButton(_:)), tag: 0xcd)
     static let pasteItem = NSToolbarItem.Identifier("paste")
+    // What an iPhone's or iPad's header shows as buttons; the rest is in its menu.
+    private static let headerItems: Set<NSToolbarItem.Identifier> = [
+        home.id, .init("camera"), .init("square.and.arrow.down"), assistantItem,
+    ]
 
     private var toolbarCommands: [Command] {
         switch vm.device.model.family {
@@ -5707,8 +5742,12 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, HomeWindowDele
         return vm.state
     }
 
+    func controlsChanged() {
+        for controller in controllers.values { controller.controlsChanged() }
+    }
+
     func devicesChanged() {
-        for controller in controllers.values { controller.window.title = DeviceController.title(controller.vm.device.name) }
+        for controller in controllers.values { controller.nameChanged() }
         if let editing { settings?.window.title = "Settings for " + editing.vm.device.name }
         populate(openMenu)
         refreshDevices()
@@ -6048,6 +6087,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, HomeWindowDele
             item.tag = tag
         }
         display.addItem(.separator())
+        // As the Mac's Show / Hide Toolbar.
+        display.addItem(withTitle: "Always Show Device Controls", action: #selector(DeviceController.toggleControls(_:)),
+                        keyEquivalent: "t").keyEquivalentModifierMask = [.command, .option]
         display.addItem(withTitle: "Show Performance HUD", action: #selector(DeviceController.toggleHUD(_:)), keyEquivalent: "")
         display.addItem(.separator())
         deviceActions = [file, device, place, display].flatMap { $0.items }.filter { $0.action != nil && $0.target !== self }

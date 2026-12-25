@@ -28,9 +28,9 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.16.3</string>
+	<string>0.16.5</string>
 	<key>CFBundleVersion</key>
-	<string>145</string>
+	<string>146</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>27.0</string>
 	<key>NSCameraUsageDescription</key>

@@ -274,7 +274,7 @@ Also known:
   virtual machines were still shutting down); since 0.8.15 a start waits for that, up to 30
   seconds.
 - Copy on the Mac, paste in iOS (since 0.8.15, from #8): text and pictures, with Command-V or
-  Paste in the toolbar. The other way since 0.12.2: what you copy in iOS is on the Mac's clipboard
+  Paste in the device controls. The other way since 0.12.2: what you copy in iOS is on the Mac's clipboard
   after Command-C, or once you go to another window. Files go by drag and drop instead (since 0.15). Not on
   Apple Watch, Apple TV or HomeView.
 - Ports (since 0.10.2): what listens in iOS is reached from the Mac only through

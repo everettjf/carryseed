@@ -255,11 +255,17 @@ window (1488×2266 or 1640×2360) turns with **Device > Rotate Left** and
 
 ## Use it
 
-On an iPhone or iPad, move the pointer to the top edge of the display to show the window
-controls. Drag the space between the window buttons and **Home** to move the window.
-**More Device Controls** (the ellipsis) holds Tilt, Lock, volume, Screenshot, Install App,
-Paste and Settings. Move back into the display to hide the frame. On an iPhone Duo these
-commands stay in the toolbar beside the hinge controls.
+On an iPhone or iPad the window is only the display, and its controls come when you need them.
+They are there while iOS starts, and fold away a few seconds after. Point at the window: a small
+bar above the display shows where they are, and as the pointer comes near the top they open: the
+device's name, **Home**, **Screenshot**, **Install App**, **Assistant**, and **More Device
+Controls** (the ellipsis) with Tilt, Lock, volume, Paste and Settings. Drag the name to move the
+window. The display does not move as they open and close.
+
+To keep them, choose **View > Always Show Device Controls** (Option-Command-T), or **Always Show
+Controls** in the ellipsis menu. It counts for all the devices' windows, except in full screen,
+where the pointer at the top edge brings them. An iPhone Duo and the other devices have their
+toolbar always.
 
 | On the Mac | On the iPhone |
 | --- | --- |
