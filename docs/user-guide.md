@@ -442,7 +442,7 @@ asks before it turns on, and a change applies when iOS restarts. How to set them
 
 ## Tell it what to do
 
-The sparkles button at the top of a device's window (0.11) opens the assistant, a beta that is off until you agree to it: talk to it or type, and
+The sparkles button at the top of a device's window (0.11; on an iPhone or iPad, move the pointer there first) opens the assistant, a beta that is off until you agree to it: talk to it or type, and
 it does what you ask on the device. Click **Continue** to turn it on: it uses the sign-in of the ChatGPT app or Codex on
 your Mac. **Settings > Agents** turns it off. See [Assistant](assistant.md).
 

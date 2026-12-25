@@ -56,16 +56,23 @@ app's window.
 ## What it can do
 
 - iOS 27.2.1 (iPhone 14) boots to the Home Screen in under 10 seconds after the first setup.
+- Several devices side by side, each in a window: iPhones, an iPhone Duo that folds, iPads, an Apple Watch,
+  an Apple TV 4K, an Apple Vision Pro and an Apple HomeView
+  ([the models](docs/user-guide.md)).
+- An iPhone's or iPad's window is only its display (0.16.5): move the pointer to the top and the controls open around it.
+  **View > Always Show Device Controls** keeps them ([guide](docs/user-guide.md#use-it)).
 - A native Mac window (`mac-panel`): touch with the mouse, drag and pinch with a Magic Mouse or trackpad (or Option-drag),
   your Mac's keyboard as a hardware keyboard, Home / power / volume buttons, sound through the
   Mac's speakers, and a settings window for the battery level and charging.
 - Install your own unencrypted `.ipa` apps by dropping them on the window, on every model.
 - Drop any other file on the window: pictures and videos go to Photos, the rest to the Files app; Device > Files… takes
   them out again ([guide](docs/user-guide.md#files-and-photos)).
+- Wi-Fi is on (0.16): iOS is joined to a network that is your Mac's own connection. Turn it off, or turn on Airplane
+  Mode, to see what an app does offline ([guide](docs/user-guide.md#wi-fi-and-working-offline)).
 - All 49 built-in apps open, and the Home Screen has its wallpaper.
 - Say what you want done (0.11, beta, off until you agree to it): an assistant beside the device's window hears you, looks at the
   screen, taps and types, and answers aloud; change your mind or say "stop" while it works. It uses
-  the ChatGPT sign-in that the ChatGPT app or Codex has on your Mac. Click the sparkles button, then Continue ([guide](docs/assistant.md)).
+  the ChatGPT sign-in that the ChatGPT app or Codex has on your Mac. Click the sparkles button at the top of the window, then Continue ([guide](docs/assistant.md)).
 - Go back (0.12): save a device as it is, its apps, files, settings and tweaks, in about a second
   while iOS runs, as many times as you like. Go back to any of them and save again, and the
   snapshots grow into a tree; each takes only the space of what changed
@@ -94,6 +101,10 @@ app's window.
   port in the device, so `ssh`, `scp` and `sftp` reach the OpenSSH package's server on port 22.
 - Crash reports (0.9.11): when a process of iOS dies, `carryseed crash list` and
   `carryseed crash show` say why, with the crashed thread's frames.
+
+<p align="center">
+  <img src="site/static/img/window.jpg" width="560" alt="An iPhone 18 Pro in Carryseed twice: only its display, and with the controls open around it as the pointer is at the top">
+</p>
 
 <p align="center">
   <img src="site/static/img/snapshots.png" width="640" alt="The Snapshots window: four snapshots of an iPhone Duo as a tree with two branches, and Now at the end of the second">
@@ -174,7 +185,7 @@ it helps others find the project.
 | 0.13 | Your agent writes the tweak: say what should change, and your own coding agent finds the view (`carryseed views`, `classes`), makes a project (`tweak new`), builds and installs it (`tweak install dir=`) and looks at the result; the device is saved as a snapshot before ([guide](docs/tweak-development.md#say-what-you-want-your-agent-writes-it)) |
 | 0.14 | Develop apps: `carryseed app run` builds your Xcode project, installs and opens the app, shows its log as it comes (`log follow=true`) and names the line that crashed; `app debug` is the same with lldb ([guide](docs/app-development.md)) |
 | 0.15 | Files and photos, in and out: drop them on the window, or take them out with Device > Files…, `carryseed files` for your agent; the Files app shows a change at once ([guide](docs/user-guide.md#files-and-photos)) |
-| **0.16** | **Wi-Fi that is on** (current): iOS shows itself joined to a network, the Mac's; turn it off, or Airplane Mode on, and see what an app does offline; every model through one list of checks |
+| **0.16** | **Wi-Fi that is on** (current): iOS shows itself joined to a network, the Mac's; turn it off, or Airplane Mode on, and see what an app does offline; every model through one list of checks. 0.16.5: an iPhone's or iPad's window is only its display, and the controls come when you point at the top |
 | 1.0 | Stable: the known issues that can be fixed, fixed |
 
 Details are in section 8 of [PLAN.md](PLAN.md).

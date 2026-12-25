@@ -22,6 +22,10 @@ const features = [
     title: 'Your own apps',
     text: 'Drop an unencrypted .ipa on the window to install it. A Mac window with touch, pinch, keyboard, buttons, sound and landscape.',
   },
+  {
+    title: 'Online, and offline when you want',
+    text: 'iOS is joined to a Wi-Fi network that is your Mac’s own connection. Turn it off, or Airplane Mode on, and see what an app does without a network. Your Mac stays online.',
+  },
 ];
 
 const compare = [
@@ -48,7 +52,7 @@ const roadmap = [
   ['0.13', 'Your agent writes the tweak: say what should change, and your own coding agent finds the view on the screen, writes the hook, builds and installs it, and looks at the result. The device is saved as a snapshot before.'],
   ['0.14', 'Develop apps: one command builds your Xcode project, installs and opens the app on a device, shows its log as it comes, and names the line that crashed. No Apple Account.'],
   ['0.15', 'Files and photos, in and out: drop them on a device’s window and they are in Files or Photos; the Files window brings them back to the Mac; your agent does both with one command.'],
-  ['0.16', 'Wi-Fi that is on (current): iOS shows itself joined to a network, which is the Mac’s. Turn it off, or Airplane Mode on, and see what an app does offline. Every model goes through one list of checks.', true],
+  ['0.16', 'Wi-Fi that is on (current): iOS shows itself joined to a network, which is the Mac’s. Turn it off, or Airplane Mode on, and see what an app does offline. Every model goes through one list of checks. Since 0.16.5 an iPhone’s or iPad’s window is only its display, and the controls come when you point at the top.', true],
   ['1.0', 'Stable: the known issues that can be fixed, fixed.'],
 ];
 
@@ -121,6 +125,20 @@ export default function Home() {
             Drop a file on the window and it is in the Files app; a picture goes to Photos, an .ipa is installed. Device
             &gt; Files… brings them back to the Mac. (<Link to="/docs/#files-and-photos">Files and photos</Link>, new in 0.15)
           </p>
+          <p>
+            An iPhone’s or iPad’s window is only its display, with the corners of the real one. Move the pointer to the
+            top and the controls open around it; the display stays where it is. (<Link to="/docs/#use-it">The
+            controls</Link>, new in 0.16.5)
+          </p>
+          <img
+            className={styles.window}
+            src="/img/window.jpg"
+            style={{borderRadius: '0.8rem'}}
+            width="1440"
+            height="1140"
+            loading="lazy"
+            alt="An iPhone 18 Pro in Carryseed twice: only its display most of the time, and with the controls open around it when you point at the top"
+          />
           <div className={styles.pair}>
             <figure>
               <img src="/img/blog/tv-home.jpg" width="1100" height="618" loading="lazy" alt="The tvOS Home Screen of an Apple TV 4K in Carryseed" />
@@ -208,7 +226,7 @@ carryseed tweak install file=LockText.dylib`}</CodeBlock>
                 “stop” while it works.
               </p>
               <p>
-                To turn it on, click the sparkles button of a device’s window, then Continue. It uses the ChatGPT sign-in
+                To turn it on, click the sparkles button at the top of a device’s window, then Continue. It uses the ChatGPT sign-in
                 that the ChatGPT app or Codex has on your Mac, so there is no other to make. Until then nothing starts and
                 nothing is sent; while it works, the device’s screen and your voice go to OpenAI. It is still being
                 tested, so check what it did.

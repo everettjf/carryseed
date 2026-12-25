@@ -60,7 +60,9 @@ prepared with `fwprep data -lockscreen` locks on it.
 
 Mac menu shortcuts stay local. macOS may intercept system shortcuts such as Command-Space.
 The toolbar and **Device** menu both offer Home, Lock, volume, Screenshot and Install App….
-Narrow windows may move toolbar items into the overflow menu. **Device > Two-Finger Drag**
+An iPhone or iPad (`DeviceChrome.swift`) has no toolbar: its controls open around the display when the pointer is at
+the top, or stay with **View > Always Show Device Controls**. On the others, narrow windows may move toolbar items
+into the overflow menu. **Device > Two-Finger Drag**
 and the checkbox in **Settings > Device** control the same gesture mode.
 
 **Settings > General** shows the live display connection status and host. **Settings > About**

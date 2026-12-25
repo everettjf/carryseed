@@ -57,8 +57,12 @@ Carryseed 只在 Apple Silicon 的 macOS 上运行。应用会启动自带的小
 - 把未加密的 `.ipa` 拖到窗口上即可安装自己的应用，每种设备都可以。
 - 把其他任何文件拖到窗口上：图片和视频进“照片”，其余进“文件”；Device > Files… 能把它们取出来（[说明](docs/user-guide.md#files-and-photos)）。
 - 49 个系统自带应用都能打开，主屏幕有壁纸。
-- 多台设备并排（0.6 起）：iPhone、iPhone Duo（可折叠，铰链可停在任意角度）、iPad 和 Apple Watch，
-  主窗口列出所有设备。
+- 多台设备并排（0.6 起）：iPhone、iPhone Duo（可折叠，铰链可停在任意角度）、iPad、Apple Watch、Apple TV 4K、
+  Apple Vision Pro 和 Apple HomeView，主窗口列出所有设备。
+- iPhone 和 iPad 的窗口平时只有屏幕（0.16.5）：鼠标移到顶部，控件就在四周展开。想一直显示，选
+  **View > Always Show Device Controls**（[说明](docs/user-guide.md#use-it)）。
+- Wi-Fi 是开着的（0.16）：iOS 连着的网络就是 Mac 的网络。关掉它，或打开飞行模式，可以看 App 离线时的样子
+  （[说明](docs/user-guide.md#wi-fi-and-working-offline)）。
 - 随时退回（0.12）：把设备现在的样子存成快照，应用、文件、设置和插件都在内，iOS 不用停，约一秒。想存几次都行；
   退回其中一个再接着存，快照就长成一棵树。每个快照只占后来改动的那部分空间（[说明](docs/user-guide.md#snapshots)）。
 - 软件包和插件（0.4）：[Irisin](https://github.com/Lakr233/Irisin) 包管理器（0.10 起；之前设置的设备保留
@@ -84,6 +88,10 @@ Carryseed 只在 Apple Silicon 的 macOS 上运行。应用会启动自带的小
   （[安装和用法](docs/device-tools.md)）。
   `carryseed forward` 把 Mac 的端口接到设备里的端口，`ssh`、`scp`、`sftp` 可以连到 OpenSSH 包在
   22 端口上的服务。
+
+<p align="center">
+  <img src="site/static/img/window.jpg" width="560" alt="Carryseed 里的一台 iPhone 18 Pro：左边只有屏幕，右边是鼠标移到顶部时展开的控件">
+</p>
 
 <p align="center">
   <img src="site/static/img/snapshots.png" width="640" alt="快照窗口：一台 iPhone Duo 的四个快照，排成有两个分支的树">
@@ -157,7 +165,7 @@ brew install --cask everettjf/tap/carryseed
 | 0.13 | 让你的 agent 写插件：说出想改什么，你自己的编程 agent 找到屏幕上的视图（`carryseed views`、`classes`）、建项目（`tweak new`）、构建并安装（`tweak install dir=`）、再看效果；动手前自动给设备存一个快照（[说明](docs/tweak-development.md#say-what-you-want-your-agent-writes-it)） |
 | 0.14 | 开发 App：`carryseed app run` 构建你的 Xcode 项目，安装并打开，日志随时跟着看（`log follow=true`），崩溃会指出是哪一行；`app debug` 用 lldb 调试（[说明](docs/app-development.md)） |
 | 0.15 | 文件和照片进出：拖到窗口上就进去，用 Device > Files… 取出来，agent 用 `carryseed files`；“文件”App 立刻就能看到（[说明](docs/user-guide.md#files-and-photos)） |
-| **0.16** | **Wi-Fi 是开着的**（当前）：iOS 显示已连上一个网络，就是 Mac 的；关掉它，或打开飞行模式，可以看 App 离线时的样子；每个机型都过同一份检查清单 |
+| **0.16** | **Wi-Fi 是开着的**（当前）：iOS 显示已连上一个网络，就是 Mac 的；关掉它，或打开飞行模式，可以看 App 离线时的样子；每个机型都过同一份检查清单。0.16.5：iPhone 和 iPad 的窗口平时只有屏幕，鼠标移到顶部才出现控件 |
 | 1.0 | 稳定版：能修的已知问题都修掉 |
 
 详情见 [PLAN.md](PLAN.md) 第 8 节。

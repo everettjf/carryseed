@@ -6,7 +6,8 @@
 > [GitHub](https://github.com/everettjf/carryseed/issues).
 
 Since 0.11 you can tell a device what to do. Click the sparkles button at the top of its window
-(or **Device > Assistant (Beta)**, Command-K), turn the microphone on and say "turn on Dark Mode, and set
+(on an iPhone or iPad, move the pointer there and the buttons come;
+or **Device > Assistant (Beta)**, Command-K), turn the microphone on and say "turn on Dark Mode, and set
 an alarm for half past seven". The assistant opens the apps, taps and types while you watch, and
 tells you aloud when it is done. You can type instead.
 
@@ -18,7 +19,8 @@ sees neither your account nor what you say.
 1. Have the [ChatGPT app for the Mac](https://chatgpt.com/download) or the Codex command
    (`brew install --cask codex`), signed in, with a ChatGPT plan that includes Codex. If you use
    either already, there is nothing to do here.
-2. Start a device and click the **sparkles button** at the top of its window.
+2. Start a device and click the **sparkles button** at the top of its window. On an iPhone or iPad the
+   buttons come when the pointer is near the top.
 3. Read what it sends, and to whom, and click **Continue**. That is all: type what you want.
 4. To talk, click the microphone. The first time, macOS asks whether Carryseed may use it.
 
