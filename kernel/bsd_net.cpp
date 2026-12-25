@@ -1839,11 +1839,12 @@ int dns_servers(Nameserver (&servers)[4]) {
 }
 
 // Minimal RFC 1035 IPv4 A-record resolver against /etc/resolv.conf (static glibc
-// has no NSS).
-void resolve4_linux_dns(const char* name, size_t name_len, uint8_t* out, size_t cap, size_t* len) {
+// has no NSS). False where no server answered, which is not the same as a name without addresses:
+// iOS remembers the latter for a minute.
+bool resolve4_linux_dns(const char* name, size_t name_len, uint8_t* out, size_t cap, size_t* len) {
   // A fully qualified name can have a final dot after its 253 characters.
   if (name_len && name[name_len - 1] == '.') --name_len;
-  if (cap < 4 || name_len == 0 || name_len > 253) return;
+  if (cap < 4 || name_len == 0 || name_len > 253) return true;
   char host[256];
   memcpy(host, name, name_len);
   host[name_len] = 0;
@@ -1851,16 +1852,16 @@ void resolve4_linux_dns(const char* name, size_t name_len, uint8_t* out, size_t 
   if (inet_pton(AF_INET, host, &literal) == 1) {
     memcpy(out, &literal, 4);
     *len = 4;
-    return;
+    return true;
   }
 
   Nameserver servers[4];
   int nservers = dns_servers(servers);
-  if (nservers == 0) return;
+  if (nservers == 0) return false;
 
   uint8_t pkt[512];
   uint16_t txid = 0;
-  if (!fill_random(reinterpret_cast<uint8_t*>(&txid), sizeof txid)) return;
+  if (!fill_random(reinterpret_cast<uint8_t*>(&txid), sizeof txid)) return false;
   memset(pkt, 0, 12);
   pkt[0] = static_cast<uint8_t>(txid >> 8);
   pkt[1] = static_cast<uint8_t>(txid & 0xff);
@@ -1872,7 +1873,7 @@ void resolve4_linux_dns(const char* name, size_t name_len, uint8_t* out, size_t 
     const char* dot = strchr(p, '.');
     size_t l = dot ? static_cast<size_t>(dot - p) : strlen(p);
     if (l == 0) { if (!dot) break; p = dot + 1; continue; }
-    if (l > 63 || qlen + 1 + l + 5 > sizeof pkt) return;
+    if (l > 63 || qlen + 1 + l + 5 > sizeof pkt) return true;
     pkt[qlen++] = static_cast<uint8_t>(l);
     memcpy(pkt + qlen, p, l);
     qlen += l;
@@ -1913,10 +1914,13 @@ void resolve4_linux_dns(const char* name, size_t name_len, uint8_t* out, size_t 
     return off == qlen - 4 && memcmp(resp + off, pkt + off, 4) == 0;
   };
 
-  for (int s = 0; s < nservers && *len == 0; ++s) {
+  // Each server in turn, three times: a packet can be lost.
+  bool answered = false;
+  for (int ask = 0; ask < 3 * nservers && !answered; ++ask) {
+    const int s = ask % nservers;
     int fd = socket(servers[s].family, SOCK_DGRAM | SOCK_CLOEXEC, 0);
     if (fd < 0) continue;
-    timeval tv{3, 0};
+    timeval tv{ask < nservers ? 1 : 3, 0};
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
     setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
     uint8_t resp[512];
@@ -1932,10 +1936,12 @@ void resolve4_linux_dns(const char* name, size_t name_len, uint8_t* out, size_t 
     if ((resp[2] & 0x80) == 0) continue;  // QR must be response (1)
     if ((resp[2] & 0x78) != 0) continue;  // OPCODE must be QUERY (0)
     if ((resp[2] & 0x02) != 0) continue;  // TC truncated
-    if ((resp[3] & 0x0f) != 0) continue;  // RCODE != NOERROR
+    if ((resp[3] & 0x0f) == 3) return true;  // NXDOMAIN: there is no such name
+    if ((resp[3] & 0x0f) != 0) continue;     // any other failure is the server's
     uint16_t qd = static_cast<uint16_t>((resp[4] << 8) | resp[5]);
     uint16_t an = static_cast<uint16_t>((resp[6] << 8) | resp[7]);
     if (qd != 1 || !question_matches(resp, rlen)) continue;
+    answered = true;
     size_t off = qlen;
     for (uint16_t i = 0; i < an && off < rlen && *len + 4 <= cap; ++i) {
       off = skip_name(resp, rlen, off);
@@ -1952,6 +1958,7 @@ void resolve4_linux_dns(const char* name, size_t name_len, uint8_t* out, size_t 
       off += rdlen;
     }
   }
+  return answered;
 }
 
 // One DNS query as the guest made it, to the servers above in turn; the first reply to it
@@ -2344,7 +2351,7 @@ Sys resolve4(const uint64_t* a) {
   *len = 0;
   if (!cap) return Sys::ok();
   if (!vm::range_in_guest(a[2], cap)) return Sys::fail(d::EFAULT_);
-  resolve4_linux_dns(name, a[5], gp<uint8_t>(a[2]), cap, len);
+  if (!resolve4_linux_dns(name, a[5], gp<uint8_t>(a[2]), cap, len)) return Sys::fail(d::ETIMEDOUT_);
   return Sys::ok();
 }
 

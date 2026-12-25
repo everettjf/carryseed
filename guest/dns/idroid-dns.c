@@ -187,7 +187,12 @@ static void reply(struct Query* q) {
     uint32_t addresses[16];
     size_t size = sizeof addresses;
     name[name_len] = 0;
-    if (sysctlbyname("net.idroid.resolve4", addresses, &size, name, name_len)) size = 0;
+    if (sysctlbyname("net.idroid.resolve4", addresses, &size, name, name_len)) {
+      // No server answered. Said as an empty answer, mDNSResponder would hold it for a minute, the
+      // name unknown though the network is back; without one it asks again, as on any network.
+      if (errno == ETIMEDOUT) return;
+      size = 0;
+    }
     for (size_t i = 0; i < size / 4 && len + 16 <= sizeof out; ++i, ++count) {
       // The name is the question's (a pointer to offset 12), class IN, a minute.
       const uint8_t rr[12] = {0xc0, kDnsHeader, 0, 1, 0, 1, 0, 0, 0, kDnsTtl, 0, 4};
@@ -422,14 +427,19 @@ static int publish(SCDynamicStoreRef store, CFStringRef service, const struct Le
   return done;
 }
 
-// Whether the store still has en0's service (it has none after configd starts again).
-static int still_published(SCDynamicStoreRef store, CFStringRef service) {
+// Whether the store still has en0's service as it was published: it has none after configd starts
+// again, and IPConfiguration can put an address of its own (169.254...) in its place.
+static int still_published(SCDynamicStoreRef store, CFStringRef service, const struct Lease* lease) {
   int there = 1;
   for (int i = 0; i < 2; ++i) {
     CFStringRef key = service_key(service, i ? "IPv4" : "DNS");
-    CFPropertyListRef value = store_copy(store, key);
+    CFDictionaryRef value = store_copy(store, key);
+    CFArrayRef want = one_address(i ? lease->addr : (struct in_addr){htonl(INADDR_LOOPBACK)});
+    CFArrayRef has = value && CFGetTypeID(value) == CFDictionaryGetTypeID() ?
+        CFDictionaryGetValue(value, i ? CFSTR("Addresses") : CFSTR("ServerAddresses")) : NULL;
+    if (!has || !CFEqual(has, want)) there = 0;
+    CFRelease(want);
     if (value) CFRelease(value);
-    else there = 0;
     CFRelease(key);
   }
   return there;
@@ -480,7 +490,7 @@ static void publish_service(void) {
     }
     if (service) CFRelease(service);
     service = current;
-    if (up == have && (!up || (!memcmp(&now, &last, sizeof now) && still_published(store, service)))) return;
+    if (up == have && (!up || (!memcmp(&now, &last, sizeof now) && still_published(store, service, &now)))) return;
     // Remembered only once the store has it, so a refused change is made again next time.
     if (!publish(store, service, up ? &now : NULL)) {
       store_queue(store, NULL);

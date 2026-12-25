@@ -119,6 +119,8 @@ Also known:
   connected. Until 0.16.1 iOS's Bluetooth service, which has no chip here, ended and was started
   again when Airplane Mode was switched. Before 0.16 Settings showed Wi-Fi as off, and apps that ask
   the Wi-Fi service itself (Remote) said to turn it on, though the network worked.
+- Until 0.16.2 one lost DNS packet could make a name unknown to iOS for about a minute, though the
+  network was fine: apps said they were offline.
 - The small map in the "Allow … to use your location?" prompt draws. Before 0.6.1 it was black
   everywhere, and until 0.10.35 on an iPhone Duo's outer screen: there iOS gave the map a display
   plane of its own, under a hole in the rest of the picture, and Carryseed shows one plane.
