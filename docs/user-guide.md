@@ -255,6 +255,12 @@ window (1488×2266 or 1640×2360) turns with **Device > Rotate Left** and
 
 ## Use it
 
+On an iPhone or iPad, move the pointer to the top edge of the display to show the window
+controls. Drag the space between the window buttons and **Home** to move the window.
+**More Device Controls** (the ellipsis) holds Tilt, Lock, volume, Screenshot, Install App,
+Paste and Settings. Move back into the display to hide the frame. On an iPhone Duo these
+commands stay in the toolbar beside the hinge controls.
+
 | On the Mac | On the iPhone |
 | --- | --- |
 | Click, drag | Tap, swipe |
@@ -263,19 +269,19 @@ window (1488×2266 or 1640×2360) turns with **Device > Rotate Left** and
 | Option-swipe on a Magic Mouse or trackpad, or pinch on a trackpad | Pinch about the pointer (up zooms in) |
 | A mouse's scroll wheel | Scroll |
 | Typing | The keyboard, including Command-C/X/A |
-| Command-V, or **Paste** in the toolbar | Paste; what you copied on the Mac comes along (see below) |
+| Command-V, or **Paste** in the device controls | Paste; what you copied on the Mac comes along (see below) |
 | Shift-Command-H | Home |
 | Command-L | Side button: lock, and turn the screen off |
 | Click on a screen that is off | Wake it, as the side button does |
 | Command-Up / Command-Down | Volume (the level shows at the left edge) |
 | Command-O | Install an app |
 | Command-Left / Command-Right, or Device > Rotate Left / Right | Turn the phone: apps with a landscape layout turn with it |
-| The toolbar's Tilt button | How the phone is held: Lean to a side, how Upright, Level, and Shake |
+| **Tilt** in the device controls | How the phone is held: Lean to a side, how Upright, Level, and Shake |
 | Option-Command-Left / Right / Down, or Device > Tilt Left / Tilt Right / Hold Level | Lean the phone 15 degrees more to a side; hold it level again |
 | Control-Command-Z, or Device > Shake | Shake the phone |
 | Command-comma | Settings (battery level and charging) |
 
-The toolbar has the same commands. iOS starts at its Lock Screen: swipe up from the bottom to
+iOS starts at its Lock Screen: swipe up from the bottom to
 open it (there is no passcode). The volume is iOS's own: the buttons and Control Center set the
 level of the sound you hear. iOS takes the Mac's time zone from the Mac app.
 
@@ -283,7 +289,7 @@ level of the sound you hear. iOS takes the Mac's time zone from the Mac app.
 window where it should go, and press Command-V: Carryseed puts it on iOS's clipboard and
 pastes it, without anything coming to the front. Command-V pastes whatever was copied last:
 if you copied inside iOS with Command-C or Command-X after copying on the Mac, it is iOS's own
-that is pasted. **Paste** in the toolbar always takes the Mac's. Text up to 64 KB and pictures
+that is pasted. **Paste** in the device controls always takes the Mac's. Text up to 64 KB and pictures
 up to 16 MB (as PNG) go across; files and other kinds do not.
 
 **Copy in iOS, paste on the Mac** (since 0.12.2). Copy text or a picture in iOS, with Command-C or
@@ -343,7 +349,7 @@ Each iOS app still asks for permission the first time, as on a phone.
 ## Compass
 
 A Mac has no motion sensors, so iOS sees a phone held still, tilted up a little (the
-toolbar's Tilt button, Device > Tilt Left, Tilt Right and Shake, and the `carryseed tilt`
+device’s Tilt button, Device > Tilt Left, Tilt Right and Shake, and the `carryseed tilt`
 and `shake` commands move it, see [Agents](agents.md)). Its top points
 the way Settings > Device > Heading says (degrees from magnetic north). Compass and the
 apps that use the heading follow the slider as you move it.

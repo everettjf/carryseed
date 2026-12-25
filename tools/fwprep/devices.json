@@ -16,6 +16,8 @@
   "which the widths of the trees' full-width ambient-light zones add up to.",
   "For iPad16,8 the height, scale and pixels an inch are its tree's too, and the width Apple's",
   "published one for the 11-inch iPad Air (1640 x 2360).",
+  "cornerRadius: display radius in panel pixels, from CoreSimulator device capabilities",
+  "(DeviceCornerRadius in points times the panel scale, rounded to a pixel).",
   "generation: the architecture of the firmware's shared cache (the watch's counts with the plain",
   "one: it needs nothing more of the Mac). cpuFeatures are the hw.optional.arm.* sysctls of",
   "the Mac that must be 1: instructions the generation's cache uses throughout and",
@@ -59,7 +61,7 @@
     "cryptex": {"name": "141-09773-235.dmg.aea", "size": 2415919104},
     "appCryptex": {"name": "141-08824-252.dmg", "packed": 8965061, "size": 16777216}
    },
-   "panel": {"width": 1170, "height": 2532, "ppi": 460, "scale": 3},
+   "panel": {"width": 1170, "height": 2532, "ppi": 460, "scale": 3, "cornerRadius": 142},
    "firstStart": {"downloadGB": 11, "diskGB": 40},
    "memoryMB": 0,
    "capabilities": {"rotation": true, "camera": true, "appInstall": true, "packages": true, "homeSwipe": true}
@@ -84,7 +86,7 @@
     "cryptex": {"name": "141-10943-234.dmg.aea", "size": 2415919104},
     "appCryptex": {"name": "141-08824-252.dmg", "packed": 8965061, "size": 16777216}
    },
-   "panel": {"width": 1284, "height": 2778, "ppi": 458, "scale": 3},
+   "panel": {"width": 1284, "height": 2778, "ppi": 458, "scale": 3, "cornerRadius": 160},
    "firstStart": {"downloadGB": 11, "diskGB": 40},
    "memoryMB": 0,
    "capabilities": {"rotation": true, "camera": true, "appInstall": true, "packages": true, "homeSwipe": true}
@@ -109,7 +111,7 @@
     "appCryptex": {"name": "141-08824-252.dmg", "packed": 8965061, "size": 16777216},
     "exclave": {"name": "141-68945-116.dmg.aea", "size": 553648128}
    },
-   "panel": {"width": 1206, "height": 2622, "ppi": 460, "scale": 3},
+   "panel": {"width": 1206, "height": 2622, "ppi": 460, "scale": 3, "cornerRadius": 186},
    "firstStart": {"downloadGB": 12, "diskGB": 36},
    "memoryMB": 0,
    "capabilities": {"rotation": true, "camera": true, "appInstall": true, "packages": true, "homeSwipe": false}
@@ -135,7 +137,7 @@
     "appCryptex": {"name": "141-08824-252.dmg", "packed": 8965061, "size": 16777216},
     "exclave": {"name": "141-68945-116.dmg.aea", "size": 553648128}
    },
-   "panel": {"width": 1320, "height": 2868, "ppi": 460, "scale": 3},
+   "panel": {"width": 1320, "height": 2868, "ppi": 460, "scale": 3, "cornerRadius": 186},
    "firstStart": {"downloadGB": 12, "diskGB": 36},
    "memoryMB": 0,
    "capabilities": {"rotation": true, "camera": false, "appInstall": true, "packages": false, "homeSwipe": false}
@@ -186,7 +188,7 @@
     "cryptex": {"name": "141-09336-234.dmg.aea", "size": 2415919104},
     "appCryptex": {"name": "141-08824-252.dmg", "packed": 8965061, "size": 16777216}
    },
-   "panel": {"width": 1488, "height": 2266, "ppi": 326, "scale": 2},
+   "panel": {"width": 1488, "height": 2266, "ppi": 326, "scale": 2, "cornerRadius": 43},
    "firstStart": {"downloadGB": 10, "diskGB": 35},
    "memoryMB": 8192,
    "capabilities": {"rotation": true, "camera": true, "appInstall": true, "packages": true, "homeSwipe": true}
@@ -211,7 +213,7 @@
     "cryptex": {"name": "141-08647-234.dmg.aea", "size": 2415919104},
     "appCryptex": {"name": "141-08824-252.dmg", "packed": 8965061, "size": 16777216}
    },
-   "panel": {"width": 1640, "height": 2360, "ppi": 264, "scale": 2},
+   "panel": {"width": 1640, "height": 2360, "ppi": 264, "scale": 2, "cornerRadius": 36},
    "firstStart": {"downloadGB": 11, "diskGB": 40},
    "memoryMB": 8192,
    "capabilities": {"rotation": true, "camera": true, "appInstall": true, "packages": true, "homeSwipe": true}

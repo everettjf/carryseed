@@ -9,7 +9,10 @@ import AppKit
 struct DeviceModel: Decodable, Hashable {
     enum Family: String, Decodable { case phone, pad, watch, vision, tv, home }
     struct System: Decodable, Hashable { let name, version, build: String }
-    struct Panel: Decodable, Hashable { let width, height, ppi, scale: Int }
+    struct Panel: Decodable, Hashable {
+        let width, height, ppi, scale: Int
+        let cornerRadius: Int?
+    }
     struct FirstStart: Decodable, Hashable { let downloadGB, diskGB: Int }
     /// The file Apple publishes the system in: an IPSW, or an Apple TV's whole OTA update.
     struct Firmware: Decodable, Hashable {
