@@ -181,10 +181,13 @@ class Check:
             raise Failed((run.stdout + run.stderr).strip()[-300:])
 
     def check_wifi(self):
-        """The system is on the Mac's network by Wi-Fi, offline with Wi-Fi off, and back after it."""
-        run = subprocess.run(["carryseed", "exec", f"device={self.id}", "user=root", "timeout=90", "--",
-                              "/private/var/mobile/check-tool", "wifi"], capture_output=True, text=True, timeout=100)
-        for line in ("first: network Carryseed, online", "off: network none, offline", "again: network Carryseed, online"):
+        """The system is on the Mac's network by Wi-Fi, offline with Wi-Fi off, and back after it, and
+        after Control Center's button too (a watch has none, and stays on its network)."""
+        run = subprocess.run(["carryseed", "exec", f"device={self.id}", "user=root", "timeout=150", "--",
+                              "/private/var/mobile/check-tool", "wifi"], capture_output=True, text=True, timeout=160)
+        lines = ["first: network Carryseed, online", "off: network none, offline", "again: network Carryseed, online",
+                 "joined: network Carryseed, online"] + ["left: network none, offline"] * (self.family != "watch")
+        for line in lines:
             if line not in run.stdout:
                 raise Failed((run.stdout + run.stderr).strip()[-300:])
 

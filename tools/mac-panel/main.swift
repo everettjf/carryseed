@@ -5303,6 +5303,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, HomeWindowDele
             NSApp.terminate(nil)
             return
         }
+        DispatchQueue.global(qos: .utility).async { removeOldSockets() }
         let initial: [Device]
         do {
             if let path = ProcessInfo.processInfo.environment["CARRYSEED_DATA_DIR"] {

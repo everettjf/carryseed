@@ -8,9 +8,9 @@ tests/devices/check.py            # every device that runs; or check.py "iPhone 
 
 `check.py` does the same things on each running device through the `carryseed` command: opens an
 app of the system's own, installs one, presses, types and pastes in it, reads its log, turns the
-device, moves a file, runs a program, watches a folder for changes, turns Wi-Fi off and on, puts files into the app's
-Documents, Files and Photos and takes them back,
-starts the app for a debugger, takes the app off, refuses an app of another system, shuts
+device, moves a file, runs a program, watches a folder for changes, turns Wi-Fi off and on, leaves
+its network and joins it again, puts files into the app's Documents, Files and Photos and takes them
+back, starts the app for a debugger, takes the app off, refuses an app of another system, shuts
 the device down and starts it again, and looks for crashes meanwhile. The devices need **Develop on this device**, and Carryseed
 **Let agents control devices** (it asks before it uninstalls, unless told never to).
 

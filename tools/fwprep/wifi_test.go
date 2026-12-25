@@ -65,3 +65,70 @@ func TestWifiServices(t *testing.T) {
 		t.Error("a damaged file is no error")
 	}
 }
+
+func TestWifiKnownNetwork(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, wifiPrefs)
+	names := func() (got []string, doc map[string]any) {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := plist.Unmarshal(raw, &doc); err != nil {
+			t.Fatal(err)
+		}
+		list, _ := doc["List of known networks"].([]any)
+		for _, n := range list {
+			got = append(got, n.(map[string]any)["SSID_STR"].(string))
+		}
+		return got, doc
+	}
+	add := func() {
+		if err := wifiKnownNetwork(root); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add() // before the first start: no folder, no file
+	if got, _ := names(); len(got) != 1 || got[0] != wifiSSID {
+		t.Fatalf("a new device knows %v", got)
+	}
+	// Forgotten in Settings, it stays forgotten.
+	if err := writePlist(path, map[string]any{"JoinMode": "Preferred"}); err != nil {
+		t.Fatal(err)
+	}
+	add()
+	if got, _ := names(); len(got) != 0 {
+		t.Fatalf("back after it was forgotten: %v", got)
+	}
+	// A device from before: what wifid keeps there stays, and a network already known is not doubled.
+	for range 2 {
+		if err := os.Remove(filepath.Join(root, wifiAdded)); err != nil {
+			t.Fatal(err)
+		}
+		add()
+		if got, doc := names(); len(got) != 1 || doc["JoinMode"] != "Preferred" {
+			t.Fatalf("%v in %v", got, doc)
+		}
+	}
+}
+
+func TestBluetoothOff(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "private/var/mobile/Library/Preferences/com.apple.BTServer.plist")
+	for range 2 {
+		if err := bluetoothOff(root); err != nil {
+			t.Fatal(err)
+		}
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]string
+	if _, err := plist.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc["defaultPoweredState"] != "off" || doc["defaultAirplaneModePowerState"] != "off" {
+		t.Fatalf("%v", doc)
+	}
+}

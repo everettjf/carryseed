@@ -111,10 +111,14 @@ Also known:
 - Wi-Fi (since 0.16) is on and joined to one network, "Carryseed", which is the Mac's own connection:
   no radio is emulated, so there are no other networks to find or join, it always has full strength,
   and its speed and kind (Wi-Fi 5) are made up. Turned off, in Settings, Control Center or by Airplane
-  Mode, iOS is offline until it is turned on again, also after a restart; turned on, it always joins,
-  whatever Auto-Join says, which does not keep being switched off. iOS's Bluetooth service, which has
-  no chip here, ends once and is started again when Airplane Mode is switched. Before 0.16 Settings showed Wi-Fi as off, and apps that ask the Wi-Fi service itself
-  (Remote) said to turn it on, though the network worked.
+  Mode, iOS is offline until it is turned on again, also after a restart. Control Center's button
+  leaves the network and, pressed again, joins it (until 0.16.1 it did not join again; Airplane Mode
+  on and off did). Auto-Join is iOS's own, with one exception: when Wi-Fi itself goes on, or the
+  device starts, it joins whatever Auto-Join says. A forgotten network is joined again with a tap.
+  There is no password, so Settings calls the network unsecured; what matters is how your Mac is
+  connected. Until 0.16.1 iOS's Bluetooth service, which has no chip here, ended and was started
+  again when Airplane Mode was switched. Before 0.16 Settings showed Wi-Fi as off, and apps that ask
+  the Wi-Fi service itself (Remote) said to turn it on, though the network worked.
 - The small map in the "Allow … to use your location?" prompt draws. Before 0.6.1 it was black
   everywhere, and until 0.10.35 on an iPhone Duo's outer screen: there iOS gave the map a display
   plane of its own, under a hole in the rest of the picture, and Carryseed shows one plane.

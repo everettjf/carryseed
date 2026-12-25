@@ -25,6 +25,7 @@
 #include <mutex>
 #include <vector>
 
+#include "commpage.h"
 #include "darwin.h"
 #include "identity.h"
 #include "log.h"
@@ -384,14 +385,16 @@ size_t build_ies(const Network& r, uint8_t* dst, size_t cap) {
   push_ie(1, kRates, sizeof kRates);
   static constexpr uint8_t kExtRates[] = {0x30, 0x48, 0x60, 0x6c};
   push_ie(50, kExtRates, sizeof kExtRates);
-  // RSN: CCMP, and SAE (WPA3) as the way in. An open network would have Settings warn of it.
+  // RSN: CCMP, and OWE (encrypted, no password) as the way in, so that who forgot the network or
+  // turned Auto-Join off can join it again with a tap. SAE would ask for a password, of which there
+  // is none. Settings calls an OWE network unsecured, as it does an open one.
   static constexpr uint8_t kRsn[] = {
       0x01, 0x00,              // version 1
       0x00, 0x0f, 0xac, 0x04,  // group cipher: CCMP
       0x01, 0x00,              // pairwise count: 1
       0x00, 0x0f, 0xac, 0x04,  // pairwise cipher: CCMP
       0x01, 0x00,              // AKM count: 1
-      0x00, 0x0f, 0xac, 0x08,  // AKM: SAE
+      0x00, 0x0f, 0xac, 0x12,  // AKM: OWE
       0xc0, 0x00,              // RSN capabilities: MFPC | MFPR
   };
   push_ie(48, kRsn, sizeof kRsn);
@@ -402,7 +405,7 @@ size_t build_ies(const Network& r, uint8_t* dst, size_t cap) {
 // elements data starting at +0x8c).
 Sys fill_scan_result(const A80211Req& req, const Network& r) {
   if (!req.req_data || req.req_len < 0x90) return Sys::fail(d::EINVAL_);
-  uint8_t buf[0x8c + 1024] = {};
+  uint8_t buf[0x8e8] = {};
   uint16_t caller_ie_room = 0;
   if (!trap::copy_in(&caller_ie_room, req.req_data + 0x8a, 2)) return Sys::fail(d::EFAULT_);
   size_t max_ie = req.req_len > 0x8c ? std::min<size_t>(req.req_len - 0x8c, 1024) : 0;
@@ -433,7 +436,11 @@ Sys fill_scan_result(const A80211Req& req, const Network& r) {
   memcpy(buf + 0x24, kRates, sizeof kRates);
   buf[0x60] = slen;
   if (slen) memcpy(buf + 0x61, kSsid, slen);
-  // age_ms = 0 at 0x84, flags = 0 at 0x88
+  // The age in milliseconds at 0x84 and the flags at 0x88 stay 0. When the network was seen is at
+  // 0x8d0, after the room for the information elements, in nanoseconds of mach_absolute_time:
+  // joining by itself, wifid leaves out what it takes to be older than ten seconds.
+  const uint64_t seen_ns = commpage::absolute_time() / commpage::kTimebaseDenom * commpage::kTimebaseNumer;
+  memcpy(buf + 0x8d0, &seen_ns, 8);
   size_t ie_len = max_ie ? build_ies(r, buf + 0x8c, max_ie) : 0;
   uint16_t ie_len16 = static_cast<uint16_t>(ie_len);
   memcpy(buf + 0x8a, &ie_len16, 2);
@@ -463,8 +470,9 @@ Sys handle_get_a80211(uint64_t arg, A80211Req& req) {
   switch (req.req_type) {
     case 12: {  // CARD_CAPABILITIES: raw bitmask bytes (no version prefix)
       uint8_t bits[32] = {};
-      // AES(2), AES_CCM(3), PMGT(6), SHPREAMBLE(9), SHSLOT(10), WPA2(14), WME(17), SGI20(19), SGI40(20).
-      static constexpr uint8_t kCaps[] = {2, 3, 6, 9, 10, 14, 17, 19, 20};
+      // AES(2), AES_CCM(3), PMGT(6), SHPREAMBLE(9), SHSLOT(10), WPA2(14), WME(17), SGI20(19), SGI40(20),
+      // OWE(96): without it wifid asks a password of who joins.
+      static constexpr uint8_t kCaps[] = {2, 3, 6, 9, 10, 14, 17, 19, 20, 96};
       for (uint8_t bit : kCaps) bits[bit / 8] |= static_cast<uint8_t>(1u << (bit % 8));
       if (!give_guest(req, bits, sizeof bits)) return Sys::fail(d::EFAULT_);
       return Sys::ok();
@@ -621,7 +629,7 @@ Sys handle_get_a80211(uint64_t arg, A80211Req& req) {
         matches = channel_matches_scan_locked(cur_ch);
         idx = g_shared->scan_index++;
       }
-      if (!assoc || !matches || idx > 0) return Sys::fail(d::EIO_);
+      if (!r.powered || !matches || idx > 0) return Sys::fail(d::EIO_);  // (in reach, joined or not)
       return fill_scan_result(req, r);
     }
     case 103: {  // CURRENT_NETWORK

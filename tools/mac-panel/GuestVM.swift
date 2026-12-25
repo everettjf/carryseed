@@ -521,6 +521,26 @@ final class GuestVM: NSObject {
 }
 
 // One owner per boot. A restart may reuse the bridges and disk only once krun-vm exits.
+// A device's folder of sockets goes when it has stopped, unless Carryseed quit first. Takes away
+// the ones left so: ours, with sockets alone in them, that nobody listens on any more.
+func removeOldSockets() {
+    let files = FileManager.default
+    for name in (try? files.contentsOfDirectory(atPath: "/tmp")) ?? [] where name.wholeMatch(of: #/carryseed\.[A-Za-z0-9]{8}/#) != nil {
+        let folder = "/tmp/\(name)"
+        guard let about = try? files.attributesOfItem(atPath: folder),
+              about[.type] as? FileAttributeType == .typeDirectory, about[.ownerAccountID] as? UInt32 == getuid(),
+              // (A device that starts now has its folder before its sockets.)
+              let made = about[.creationDate] as? Date, made.timeIntervalSinceNow < -3600,
+              let inside = try? files.contentsOfDirectory(atPath: folder), inside.allSatisfy({ $0.hasSuffix(".sock") }) else { continue }
+        let used = inside.contains { socket in
+            guard let fd = connectUnix("\(folder)/\(socket)") else { return errno != ECONNREFUSED }
+            close(fd)
+            return true
+        }
+        if !used { try? files.removeItem(atPath: folder) }
+    }
+}
+
 @MainActor
 private final class GPUBoot {
     private let vm = Process()

@@ -15,6 +15,7 @@
 #include <cstring>
 #include <vector>
 
+#include "../../kernel/commpage.h"
 #include "../../kernel/darwin.h"
 #include "../../kernel/path.h"
 #include "../../kernel/shm.h"
@@ -30,6 +31,7 @@ int create_host_thread(pthread_t* t, const pthread_attr_t* a, void* (*fn)(void*)
   return pthread_create(t, a, fn, arg);
 }
 namespace identity { bool watch() { return false; } }
+namespace commpage { uint64_t absolute_time() { return 72 * kFrequency; } }
 namespace path { const char* root() { return "/tmp/wifitest-none"; } }
 namespace trap {
 constexpr uint64_t kBad = 0x10;  // an address that faults
@@ -117,6 +119,9 @@ int main() {
   // A scan finds the network, once; one of other channels does not.
   uint8_t found[2280];  // (on the stack: a static program's heap is below what a guest has)
   CHECK(!set(10) && !get(11, found, sizeof found) && !memcmp(&found[0x61], "Carryseed", 9));
+  uint64_t seen;  // when: with none, or one long ago, wifid does not join by itself
+  memcpy(&seen, &found[0x8d0], 8);
+  CHECK(seen == 72'000'000'000);
   CHECK(get(11, found, sizeof found) == darwin::EIO_);
   uint8_t scan[0x48 + 12] = {};
   const uint32_t one = 1, channel[3] = {1, 11, 0};
@@ -159,6 +164,9 @@ int main() {
   wifi::on_fd_closed(wifid);
   CHECK(!set(22) && wifi::offline());
   CHECK(next(configd, &e) && e.code == 12);
+  // Left, the network is still in reach, for wifid to join again; with Wi-Fi off it is not.
+  CHECK(!set(10) && !get(11, found, sizeof found) && !set(20) && !wifi::offline());
+  CHECK(!power(0) && (set(10) || get(11, found, sizeof found)));
   char left;
   CHECK(recv(wifid, &left, 1, 0) <= 0);
   if (!failed) printf("wifitest: ok\n");

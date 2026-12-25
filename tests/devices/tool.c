@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The program tests/devices/check.py pushes to a device and runs there: `check-tool WORD` says where it
 // is, `check-tool watch` changes files in a folder it watches, and beside it, and says what it heard,
-// `check-tool wifi` says which network it is on and whether it gets through, with Wi-Fi off too.
+// `check-tool wifi` says which network it is on and whether it gets through, with Wi-Fi off too, and
+// whether it joins again after Control Center's button.
 #include <CoreFoundation/CoreFoundation.h>
 #include <dispatch/dispatch.h>
 #include <dlfcn.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <netdb.h>
 #include <stdio.h>
@@ -52,11 +54,12 @@ static int watch(void) {
 
 static int reaches(void) {
   struct addrinfo want = {.ai_socktype = SOCK_STREAM}, *found = NULL;
-  if (getaddrinfo("captive.apple.com", "80", &want, &found) != 0) return 0;
-  int done = 0;
+  int done = getaddrinfo("captive.apple.com", "80", &want, &found);
+  if (done != 0) return printf("(no address: %s)\n", gai_strerror(done)), 0;
   for (struct addrinfo *a = found; a && !done; a = a->ai_next) {
     int fd = socket(a->ai_family, a->ai_socktype, 0);
     done = connect(fd, a->ai_addr, a->ai_addrlen) == 0;
+    if (!done) printf("(no connection: %s)\n", strerror(errno));
     close(fd);
   }
   freeaddrinfo(found);
@@ -67,18 +70,29 @@ static int wifi(void) {
   // (MobileWiFi is no framework of the SDKs.)
   void *lib = dlopen("/System/Library/PrivateFrameworks/MobileWiFi.framework/MobileWiFi", RTLD_NOW);
   void *(*create)(CFAllocatorRef, int) = lib ? dlsym(lib, "WiFiManagerClientCreate") : NULL;
-  void (*power)(void *, int) = lib ? dlsym(lib, "WiFiManagerClientSetPower") : NULL;
+  // (Settings' switch. WiFiManagerClientSetPower lasts only until wifid reads its settings again,
+  // which it does when it leaves a known network.)
+  void (*set)(void *, CFStringRef, CFTypeRef) = lib ? dlsym(lib, "WiFiManagerClientSetProperty") : NULL;
   CFArrayRef (*devices)(void *) = lib ? dlsym(lib, "WiFiManagerClientCopyDevices") : NULL;
   void *(*network)(void *) = lib ? dlsym(lib, "WiFiDeviceClientCopyCurrentNetwork") : NULL;
   CFStringRef (*name)(void *) = lib ? dlsym(lib, "WiFiNetworkGetSSID") : NULL;
-  if (!create || !power || !devices || !network || !name) return printf("no MobileWiFi\n"), 1;
+  // What Control Center's button does: leave the network and join none, and join again.
+  void (*leave)(void *) = lib ? dlsym(lib, "WiFiDeviceClientDisassociate") : NULL;
+  void (*disable)(void *) = lib ? dlsym(lib, "WiFiManagerClientDisableUserAutoJoin") : NULL;
+  void (*enable)(void *) = lib ? dlsym(lib, "WiFiManagerClientEnableUserAutoJoin") : NULL;
+  if (!leave || !disable || !enable || !create || !set || !devices || !network || !name) return printf("no MobileWiFi\n"), 1;
   void *manager = create(NULL, 0);
   CFArrayRef all = manager ? devices(manager) : NULL;
   if (!all || !CFArrayGetCount(all)) return printf("no Wi-Fi device\n"), 1;
-  static const char *const when[] = {"first", "off", "again"};
-  for (int i = 0; i < 3; i++) {
-    if (i) power(manager, i == 2), sleep(i == 2 ? 6 : 3);
-    void *on = network((void *)CFArrayGetValueAtIndex(all, 0));
+  void *device = (void *)CFArrayGetValueAtIndex(all, 0);
+  static const char *const when[] = {"first", "off", "again", "left", "joined"};
+  for (int i = 0; i < 5; i++) {
+    if (i == 1 || i == 2) set(manager, CFSTR("AllowEnable"), i == 2 ? kCFBooleanTrue : kCFBooleanFalse);
+    if (i == 3) disable(manager), leave(device);
+    if (i == 4) enable(manager);
+    void *on = network(device);
+    for (int s = 0; !on != i % 2 && s < 30; s++) sleep(1), on = network(device);  // (none at 1 and 3)
+    if (i) sleep(i % 2 ? 3 : 5);  // (for its address and DNS)
     char text[64] = "none";
     if (on) CFStringGetCString(name(on), text, sizeof text, kCFStringEncodingUTF8);
     printf("%s: network %s, %s\n", when[i], text, reaches() ? "online" : "offline");

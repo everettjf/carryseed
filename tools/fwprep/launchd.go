@@ -826,9 +826,15 @@ func jobCmd(args []string) error {
 	if err := watchWithoutPhone(*root); err != nil {
 		return errors.Join(stageErr, err)
 	}
+	if err := bluetoothOff(*root); err != nil {
+		return errors.Join(stageErr, err)
+	}
 	// (A damaged file must not hold back the boot; it is tried again at the next.)
 	if err := wifiServices(*root); err != nil {
 		fmt.Fprintf(os.Stderr, "fwprep: cannot set up the Wi-Fi service: %v\n", err)
+	}
+	if err := wifiKnownNetwork(*root); err != nil {
+		fmt.Fprintf(os.Stderr, "fwprep: cannot add the Wi-Fi network: %v\n", err)
 	}
 	if err := ensureOwnJobs(*root); err != nil {
 		return errors.Join(stageErr, err)

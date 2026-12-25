@@ -28,13 +28,11 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.16.0</string>
+	<string>0.16.1</string>
 	<key>CFBundleVersion</key>
-	<string>142</string>
+	<string>143</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>27.0</string>
-	<key>NSMicrophoneUsageDescription</key>
-	<string>Carryseed listens while the assistant's microphone is on, so that you can tell it what to do on a device. Your voice goes to OpenAI then.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>Carryseed shares this Mac's camera with iOS when an app in iOS opens the camera.</string>
 	<key>NSHighResolutionCapable</key>
@@ -43,5 +41,7 @@
 	<string>Carryseed gives iOS this Mac's location, for the apps in it that ask for yours.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>Carryseed gives iOS this Mac's location, for the apps in it that ask for yours.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Carryseed listens while the assistant's microphone is on, so that you can tell it what to do on a device. Your voice goes to OpenAI then.</string>
 </dict>
 </plist>

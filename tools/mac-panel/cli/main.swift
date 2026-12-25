@@ -16,7 +16,7 @@
 import AppKit
 import Foundation
 
-let serverVersion = "0.16.0"
+let serverVersion = "0.16.1"
 
 var socketPath: String {
     if let path = ProcessInfo.processInfo.environment["CARRYSEED_CONTROL_SOCKET"], !path.isEmpty { return path }
@@ -567,6 +567,8 @@ for argument in rest {
     guard let equals = argument.firstIndex(of: "=") else { usage() }
     let key = String(argument[..<equals]), value = String(argument[argument.index(after: equals)...])
     if key == "out" { out = value; if command == "crash" { request["full"] = true }; continue }
+    // (`crash list` calls a report's name `file`.)
+    if command == "crash", key == "file" { request["report"] = value; continue }
     if textual.contains(key) { request[key] = value }
     else if value == "true" || value == "false" { request[key] = value == "true" }
     else if let number = Double(value) { request[key] = number }
