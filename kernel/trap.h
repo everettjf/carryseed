@@ -56,6 +56,8 @@ void reset_sync_after_fork();
 
 // NECP result readiness and lifetime (bsd_net.cpp).
 bool net_ipv4_route();
+// en0's address and mask, in network byte order; false where it has none.
+bool net_en0_ipv4(uint32_t* addr, uint32_t* mask);
 void necp_route_event();
 // Whether the process has NECP descriptors, whose route watch necp_route_tick checks (every 3 s,
 // kevent.cpp's timer thread, which watch_network wakes when a watch starts).

@@ -13,8 +13,7 @@ opening Contacts restarted iOS).
 App Store (opens, but says "Cannot Connect"; no Apple Account), Books, Calculator, Calendar, Camera (photos from the Mac's camera or a movie; see below),
 Clock, Compass (heading from Settings > Device), Contacts, FaceTime (asks for an Apple Account), Feedback, Files, Find My (asks to
 sign in), Fitness, Freeform, Games (opens; its service needs an account), Health, Home, Magnifier (no camera), Mail (add an account),
-Maps, Messages, Music, News, Notes, Passwords, Phone, Photos, Podcasts, Preview, Reminders, Remote (needs
-Wi-Fi), Safari, Settings, Shortcuts, Stocks, Tips, Translate, TV, Voice Memos, Wallet, Watch,
+Maps, Messages, Music, News, Notes, Passwords, Phone, Photos, Podcasts, Preview, Reminders, Remote, Safari, Settings, Shortcuts, Stocks, Tips, Translate, TV, Voice Memos, Wallet, Watch,
 Weather (no forecasts; see below), iTunes Store.
 
 **Partly**: Field Test (no SIM); Continuity and Xcode Previews (they serve a Mac or Xcode and show an
@@ -109,9 +108,13 @@ Also known:
   dozen Safari could no longer load pages.
 - Until 0.15 the Files app, and any other program that watches a folder (FSEvents), did not hear of files
   that another program made or changed: they came up when it looked again.
-- Wi-Fi shows as off in Settings, and apps that ask the Wi-Fi service itself (Remote) say to
-  turn it on: no Wi-Fi chip is emulated, so its daemon does not run. The network works (it is
-  the Mac's), and apps that ask which kind of network they are on are told Wi-Fi.
+- Wi-Fi (since 0.16) is on and joined to one network, "Carryseed", which is the Mac's own connection:
+  no radio is emulated, so there are no other networks to find or join, it always has full strength,
+  and its speed and kind (Wi-Fi 5) are made up. Turned off, in Settings, Control Center or by Airplane
+  Mode, iOS is offline until it is turned on again, also after a restart; turned on, it always joins,
+  whatever Auto-Join says, which does not keep being switched off. iOS's Bluetooth service, which has
+  no chip here, ends once and is started again when Airplane Mode is switched. Before 0.16 Settings showed Wi-Fi as off, and apps that ask the Wi-Fi service itself
+  (Remote) said to turn it on, though the network worked.
 - The small map in the "Allow … to use your location?" prompt draws. Before 0.6.1 it was black
   everywhere, and until 0.10.35 on an iPhone Duo's outer screen: there iOS gave the map a display
   plane of its own, under a hole in the rest of the picture, and Carryseed shows one plane.
@@ -133,7 +136,8 @@ Also known:
   need the phone (Messages, Phone, syncing) have nothing to talk to, and it has no heart,
   motion or wrist sensors. Its screen is composited on the CPU (its apps still draw on the
   GPU), as upstream iDroid does; with the compositor on the GPU the face never shows. Agents open
-  its apps with `open` since 0.11.7. Alarms, Timers and Podcasts open since 0.12.4.
+  its apps with `open` since 0.11.7. Alarms, Timers and Podcasts open since 0.12.4. Until 0.16 it had
+  no network: nothing on it could look up a name.
 - An Apple Vision Pro (since 0.10.20, from pull request #14) shows visionOS's Home View, and
   apps open from it as windows in front of a black room, with no cameras or eyes and hands to
   track: the Mac's pointer stands in for your eyes (hovering lights an icon) and a click for a

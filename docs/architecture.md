@@ -190,13 +190,28 @@ Metal: see [gpu/README.md](../gpu/README.md) and [mac-gpu.md](mac-gpu.md).
 
 ## Guest networking
 
-Darwin interface ioctls, routing sysctls and IOKit expose an Ethernet interface `en0`
+Darwin interface ioctls, routing sysctls and IOKit expose a Wi-Fi interface `en0`
 at the same index (4) as NECP. `kernel/bsd_if.cpp` selects the source address with a
 UDP connect which sends no traffic. The panel writes the default network's IPv4
 addresses, masks, gateways and default route presence to `network-v4` beside the root.
 If the active source is absent (for example on a stacked 464XLAT link), the kernel
 queries Linux for that address and its route. A directly connected default route
 identifies the link itself and has no IPv4 gateway.
+
+**Wi-Fi** (`kernel/wifi.cpp`, `--wifi`) is what `wifid` asks of its driver, over the VM's network:
+the IOKit nodes launchd and `wifid` match (`kernel/iokit.cpp`), the Apple80211 ioctls (power, scan,
+join, the current network) and their kernel events on a `PF_SYSTEM` socket. There is one network,
+"Carryseed". Its power is shared by all processes. Off, `en0` has no address and no route, connects
+end with `ENETUNREACH`, NECP paths are unsatisfied and lookups fail; the switch replaces
+`network-v4` with the same contents, so that every NECP client looks again at once. The link's
+event, which has the strength of the signal, goes out before the others, and the network's change
+is told once more a second later: SpringBoard asks for the strength when the network changes, now
+and then before `wifid` has it. `wifid` keeps the switch itself, over restarts too. en0's service in
+configd's settings is made by configd (on devices from before 0.16 as an Ethernet one, which
+`fwprep job` makes one of Wi-Fi), and `idroid-dns` publishes its address and DNS under that
+service's id, again whenever the link changes. A watch's `wifid` leaves the network and keeps Wi-Fi's
+service from being the primary one, for its iPhone's link: there a leave is not done, and
+`idroid-dns` takes the next service of en0. `IDROID_WIFI=0` leaves it all out.
 
 Guest networking (`kernel/bsd_net.cpp`, `guest/dns/idroid-dns.c`) uses the VM's
 sockets and network:

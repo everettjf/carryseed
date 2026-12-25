@@ -19,6 +19,7 @@ require_helper installer idroid-installd-xros
 require_helper installer idroid-installd-tvos
 require_helper installer idroid-installd-watchos
 require_helper dns idroid-dns-tvos
+require_helper dns idroid-dns-watchos
 require_helper installer idroid-pkgclient
 require_helper installer libroot.dylib
 require_helper look carryseed-look
@@ -66,6 +67,7 @@ install -D /dns/idroid-dns-xros "$guest/xros/idroid-dns"
 install -D /installer/idroid-installd-xros "$guest/xros/idroid-installd"
 install -D /dns/idroid-dns-tvos "$guest/tvos/idroid-dns"
 install -D /installer/idroid-installd-tvos "$guest/tvos/idroid-installd"
+install -D /dns/idroid-dns-watchos "$guest/watchos/idroid-dns"
 install -D /installer/idroid-installd-watchos "$guest/watchos/idroid-installd"
 install -D /installer/idroid-pkgclient "$guest/idroid-pkgclient"
 install -D -m 755 /installer/libroot.dylib "$guest/libroot.dylib"

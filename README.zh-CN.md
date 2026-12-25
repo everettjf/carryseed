@@ -156,7 +156,8 @@ brew install --cask everettjf/tap/carryseed
 | 0.12 | 随时退回：设备快照，排成一棵树。运行中就能存，能退回任何一个、从那里另开分支，或用它新建一台设备；agent 动手前也可以先存一个（[说明](docs/user-guide.md#snapshots)） |
 | 0.13 | 让你的 agent 写插件：说出想改什么，你自己的编程 agent 找到屏幕上的视图（`carryseed views`、`classes`）、建项目（`tweak new`）、构建并安装（`tweak install dir=`）、再看效果；动手前自动给设备存一个快照（[说明](docs/tweak-development.md#say-what-you-want-your-agent-writes-it)） |
 | 0.14 | 开发 App：`carryseed app run` 构建你的 Xcode 项目，安装并打开，日志随时跟着看（`log follow=true`），崩溃会指出是哪一行；`app debug` 用 lldb 调试（[说明](docs/app-development.md)） |
-| **0.15** | **文件和照片进出**（当前）：拖到窗口上就进去，用 Device > Files… 取出来，agent 用 `carryseed files`；“文件”App 立刻就能看到（[说明](docs/user-guide.md#files-and-photos)） |
+| 0.15 | 文件和照片进出：拖到窗口上就进去，用 Device > Files… 取出来，agent 用 `carryseed files`；“文件”App 立刻就能看到（[说明](docs/user-guide.md#files-and-photos)） |
+| **0.16** | **Wi-Fi 是开着的**（当前）：iOS 显示已连上一个网络，就是 Mac 的；关掉它，或打开飞行模式，可以看 App 离线时的样子；每个机型都过同一份检查清单 |
 | 1.0 | 稳定版：能修的已知问题都修掉 |
 
 详情见 [PLAN.md](PLAN.md) 第 8 节。

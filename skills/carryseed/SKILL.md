@@ -150,7 +150,8 @@ Where several devices are running, add `device=NAME` (or the id) to every comman
 - `type` types plain English text key by key, as a connected keyboard would, and pastes any
   other text in whole (which replaces what was on the device's pasteboard). If plain text
   comes out in another script, the device's keyboard is set to another language: delete it and
-  type again with `paste=true`. On Apple Watch only plain English text can be typed.
+  type again with `paste=true`. On Apple Watch only plain English text can be typed. A watch nobody
+  touched for a minute dims: the first `key name=home` then only wakes it, so look, and press again.
 - `install` takes an .ipa file made for the device's system (iPhone apps also go on an Apple
   Vision Pro; Apple TV and HomeView take tvOS apps) and not encrypted: an app built for a device or one
   decrypted elsewhere. Apps downloaded from the App Store do not run. Simulator builds do not

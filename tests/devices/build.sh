@@ -11,7 +11,7 @@ build() {  # system sdk target platform families extra-key
   mkdir -p "$app"
   xcrun -sdk "$2" swiftc -parse-as-library -O -target "$3" tests/devices/Check.swift -o "$app/Check"
   xcrun -sdk "$2" clang -target "$3" -O1 -Wall -framework CoreFoundation tests/devices/tool.c -o "$O/$1.tool"
-  codesign -f -s - "$O/$1.tool" 2>/dev/null
+  codesign -f -s - --entitlements tests/devices/tool.entitlements "$O/$1.tool" 2>/dev/null
   cat > "$app/Info.plist" <<P
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

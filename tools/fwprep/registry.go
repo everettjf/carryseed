@@ -711,9 +711,9 @@ func buildRegistry(dt *dtNode, camera bool) *regNode {
 			drop(c, name)
 		}
 	}
-	// No Wi-Fi chip is emulated: with the tree's wlan node launchd loads wifid, which then
-	// never gets as far as serving its clients, and they wait for it forever. Without the
-	// node the job is not loaded and lookups of its services fail at once.
+	// The tree's Wi-Fi chip is not there. The kernel adds a node of its own for the Wi-Fi it does
+	// have (kernel/iokit.cpp, --wifi); launchd loads wifid for it. With this node and no driver
+	// behind it wifid would never get as far as serving its clients, and they wait for it forever.
 	drop(tree, "wlan")
 	// No modem either: without the baseband node launchd loads CommCenter's non-cellular
 	// job and the telephony stack answers as on a Wi-Fi-only device, instead of waiting

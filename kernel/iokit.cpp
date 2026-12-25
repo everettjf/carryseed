@@ -44,6 +44,7 @@
 #include "signals.h"
 #include "shm.h"
 #include "vm.h"
+#include "wifi.h"
 
 namespace idroid::iokit {
 
@@ -623,6 +624,9 @@ void add_network_stack() {
   for (size_t i = 0; i < g_nodes.size(); ++i) {
     if (g_nodes[i].cls == "IONetworkStack") have_stack = true;
     if (g_nodes[i].cls == "IONetworkInterface") have_iface = true;
+    for (const auto& [key, v] : g_nodes[i].props.dict)
+      if (key == "mac-address-wifi0" && v.t == Value::kData && v.s.size() == sizeof wifi::g_en0_mac)
+        memcpy(wifi::g_en0_mac, v.s.data(), sizeof wifi::g_en0_mac);
     if (resources < 0 && g_nodes[i].cls == "IOResources") resources = static_cast<int>(i);
     if (platform < 0 && g_nodes[i].cls == "AppleARMPE") platform = static_cast<int>(i);
     if (g_nodes[i].id > top) top = g_nodes[i].id;
@@ -668,11 +672,90 @@ void add_network_stack() {
     g_nodes.push_back(std::move(n));
   }
   if (!have_iface && platform >= 0) {
+    if (wifi::enabled()) {
+      // Expose a Wi-Fi device-tree node (IODeviceTree:/wlan) and an IO80211Controller /
+      // IO80211Interface pair for en0 so launchd spawns wifid and configd names en0 as Wi-Fi.
+      bool have_dt_wlan = false;
+      for (size_t i = 0; i < g_nodes.size(); ++i) {
+        if ((g_nodes[i].planes & 2) && g_nodes[i].name == "wlan") have_dt_wlan = true;
+      }
+      if (!have_dt_wlan && g_dt_root >= 0) {
+        Node dt;
+        dt.name = "wlan";
+        dt.cls = "IOPlatformDevice";
+        dt.chain = {"IOPlatformDevice", "IOService", "IORegistryEntry", "OSObject"};
+        dt.id = ++top;
+        dt.planes = 2;
+        dt.props.t = Value::kDict;
+        dt.props.dict = {{"name", bytes(reinterpret_cast<const uint8_t*>("wlan"), 5)},
+                         {"compatible", bytes(reinterpret_cast<const uint8_t*>("wlan"), 5)},
+                         {"device_type", bytes(reinterpret_cast<const uint8_t*>("network"), 8)},
+                         {"mac-address-wifi0", bytes(wifi::g_en0_mac, sizeof wifi::g_en0_mac)}};
+        dt.parent = g_dt_root;
+        g_nodes[g_dt_root].children.push_back(static_cast<int>(g_nodes.size()));
+        g_nodes.push_back(std::move(dt));
+      }
+
+      int bus_idx = static_cast<int>(g_nodes.size());
+      Node bus;
+      bus.name = "wlan";
+      bus.cls = "AppleARMIODevice";
+      bus.chain = {"AppleARMIODevice", "IOService", "IORegistryEntry", "OSObject"};
+      bus.id = ++top;
+      bus.planes = 1;
+      bus.props.t = Value::kDict;
+      bus.props.dict = {{"name", str("wlan")},
+                        {"IOClass", str("AppleARMIODevice")}};
+      bus.parent = platform;
+      g_nodes[platform].children.push_back(bus_idx);
+      g_nodes.push_back(std::move(bus));
+
+      int ctl_idx = static_cast<int>(g_nodes.size());
+      Node ctl;
+      ctl.name = "IO80211Controller";
+      ctl.cls = "IO80211Controller";
+      ctl.chain = {"IO80211Controller", "IOEthernetController", "IONetworkController",
+                   "IOService", "IORegistryEntry", "OSObject"};
+      ctl.id = ++top;
+      ctl.planes = 1;
+      ctl.props.t = Value::kDict;
+      ctl.props.dict = {{"IOClass", str("IO80211Controller")},
+                        {"IOProviderClass", str("AppleARMIODevice")},
+                        {"IOMACAddress", bytes(wifi::g_en0_mac, sizeof wifi::g_en0_mac)},
+                        {"IOBuiltin", flag(true)}};
+      ctl.parent = bus_idx;
+      g_nodes[bus_idx].children.push_back(ctl_idx);
+      g_nodes.push_back(std::move(ctl));
+
+      int if_idx = static_cast<int>(g_nodes.size());
+      Node iface;
+      iface.name = "en0";
+      iface.cls = "IO80211Interface";
+      iface.chain = {"IO80211Interface", "IOEthernetInterface", "IONetworkInterface",
+                     "IOService", "IORegistryEntry", "OSObject"};
+      iface.id = ++top;
+      iface.planes = 1;
+      iface.props.t = Value::kDict;
+      iface.props.dict = {{"IOClass", str("IO80211Interface")},
+                          {"IOProviderClass", str("IO80211Controller")},
+                          {"IOInterfaceName", str("en0")},
+                          {"BSD Name", str("en0")},
+                          {"IOInterfaceNamePrefix", str("en")},
+                          {"IOInterfaceUnit", num(0, 32)},
+                          {"IOInterfaceType", num(6, 32)},
+                          {"IOBuiltin", flag(true)},
+                          {"IOPrimaryInterface", flag(true)},
+                          {"IO80211InterfaceRole", str("Infrastructure")},
+                          {"IOMACAddress", bytes(wifi::g_en0_mac, sizeof wifi::g_en0_mac)}};
+      iface.parent = ctl_idx;
+      g_nodes[ctl_idx].children.push_back(if_idx);
+      g_nodes.push_back(std::move(iface));
+      return;
+    }
     // configd's SCNetworkInterfaceCreateWithIONetworkInterfaceObject walks up two
     // IOService parents: interface (IOEthernetInterface "en0") -> controller
     // (IOEthernetController) -> bus. Keep the bus named "ethernet" rather than "wlan"
     // so launchd does not spawn wifid (which hangs clients when no Wi-Fi hardware exists).
-    static constexpr uint8_t kEn0Mac[6] = {0x02, 0xd2, 0x7a, 0x00, 0x00, 0x01};
     int bus_idx = static_cast<int>(g_nodes.size());
     Node bus;
     bus.name = "idroid-net";
@@ -695,7 +778,7 @@ void add_network_stack() {
     ctl.props.t = Value::kDict;
     ctl.props.dict = {{"IOClass", str("IOEthernetController")},
                       {"IOProviderClass", str("IOService")},
-                      {"IOMACAddress", bytes(kEn0Mac, sizeof kEn0Mac)},
+                      {"IOMACAddress", bytes(wifi::g_en0_mac, sizeof wifi::g_en0_mac)},
                       {"IOBuiltin", flag(true)}};
     ctl.parent = bus_idx;
     g_nodes[bus_idx].children.push_back(ctl_idx);
@@ -717,7 +800,7 @@ void add_network_stack() {
                         {"IOInterfaceType", num(6)},
                         {"IOBuiltin", flag(true)},
                         {"IOPrimaryInterface", flag(true)},
-                        {"IOMACAddress", bytes(kEn0Mac, sizeof kEn0Mac)}};
+                        {"IOMACAddress", bytes(wifi::g_en0_mac, sizeof wifi::g_en0_mac)}};
     iface.parent = ctl_idx;
     g_nodes[ctl_idx].children.push_back(if_idx);
     g_nodes.push_back(std::move(iface));

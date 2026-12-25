@@ -243,11 +243,13 @@ static int serve_queries(void) {
   return 1;
 }
 
-// en0's service in configd's store: State:/Network/Service/<id>/IPv4 and DNS. IPMonitor
+// en0's service in configd's store: State:/Network/Service/<id>/IPv4 and DNS, of the service
+// that configd made for en0, which is the one Settings has the user's proxy and the like in. IPMonitor
 // makes a service with an address and router primary. A direct link gets a supplemental
-// resolver instead. Looked at again every few seconds, as nothing
-// tells this daemon when Android's network changes; published again when it has, or when the
-// store has lost it (configd started again).
+// resolver instead. Looked at again when configd sees en0's link
+// change (Wi-Fi turned off and on in iOS), and every few seconds, as nothing tells this daemon
+// when the network outside does; published again when it has, or when the store has lost it
+// (configd started again).
 //
 // The iOS SDK marks configd's store unavailable (it is the system's own interface there) and
 // has no <net/route.h>, so the store's functions, its key and property names, and the routing
@@ -259,10 +261,11 @@ extern SCDynamicStoreRef store_create(CFAllocatorRef, CFStringRef, void*, void*)
 extern Boolean store_set(SCDynamicStoreRef, CFDictionaryRef, CFArrayRef, CFArrayRef)
     __asm__("_SCDynamicStoreSetMultiple");
 extern CFPropertyListRef store_copy(SCDynamicStoreRef, CFStringRef) __asm__("_SCDynamicStoreCopyValue");
+extern Boolean store_watch(SCDynamicStoreRef, CFArrayRef, CFArrayRef) __asm__("_SCDynamicStoreSetNotificationKeys");
+extern Boolean store_queue(SCDynamicStoreRef, dispatch_queue_t) __asm__("_SCDynamicStoreSetDispatchQueue");
 extern int sc_error(void) __asm__("_SCError");
 extern const char* sc_error_string(int) __asm__("_SCErrorString");
 
-#define SERVICE_KEY "State:/Network/Service/dev.idroid.en0/"
 enum { kRecheckSeconds = 10 };
 
 enum { kNetRtFlags = 2, kRtfGateway = 0x2, kRtaxDst = 0, kRtaxGateway = 1, kRtaxMax = 8 };
@@ -345,9 +348,42 @@ static CFDictionaryRef dictionary(const void** keys, const void** values, CFInde
                             &kCFTypeDictionaryValueCallBacks);
 }
 
+static CFStringRef service_key(CFStringRef service, const char* what) {
+  return CFStringCreateWithFormat(NULL, NULL, CFSTR("State:/Network/Service/%@/%s"), service, what);
+}
+
+// Whether a service can be the primary one: a watch's wifid has Wi-Fi's serve only what asks for it.
+static int may_be_primary(SCDynamicStoreRef store, CFStringRef service) {
+  CFStringRef key = CFStringCreateWithFormat(NULL, NULL, CFSTR("State:/Network/Service/%@"), service);
+  CFDictionaryRef state = store_copy(store, key);
+  CFStringRef rank = state ? CFDictionaryGetValue(state, CFSTR("PrimaryRank")) : NULL;
+  const int may = !rank || !CFEqual(rank, CFSTR("Scoped"));
+  if (state) CFRelease(state);
+  CFRelease(key);
+  return may;
+}
+
+// The id of en0's service in configd's setup; one of our own where there is none that will do.
+static CFStringRef copy_service(SCDynamicStoreRef store) {
+  CFStringRef id = NULL;
+  CFDictionaryRef global = store_copy(store, CFSTR("Setup:/Network/Global/IPv4"));
+  CFArrayRef order = global ? CFDictionaryGetValue(global, CFSTR("ServiceOrder")) : NULL;
+  for (CFIndex i = 0; order && !id && i < CFArrayGetCount(order); ++i) {
+    CFStringRef one = CFArrayGetValueAtIndex(order, i);
+    CFStringRef key = CFStringCreateWithFormat(NULL, NULL, CFSTR("Setup:/Network/Service/%@/Interface"), one);
+    CFDictionaryRef face = store_copy(store, key);
+    CFStringRef device = face ? CFDictionaryGetValue(face, CFSTR("DeviceName")) : NULL;
+    if (device && CFEqual(device, CFSTR("en0")) && may_be_primary(store, one)) id = CFRetain(one);
+    if (face) CFRelease(face);
+    CFRelease(key);
+  }
+  if (global) CFRelease(global);
+  return id ? id : CFRetain(CFSTR("dev.idroid.en0"));
+}
+
 // Sets en0's service (lease) or takes it away (NULL); 1 where the store took the change.
-static int publish(SCDynamicStoreRef store, const struct Lease* lease) {
-  CFStringRef ipv4_key = CFSTR(SERVICE_KEY "IPv4"), dns_key = CFSTR(SERVICE_KEY "DNS");
+static int publish(SCDynamicStoreRef store, CFStringRef service, const struct Lease* lease) {
+  CFStringRef ipv4_key = service_key(service, "IPv4"), dns_key = service_key(service, "DNS");
   Boolean done;
   if (!lease) {
     const void* keys[] = {ipv4_key, dns_key};
@@ -380,19 +416,29 @@ static int publish(SCDynamicStoreRef store, const struct Lease* lease) {
     CFRelease(masks);
     CFRelease(addresses);
   }
+  CFRelease(dns_key);
+  CFRelease(ipv4_key);
   if (!done) fprintf(stderr, "idroid-dns: cannot publish en0's service: %s\n", sc_error_string(sc_error()));
   return done;
 }
 
 // Whether the store still has en0's service (it has none after configd starts again).
-static int still_published(SCDynamicStoreRef store) {
-  CFPropertyListRef dns = store_copy(store, CFSTR(SERVICE_KEY "DNS"));
-  if (!dns) return 0;
-  CFRelease(dns);
-  CFPropertyListRef ipv4 = store_copy(store, CFSTR(SERVICE_KEY "IPv4"));
-  if (!ipv4) return 0;
-  CFRelease(ipv4);
-  return 1;
+static int still_published(SCDynamicStoreRef store, CFStringRef service) {
+  int there = 1;
+  for (int i = 0; i < 2; ++i) {
+    CFStringRef key = service_key(service, i ? "IPv4" : "DNS");
+    CFPropertyListRef value = store_copy(store, key);
+    if (value) CFRelease(value);
+    else there = 0;
+    CFRelease(key);
+  }
+  return there;
+}
+
+static void link_changed(SCDynamicStoreRef store, CFArrayRef keys, void* timer) {
+  // The timer's own look, now.
+  dispatch_source_set_timer((dispatch_source_t)timer, dispatch_time(DISPATCH_TIME_NOW, 0),
+                            kRecheckSeconds * NSEC_PER_SEC, NSEC_PER_SEC);
 }
 
 static void publish_service(void) {
@@ -402,18 +448,42 @@ static void publish_service(void) {
   // and the next look opens another and publishes again.
   __block SCDynamicStoreRef store = NULL;
   __block struct Lease last;
+  __block CFStringRef service = NULL;  // whose the lease is there
   __block int have = -1;  // what the store has: -1 unknown, 0 nothing, 1 the lease in last
   dispatch_source_set_event_handler(timer, ^{
-    if (!store && !(store = store_create(NULL, CFSTR("dev.idroid.dns"), NULL, NULL))) {
-      fprintf(stderr, "idroid-dns: no configd store: %s\n", sc_error_string(sc_error()));
-      return;
+    if (!store) {
+      struct { CFIndex version; void* info; const void* (*retain)(const void*); void (*release)(const void*);
+               CFStringRef (*describe)(const void*); } context = {0, (void*)timer, NULL, NULL, NULL};
+      store = store_create(NULL, CFSTR("dev.idroid.dns"), (void*)link_changed, &context);
+      if (!store) {
+        fprintf(stderr, "idroid-dns: no configd store: %s\n", sc_error_string(sc_error()));
+        return;
+      }
+      const void* watched[] = {CFSTR("State:/Network/Interface/en0/Link"), CFSTR("Setup:/Network/Global/IPv4")};
+      CFArrayRef keys = CFArrayCreate(NULL, watched, 2, &kCFTypeArrayCallBacks);
+      // (IPConfiguration, whose DHCP gets nowhere here, takes the service's address away when
+      // the link changes.)
+      const void* ours = CFSTR("State:/Network/Service/[^/]+/IPv4");
+      CFArrayRef patterns = CFArrayCreate(NULL, &ours, 1, &kCFTypeArrayCallBacks);
+      store_watch(store, keys, patterns);
+      CFRelease(patterns);
+      store_queue(store, queue);
+      CFRelease(keys);
     }
     struct Lease now;
     int up = read_lease(&now);
     if (up < 0) return;
-    if (up == have && (!up || (!memcmp(&now, &last, sizeof now) && still_published(store)))) return;
+    CFStringRef current = copy_service(store);
+    if (service && !CFEqual(service, current) && have > 0) {
+      publish(store, service, NULL);  // (it had another before)
+      have = -1;
+    }
+    if (service) CFRelease(service);
+    service = current;
+    if (up == have && (!up || (!memcmp(&now, &last, sizeof now) && still_published(store, service)))) return;
     // Remembered only once the store has it, so a refused change is made again next time.
-    if (!publish(store, up ? &now : NULL)) {
+    if (!publish(store, service, up ? &now : NULL)) {
+      store_queue(store, NULL);
       CFRelease(store);
       store = NULL;
       have = -1;

@@ -41,6 +41,7 @@
 #include "shm.h"
 #include "trap.h"
 #include "vm.h"
+#include "wifi.h"
 
 namespace idroid { extern char g_exe_path[1024]; }
 
@@ -895,11 +896,27 @@ struct Address {
   }
 };
 
+// Whether a connection's peer is this device itself: 127.0.0.0/8, ::1, or the former mapped
+// into IPv6.
+bool loopback(const sockaddr_storage& ss) {
+  if (ss.ss_family == AF_INET)
+    return (ntohl(reinterpret_cast<const sockaddr_in&>(ss).sin_addr.s_addr) >> 24) == 127;
+  if (ss.ss_family == AF_INET6) {
+    const in6_addr& a6 = reinterpret_cast<const sockaddr_in6&>(ss).sin6_addr;
+    return IN6_IS_ADDR_LOOPBACK(&a6) || (IN6_IS_ADDR_V4MAPPED(&a6) && a6.s6_addr[12] == 127);
+  }
+  return true;  // not an Internet socket: nothing arrives from outside
+}
+
 // A datagram socket's bind, connect or send to `dst` on a private loopback port (lo_convert):
 // makes the socket one where needed and dst its local name (an AF_UNIX address, lo_routed).
 // *done: the bind is made. Returns 0 or a Darwin errno.
 int lo_route(int fd, Address& dst, bool binding, bool* done) {
   *done = false;
+  // Without its network (Wi-Fi off in iOS) en0 has no route: only the device itself is in reach.
+  if (!binding && wifi::offline() && (dst.storage.ss_family == AF_INET || dst.storage.ss_family == AF_INET6) &&
+      !loopback(dst.storage))
+    return d::err(ENETUNREACH);
   if (dst.storage.ss_family != AF_INET) return 0;
   const auto& in = reinterpret_cast<const sockaddr_in&>(dst.storage);
   uint32_t port = ntohs(in.sin_port), ip = ntohl(in.sin_addr.s_addr);
@@ -1157,6 +1174,13 @@ Sys open_socket(int domain, int type, int protocol) {
   if (domain == 17) return open_route_socket(type);  // Darwin PF_ROUTE
   // PF_SYSTEM: configd needs an event socket even when no events arrive.
   if (domain == 32 && protocol == 1) {
+    if (wifi::enabled()) {
+      int fd = wifi::open_kev_socket();
+      if (fd >= 0) {
+        set_inert_ctl(fd, false);
+        return Sys::ok(fd);
+      }
+    }
     int fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
     if (fd >= 0) set_inert_ctl(fd, false);
     return host(fd);
@@ -1176,17 +1200,6 @@ Sys open_socket(int domain, int type, int protocol) {
   return Sys::fail(d::EAFNOSUPPORT_);
 }
 
-// Whether a connection's peer is this device itself: 127.0.0.0/8, ::1, or the former mapped
-// into IPv6.
-bool loopback(const sockaddr_storage& ss) {
-  if (ss.ss_family == AF_INET)
-    return (ntohl(reinterpret_cast<const sockaddr_in&>(ss).sin_addr.s_addr) >> 24) == 127;
-  if (ss.ss_family == AF_INET6) {
-    const in6_addr& a6 = reinterpret_cast<const sockaddr_in6&>(ss).sin6_addr;
-    return IN6_IS_ADDR_LOOPBACK(&a6) || (IN6_IS_ADDR_V4MAPPED(&a6) && a6.s6_addr[12] == 127);
-  }
-  return true;  // not an Internet socket: nothing arrives from outside
-}
 
 // Listening sockets take connections from inside the device only. The firmware's launchd
 // listens for lockdownd (62078) and remote pairing on every interface; on the Android device
@@ -2105,6 +2118,7 @@ Sys dnsquery(const uint64_t* a) {
   if (!a[4] || a[5] < 12 || a[5] > kMax || !a[3]) return Sys::fail(d::EINVAL_);
   if (!vm::range_in_guest(a[4], a[5]) || !vm::range_in_guest(a[3], sizeof(size_t)))
     return Sys::fail(d::EFAULT_);
+  if (wifi::offline()) return Sys::fail(d::err(ENETUNREACH));
   uint8_t query[kMax];
   memcpy(query, gp<uint8_t>(a[4]), a[5]);
   // A standard query (QR 0, opcode 0) with one question.
@@ -2201,6 +2215,7 @@ Sys net_ctl_write(int fd, const void* buf, size_t len) {
 void net_fd_closed(int fd) {
   set_inert_ctl(fd, false);
   ctl_close(fd);
+  wifi::on_fd_closed(fd);
   if (!g_has_necp) return;
   std::lock_guard<std::mutex> lock(g_necp_lock);
   if (fd == g_route_source) {

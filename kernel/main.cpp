@@ -35,6 +35,7 @@
 #include "iosurface.h"
 #include "memobj.h"
 #include "vm.h"
+#include "wifi.h"
 
 using namespace idroid;
 
@@ -48,7 +49,7 @@ void usage() {
   fprintf(stderr,
           "usage: ikernel --root DIR [--log trap,missing,load,vm,path] [-e KEY=VALUE]... "
           "[--phone-display WxH@SCALE] [--panel-port N] [--panel WxH[@PPI]] [--touch-rotate DEG] [--refresh HZ] [--sileo] [--tweaks] [--roothide JBROOT] [--develop] [--gpu SOCKET | --gpu tcp:HOST:PORT | --gpu-record FILE] [--gpu-not PROGRAM]... "
-          "[--scratch DIR] [--battery-socket PATH] [--torch-socket PATH] "
+          "[--scratch DIR] [--battery-socket PATH] [--torch-socket PATH] [--wifi] "
           "/guest/program [args...]\n");
   exit(2);
 }
@@ -92,6 +93,7 @@ int main(int argc, char** argv) {
   const char* scratch = nullptr;
   const char* battery_socket = nullptr;
   const char* torch_socket = nullptr;
+  bool wifi_on = false;
   int first_pid = -1;
   bool sileo_enabled = false;
   const char* envs[64];
@@ -140,6 +142,7 @@ int main(int argc, char** argv) {
       const int deg = atoi(argv[++i]);
       if (deg == 0 || deg == 90 || deg == 180 || deg == 270) iokit::g_touch_rotate = deg;
     }
+    else if (!strcmp(argv[i], "--wifi")) wifi_on = true;
     else if (!strcmp(argv[i], "--torch-socket") && i + 1 < argc) torch_socket = argv[++i];
     else if (!strcmp(argv[i], "--refresh") && i + 1 < argc) {
       // The panel's refresh rate. The framebuffer here reports no timing, so Core Animation
@@ -226,6 +229,7 @@ int main(int argc, char** argv) {
     }
   }
   shm::init();
+  if (wifi_on) wifi::init();  // (before the registry: en0 is another kind of interface in it)
   iokit::init_panel_power();
   battery::init();  // before the first fork: every guest process reads the same report
   iokit::init();

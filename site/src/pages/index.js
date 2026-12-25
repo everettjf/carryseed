@@ -47,7 +47,8 @@ const roadmap = [
   ['0.12', 'Go back: snapshots of a device as a tree. Save it while it runs, go back to any moment, branch off from there or make a new device of it; agents can save one before they try something.'],
   ['0.13', 'Your agent writes the tweak: say what should change, and your own coding agent finds the view on the screen, writes the hook, builds and installs it, and looks at the result. The device is saved as a snapshot before.'],
   ['0.14', 'Develop apps: one command builds your Xcode project, installs and opens the app on a device, shows its log as it comes, and names the line that crashed. No Apple Account.'],
-  ['0.15', 'Files and photos, in and out (current): drop them on a device’s window and they are in Files or Photos; the Files window brings them back to the Mac; your agent does both with one command.', true],
+  ['0.15', 'Files and photos, in and out: drop them on a device’s window and they are in Files or Photos; the Files window brings them back to the Mac; your agent does both with one command.'],
+  ['0.16', 'Wi-Fi that is on (current): iOS shows itself joined to a network, which is the Mac’s. Turn it off, or Airplane Mode on, and see what an app does offline. Every model goes through one list of checks.', true],
   ['1.0', 'Stable: the known issues that can be fixed, fixed.'],
 ];
 

@@ -173,7 +173,8 @@ it helps others find the project.
 | 0.12 | Go back: snapshots of a device as a tree. Save it while it runs, go back to any moment, branch off from there, or make a new device of it; agents save one before they try something ([guide](docs/user-guide.md#snapshots)) |
 | 0.13 | Your agent writes the tweak: say what should change, and your own coding agent finds the view (`carryseed views`, `classes`), makes a project (`tweak new`), builds and installs it (`tweak install dir=`) and looks at the result; the device is saved as a snapshot before ([guide](docs/tweak-development.md#say-what-you-want-your-agent-writes-it)) |
 | 0.14 | Develop apps: `carryseed app run` builds your Xcode project, installs and opens the app, shows its log as it comes (`log follow=true`) and names the line that crashed; `app debug` is the same with lldb ([guide](docs/app-development.md)) |
-| **0.15** | **Files and photos, in and out** (current): drop them on the window, or take them out with Device > Files…, `carryseed files` for your agent; the Files app shows a change at once ([guide](docs/user-guide.md#files-and-photos)) |
+| 0.15 | Files and photos, in and out: drop them on the window, or take them out with Device > Files…, `carryseed files` for your agent; the Files app shows a change at once ([guide](docs/user-guide.md#files-and-photos)) |
+| **0.16** | **Wi-Fi that is on** (current): iOS shows itself joined to a network, the Mac's; turn it off, or Airplane Mode on, and see what an app does offline; every model through one list of checks |
 | 1.0 | Stable: the known issues that can be fixed, fixed |
 
 Details are in section 8 of [PLAN.md](PLAN.md).

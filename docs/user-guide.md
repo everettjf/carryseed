@@ -388,6 +388,13 @@ carryseed files list place=files path=Reports
 carryseed files get path=Reports/May.pdf file=~/Desktop
 ```
 
+## Wi-Fi and working offline
+
+iOS is joined to one Wi-Fi network, "Carryseed" (since 0.16), which is your Mac's own connection.
+To see what an app does without a network, turn Wi-Fi off in Settings or Control Center, or turn
+Airplane Mode on: iOS and its apps are offline at once, and back when you turn it on again. The
+Mac's network is not touched. There are no other networks to join, and no weak signal to try.
+
 ## Install an app
 
 Carryseed installs unencrypted `.ipa` files: apps you build yourself or open-source apps. Apps

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- What wifid asks of a program that turns Wi-Fi off and on (check-tool wifi). -->
+<plist version="1.0">
+<dict>
+	<key>com.apple.wifi.manager-access</key>
+	<true/>
+</dict>
+</plist>

@@ -17,9 +17,11 @@ xcrun -sdk xros clang -target arm64e-apple-xros27.0 -O1 -Wall -fblocks \
   guest/dns/idroid-dns.c -o "$O/idroid-dns-xros"
 codesign -f -s - --entitlements guest/dns/idroid-dns.entitlements "$O/idroid-dns-xros"
 
-# tvOS's: the phone's build retargeted with vtool (as build-installer.sh's).
-xcrun vtool -set-build-version tvos 27.0 27.0 -replace -output "$O/idroid-dns-tvos" "$O/idroid-dns"
-codesign -f -s - --entitlements guest/dns/idroid-dns.entitlements "$O/idroid-dns-tvos"
+# tvOS's and watchOS's: the phone's build retargeted with vtool (as build-installer.sh's).
+for os in tvos watchos; do
+  xcrun vtool -set-build-version "$os" 27.0 27.0 -replace -output "$O/idroid-dns-$os" "$O/idroid-dns"
+  codesign -f -s - --entitlements guest/dns/idroid-dns.entitlements "$O/idroid-dns-$os"
+done
 
 xcrun -sdk macosx clang -arch arm64e -mmacosx-version-min=27.0 -O1 -Wall -fblocks \
   -framework CoreFoundation -framework SystemConfiguration \

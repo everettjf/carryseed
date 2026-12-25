@@ -44,6 +44,7 @@
 #include "signals.h"
 #include "threads.h"
 #include "vm.h"
+#include "wifi.h"
 
 namespace idroid {
 // (Initialized, so that it is in the data ikernel's file maps, where the debugger looks.)
@@ -78,6 +79,7 @@ pid_t fork_guest() {
   hostlink::volume_before_fork();
   torch::before_fork();
   hostlink::torch_before_fork();
+  wifi::before_fork();
   fileport::before_fork();
   trap::necp_before_fork();
   trap::codesign_before_fork();
@@ -95,6 +97,7 @@ pid_t fork_guest() {
   }
   trap::necp_after_fork();
   fileport::after_fork(child == 0);
+  wifi::after_fork(child == 0);
   hostlink::torch_after_fork(child == 0);
   torch::after_fork(child == 0);
   hostlink::volume_after_fork(child == 0);

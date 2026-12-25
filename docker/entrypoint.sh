@@ -139,9 +139,8 @@ fwprep registry ${IDROID_UNIT:+-unit "$IDROID_UNIT"} -root "$ROOT_DIR" || echo "
 # WebKit draws pages on the GPU, as the firmware does (an older root may have bitmaps set).
 fwprep drawing -root "$ROOT_DIR" -accelerated=true
 
-# These helpers and the HAL driver target iPhoneOS; on a Vision Pro, an Apple TV and a HomeView
-# the DNS stand-in and the installer (and on tvOS the driver) are their visionOS and tvOS builds (/opt/idroid/guest/xros, tvos).
-# A watch has the installer alone, which opens apps there (guest/watchos).
+# These helpers and the HAL driver target iPhoneOS; on the other systems the DNS stand-in and the
+# installer (and on tvOS the driver) are their own builds (/opt/idroid/guest/xros, tvos, watchos).
 HELPERS=/opt/idroid/guest
 if "$VISION"; then HELPERS=/opt/idroid/guest/xros; fi
 if "$TV"; then HELPERS=/opt/idroid/guest/tvos; fi
@@ -331,6 +330,8 @@ if "$MODEL_PACKAGES"; then
 fi
 
 KERNEL_ARGS=(--root "$ROOT_DIR" --panel-port "$PANEL_PORT" --refresh "$REFRESH")
+# en0 as iOS sees it: a Wi-Fi interface on a network, which is the Mac's.
+[ "${IDROID_WIFI:-1}" = 0 ] || KERNEL_ARGS+=(--wifi)
 BOOT_ARGS=("${GPU_ARGS[@]}")
 if [ "$WEB_PORT" != "0" ]; then
   KERNEL_ARGS+=(--battery-socket "$DATA/battery.sock")

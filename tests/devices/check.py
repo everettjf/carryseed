@@ -180,6 +180,14 @@ class Check:
         if "heard inside" not in run.stdout or "heard outside" in run.stdout:
             raise Failed((run.stdout + run.stderr).strip()[-300:])
 
+    def check_wifi(self):
+        """The system is on the Mac's network by Wi-Fi, offline with Wi-Fi off, and back after it."""
+        run = subprocess.run(["carryseed", "exec", f"device={self.id}", "user=root", "timeout=90", "--",
+                              "/private/var/mobile/check-tool", "wifi"], capture_output=True, text=True, timeout=100)
+        for line in ("first: network Carryseed, online", "off: network none, offline", "again: network Carryseed, online"):
+            if line not in run.stdout:
+                raise Failed((run.stdout + run.stderr).strip()[-300:])
+
     def check_user_files(self):
         """Files in and out: an app's Documents on every system, Files and Photos where they are."""
         places = [p["place"] for p in self.do("files", "action=list")["places"]]
@@ -247,12 +255,15 @@ class Check:
     def check_home(self):
         self.do("key", "name=home")
         time.sleep(2)
+        if self.family == "watch" and "Checking" in texts(self.id):
+            self.do("key", "name=home")  # (a watch nobody has touched for a minute only wakes at the first)
+            time.sleep(2)
         if "Checking" in texts(self.id):
             raise Failed("the app is still in front")
 
 
 ORDER = ["system app", "refuses", "install", "touch", "type", "paste", "turn", "files",
-         "program", "watch", "user files", "debug", "home log", "home", "iphone app", "uninstall", "restart"]
+         "program", "watch", "wifi", "user files", "debug", "home log", "home", "iphone app", "uninstall", "restart"]
 
 
 def main():

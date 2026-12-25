@@ -55,6 +55,7 @@ add_executable(ikernel
   kernel/threads.cpp
   kernel/kevent.cpp
   kernel/fsevents.cpp
+  kernel/wifi.cpp
 )
 target_include_directories(ikernel PRIVATE kernel)
 target_link_options(ikernel PRIVATE -static)
