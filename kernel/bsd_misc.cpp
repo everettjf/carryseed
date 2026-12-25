@@ -261,19 +261,29 @@ Sys persona_call(const uint64_t* a) {
         if (id_of(i) == id) { if (a[2]) memcpy(gp<uint8_t>(a[2]), t->info[i], 348); return Sys::ok(0); }
       return Sys::fail(d::ESRCH_);
     }
-    case 7: case 9: {  // FIND (by name/uid in info), FIND_BY_TYPE (info->persona_type)
-      int32_t want_type = -1;
-      if (op == 9 && a[2]) memcpy(&want_type, gp<uint8_t>(a[2]) + 8, 4);
+    case 7: case 9: {  // FIND (by name, id or type in info), FIND_BY_TYPE (info->persona_type)
+      // As XNU's persona_find_all: everything info names has to fit; naming nothing is EINVAL,
+      // and no match ESRCH with a count of 0.
+      if (!a[2] || !a[4]) return Sys::fail(d::EFAULT_);
+      const uint8_t* want = gp<uint8_t>(a[2]);
+      uint32_t want_id;
+      int32_t want_type;
+      memcpy(&want_id, want + 4, 4);
+      memcpy(&want_type, want + 8, 4);
+      const auto* want_name = reinterpret_cast<const char*>(want + 88);
+      const bool by_name = want_name[0], by_id = want_id != 0xffffffffu, by_type = want_type > 0;
+      if (want_type < 0 || want_type > 8 || (!by_name && !by_id && !by_type)) return Sys::fail(d::EINVAL_);
       uint64_t cap = 0;
       if (a[4]) memcpy(&cap, gp<uint8_t>(a[4]), 8);
       uint64_t found = 0;
       for (int i = 0; i < t->n; ++i) {
-        if (op == 9 && type_of(i) != want_type) continue;
+        if (by_name && strncmp(reinterpret_cast<const char*>(t->info[i] + 88), want_name, 256)) continue;
+        if ((by_id && id_of(i) != want_id) || (by_type && type_of(i) != want_type)) continue;
         if (a[3] && found < cap) { uint32_t id = id_of(i); memcpy(gp<uint8_t>(a[3]) + 4 * found, &id, 4); }
         ++found;
       }
-      if (a[4]) memcpy(gp<uint8_t>(a[4]), &found, 8);
-      return Sys::ok(0);
+      memcpy(gp<uint8_t>(a[4]), &found, 8);
+      return found ? Sys::ok(0) : Sys::fail(d::ESRCH_);
     }
     default:
       ILOG(kMissing, "persona op %u", op);

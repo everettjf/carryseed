@@ -9,6 +9,10 @@ updated result, the client, read: r=0 errno=0 readable=0
 updated result final, the client, read: r=0 errno=0 readable=0
 result, the client, read: well-formed=1 first=7 names the client=1 policy=1 interface index iff satisfied=1 interface iff satisfied=1 interface is the routed one=1 readable=0
 result, wildcard, read: r=-1 errno=2 readable=0
+a DNS agent iff satisfied: 1
+an agent there is none of: r=-1 errno=2
+an agent by 8 bytes: r=-1 errno=22
+an agent into its header's size: r=-1 errno=22
 add a second: r=0 different=1 readable=1
 result, the second: well-formed=1 first=7 names the client=1 policy=1 interface index iff satisfied=1 interface iff satisfied=1 interface is the routed one=1 readable=0
 updated result, wildcard, both read: r=-1 errno=2 readable=0

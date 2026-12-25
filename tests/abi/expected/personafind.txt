@@ -1,0 +1,8 @@
+nothing named: r=-1 errno=22 n=8
+a name that is not there: r=-1 errno=3 n=0
+an id that is not there: r=-1 errno=3 n=0
+a type that is not there: r=-1 errno=3 n=0
+a type there is none of: r=-1 errno=22 n=8
+type 0: r=-1 errno=22 n=8
+no count: r=-1 errno=14 n=8
+end: reached

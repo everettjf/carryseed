@@ -1,0 +1,29 @@
+copy: kr=0 left=0
+copy, asked for: kr=0 disposition=17 voucher=the same name size=24
+rights, copy, asked for: +1
+copy again: kr=0
+copy, not asked for: kr=0 disposition=0 voucher=none size=24
+rights, copy, not asked for: +1
+move: kr=0 left=-1
+move, asked for: kr=0 disposition=17 voucher=the same name size=24
+rights, move, asked for: +0
+null name: kr=0
+null name, asked for: kr=0 disposition=19 voucher=none size=24
+null name again: kr=0
+null name, not asked for: kr=0 disposition=0 voucher=none size=24
+no disposition: kr=0
+no disposition, asked for: kr=0 disposition=0 voucher=the same name size=24
+no disposition again: kr=0
+no disposition, not asked for: kr=0 disposition=0 voucher=the same name size=24
+a port that is no voucher: kr=0x10000005
+no such name: kr=0x10000005
+dead name: kr=0x10000005
+another disposition: kr=0x10000005
+no voucher, no destination: kr=0x10000005
+nothing was sent: kr=0x10004003 disposition=0 voucher=none size=0
+rights to the destination, refused: +0
+by kevent: n=1 kr=0 disposition=17 voucher=the same name
+sent by a child: status=0
+from a child: kr=0 disposition=17 voucher=another name size=24
+rights, unread, its port gone: +0
+end: reached

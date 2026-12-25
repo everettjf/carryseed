@@ -22,10 +22,10 @@
 
 enum { sys_necp_open = 501, sys_necp_client_action = 502 };
 enum {
-  add = 1, remove_ = 2, copy_result = 4, copy_updated = 16, copy_updated_final = 26,
+  add = 1, remove_ = 2, copy_result = 4, copy_agent = 8, copy_updated = 16, copy_updated_final = 26,
 };
 enum {
-  r_client_id = 1, r_policy = 2, r_interface_index = 5, r_flags = 7, r_interface = 8,
+  r_client_id = 1, r_policy = 2, r_interface_index = 5, r_netagent = 6, r_flags = 7, r_interface = 8,
 };
 enum { flag_satisfied = 0x20 };
 
@@ -77,6 +77,43 @@ static void copy(const char* key, int fd, int action, uint8_t* id, const uint8_t
       readable(fd));
 }
 
+// The network agents of a result (struct netagent, XNU's bsd/net/network_agent.h: a uuid, a
+// domain and a type of 32 bytes each, a description of 128, flags, the size of its data, the
+// data). configd registers the DNS server's, which is what gives a path its DNS.
+static void agents(int fd, uint8_t* id) {
+  uint8_t buf[2048], agent[4096], first[16] = {0};
+  int r = necp_action(fd, copy_result, id, 16, buf, sizeof buf), satisfied = 0, dns = 0, any = 0;
+  uint32_t length;
+  for (size_t at = 0; r > 0 && at + 5 <= (size_t)r; at += 5 + length) {
+    const uint8_t* value = buf + at + 5;
+    memcpy(&length, buf + at + 1, 4);
+    if (buf[at] == r_flags) satisfied = !!(value[0] & flag_satisfied);
+    if (buf[at] != r_netagent || length != 20) continue;
+    uint8_t uuid[16];
+    memcpy(uuid, value + 4, 16);  // (after its generation)
+    memset(agent, 0, sizeof agent);
+    if (necp_action(fd, copy_agent, uuid, 16, agent, sizeof agent) != 0 || memcmp(agent, uuid, 16)) continue;
+    uint32_t flags, size;
+    memcpy(&flags, agent + 208, 4);
+    memcpy(&size, agent + 212, 4);
+    if (strcmp((char*)agent + 16, "SystemConfig") || strcmp((char*)agent + 48, "DNSAgent")) continue;
+    dns |= (flags & 3) == 3 && size > 0;
+    memcpy(first, uuid, 16);
+    any = 1;
+  }
+  REC("a DNS agent iff satisfied", "%d", dns == satisfied);
+  uint8_t unknown[16] = {1, 2, 3};
+  errno = 0;
+  r = necp_action(fd, copy_agent, unknown, 16, agent, sizeof agent);
+  REC("an agent there is none of", "r=%d errno=%d", r, r ? errno : 0);
+  errno = 0;
+  r = necp_action(fd, copy_agent, unknown, 8, agent, sizeof agent);
+  REC("an agent by 8 bytes", "r=%d errno=%d", r, r ? errno : 0);
+  errno = 0;
+  r = any ? necp_action(fd, copy_agent, first, 16, agent, 216) : -1;
+  REC("an agent into its header's size", "r=%d errno=%d", r, any ? errno : EINVAL);
+}
+
 extern char** environ;
 static int child_exit(pid_t child) {
   int st;
@@ -112,6 +149,9 @@ int main(int argc, char** argv) {
   copy("updated result final, the client, read", fd, copy_updated_final, id, client);
   copy("result, the client, read", fd, copy_result, id, client);
   copy("result, wildcard, read", fd, copy_result, wild, client);
+
+  memcpy(id, client, 16);
+  agents(fd, id);
 
   // A second client is unread again, and reading it by its id reads it.
   uint8_t second[16] = {0};

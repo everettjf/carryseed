@@ -1647,9 +1647,29 @@ Sys necp_open() {
   return Sys::ok(static_cast<uint64_t>(fd));
 }
 
+// The network agent that says en0 has a DNS server, as configd registers one with XNU: without
+// it Network.framework takes a network with a route for one without DNS (nw_path_has_dns).
+constexpr uint8_t kDnsAgent[16] = {0x63, 0x61, 0x72, 0x72, 0x79, 0x73, 0x44, 0x4e,
+                                   0x93, 0x41, 0x67, 0x65, 0x6e, 0x74, 0x00, 0x01};
+// Its data: the resolver configd has too, idroid-dns's.
+constexpr char kDnsAgentData[] =
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+    "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">"
+    "<plist version=\"1.0\"><dict><key>Class</key><integer>0</integer><key>Protocol</key><integer>0</integer>"
+    "<key>InterfaceName</key><string>en0</string>"
+    "<key>NameServers</key><array><string>127.0.0.1</string></array></dict></plist>";
+// struct netagent (XNU bsd/net/network_agent.h), its data after it.
+struct NetAgent {
+  uint8_t uuid[16];
+  char domain[32], type[32], description[128];
+  uint32_t flags, data_size;
+};
+static_assert(sizeof(NetAgent) == 216);
+
 // A client's result in XNU's order (necp_update_client_result): its flags, its id, the
-// policy result, then, with a route, the interface it routes through, the effective MTU and
-// that interface again, as its generation and index. TLVs have a one-byte type and a 32-bit length.
+// policy result, then, with a route, the interface it routes through, the effective MTU, the
+// interface's network agent and that interface again, as its generation and index. TLVs have
+// a one-byte type and a 32-bit length.
 size_t necp_result(const uint8_t* id, bool up, uint8_t* out) {
   size_t n = 0;
   auto put = [&](uint8_t type, const void* value, uint32_t length) {
@@ -1665,12 +1685,15 @@ size_t necp_result(const uint8_t* id, bool up, uint8_t* out) {
   if (up) {
     put32(5, kInterfaceIndex);  // INTERFACE_INDEX
     put32(10, 1500);            // EFFECTIVE_MTU
+    uint8_t agent[20] = {1};    // NETAGENT: generation, uuid
+    memcpy(agent + 4, kDnsAgent, sizeof kDnsAgent);
+    put(6, agent, sizeof agent);
     const uint32_t iface[2] = {1, kInterfaceIndex};  // INTERFACE: generation, index
     put(8, iface, sizeof iface);
   }
   return n;
 }
-constexpr size_t kNecpResultMax = 3 * 5 + 16 + 4 + 4 + 3 * 5 + 4 + 4 + 8;
+constexpr size_t kNecpResultMax = 3 * 5 + 16 + 4 + 4 + 4 * 5 + 4 + 4 + 20 + 8;
 
 Sys necp_action(const uint64_t* a) {
   const int fd = static_cast<int>(a[0]);
@@ -1682,6 +1705,22 @@ Sys necp_action(const uint64_t* a) {
   size_t size = a[5];
   if (a[3] && !vm::range_in_guest(a[2], a[3])) return Sys::fail(d::EFAULT_);
   if (size && !vm::range_in_guest(a[4], size)) return Sys::fail(d::EFAULT_);
+  if (a[1] == 8) {  // COPY_AGENT
+    if (!a[2] || a[3] != sizeof kDnsAgent || !a[4] || !size) return Sys::fail(d::EINVAL_);
+    if (memcmp(id, kDnsAgent, sizeof kDnsAgent)) return Sys::fail(d::ENOENT_);
+    NetAgent agent{};
+    constexpr size_t data_size = sizeof kDnsAgentData - 1;
+    if (size < sizeof agent + data_size) return Sys::fail(d::EINVAL_);
+    memcpy(agent.uuid, kDnsAgent, sizeof kDnsAgent);
+    strcpy(agent.domain, "SystemConfig");
+    strcpy(agent.type, "DNSAgent");
+    strcpy(agent.description, "DNS Agent");
+    agent.flags = 3;  // REGISTERED | ACTIVE
+    agent.data_size = data_size;
+    memcpy(buf, &agent, sizeof agent);
+    memcpy(buf + sizeof agent, kDnsAgentData, data_size);
+    return Sys::ok();
+  }
   if (a[1] == 9) {  // COPY_INTERFACE
     // struct necp_interface_details (XNU bsd/net/necp.h): the name is IFXNAMSIZ (24) bytes.
     // type is the functional type (IFRTYPE_FUNCTIONAL_*: 1 loopback, 3 Wi-Fi).
@@ -1838,6 +1877,35 @@ int dns_servers(Nameserver (&servers)[4]) {
   return nservers;
 }
 
+// A query for the name's records of a type (RFC 1035), in a packet of 512 bytes. Its length, 0 for
+// a name that is none, -1 where it cannot be made.
+int dns_question(const char* host, uint8_t type, uint8_t* pkt) {
+  uint16_t txid = 0;
+  if (!fill_random(reinterpret_cast<uint8_t*>(&txid), sizeof txid)) return -1;
+  memset(pkt, 0, 12);
+  pkt[0] = static_cast<uint8_t>(txid >> 8);
+  pkt[1] = static_cast<uint8_t>(txid & 0xff);
+  pkt[2] = 0x01;  // RD = 1
+  pkt[5] = 0x01;  // QDCOUNT = 1
+  size_t qlen = 12;
+  const char* p = host;
+  while (*p) {
+    const char* dot = strchr(p, '.');
+    size_t l = dot ? static_cast<size_t>(dot - p) : strlen(p);
+    if (l == 0) { if (!dot) break; p = dot + 1; continue; }
+    if (l > 63 || qlen + 1 + l + 5 > 512) return 0;
+    pkt[qlen++] = static_cast<uint8_t>(l);
+    memcpy(pkt + qlen, p, l);
+    qlen += l;
+    if (!dot) break;
+    p = dot + 1;
+  }
+  pkt[qlen++] = 0;
+  pkt[qlen++] = 0; pkt[qlen++] = type;
+  pkt[qlen++] = 0; pkt[qlen++] = 1;  // QCLASS = IN
+  return static_cast<int>(qlen);
+}
+
 // Minimal RFC 1035 IPv4 A-record resolver against /etc/resolv.conf (static glibc
 // has no NSS). False where no server answered, which is not the same as a name without addresses:
 // iOS remembers the latter for a minute.
@@ -1860,29 +1928,9 @@ bool resolve4_linux_dns(const char* name, size_t name_len, uint8_t* out, size_t 
   if (nservers == 0) return false;
 
   uint8_t pkt[512];
-  uint16_t txid = 0;
-  if (!fill_random(reinterpret_cast<uint8_t*>(&txid), sizeof txid)) return false;
-  memset(pkt, 0, 12);
-  pkt[0] = static_cast<uint8_t>(txid >> 8);
-  pkt[1] = static_cast<uint8_t>(txid & 0xff);
-  pkt[2] = 0x01;  // RD = 1
-  pkt[5] = 0x01;  // QDCOUNT = 1
-  size_t qlen = 12;
-  const char* p = host;
-  while (*p) {
-    const char* dot = strchr(p, '.');
-    size_t l = dot ? static_cast<size_t>(dot - p) : strlen(p);
-    if (l == 0) { if (!dot) break; p = dot + 1; continue; }
-    if (l > 63 || qlen + 1 + l + 5 > sizeof pkt) return true;
-    pkt[qlen++] = static_cast<uint8_t>(l);
-    memcpy(pkt + qlen, p, l);
-    qlen += l;
-    if (!dot) break;
-    p = dot + 1;
-  }
-  pkt[qlen++] = 0;
-  pkt[qlen++] = 0; pkt[qlen++] = 1;  // QTYPE = A
-  pkt[qlen++] = 0; pkt[qlen++] = 1;  // QCLASS = IN
+  const int made = dns_question(host, 1 /* A */, pkt);
+  if (made <= 0) return made == 0;
+  const size_t qlen = static_cast<size_t>(made);
 
   auto skip_name = [](const uint8_t* buf, size_t blen, size_t off) -> size_t {
     for (int hops = 0; hops < 64 && off < blen; ++hops) {
@@ -1990,6 +2038,32 @@ size_t dns_forward(const uint8_t* query, size_t qlen, uint8_t* reply, size_t cap
     if ((reply[3] & 0x0f) != 2) break;  // SERVFAIL: another server may do better
   }
   return got;
+}
+
+// The name's addresses, none only where a DNS server says that there are none. gvproxy answers
+// NXDOMAIN for whatever the Mac's getaddrinfo does not find, and that says so too of any name
+// while the Mac's own network is away, which iOS would remember for up to a minute. A question
+// of another type it passes on to the Mac's DNS servers as it is, so their word is the one that
+// counts. Where they never answer (a network that lets no DNS through), getaddrinfo's has to do.
+bool resolve4_sure(const char* name, size_t name_len, uint8_t* out, size_t cap, size_t* len) {
+  static std::atomic<bool> servers_answer{false};
+  for (int look = 0; look < 2; ++look) {
+    if (!resolve4_linux_dns(name, name_len, out, cap, len)) return false;
+    if (*len || cap < 4 || !name_len || name_len > 253) return true;
+    char host[256];
+    memcpy(host, name, name_len);
+    host[name_len] = 0;
+    uint8_t query[512], reply[1500];
+    const int qlen = dns_question(host, 6 /* SOA */, query);
+    if (qlen <= 0) return true;
+    const size_t got = dns_forward(query, static_cast<size_t>(qlen), reply, sizeof reply);
+    const int code = got ? reply[3] & 0x0f : -1;
+    if (code != 0 && code != 3) return !servers_answer.load(std::memory_order_relaxed);
+    servers_answer.store(true, std::memory_order_relaxed);
+    if (code == 3) return true;
+    // There is such a name: without an IPv4 address, or the network is back since.
+  }
+  return true;
 }
 }  // namespace
 
@@ -2351,7 +2425,7 @@ Sys resolve4(const uint64_t* a) {
   *len = 0;
   if (!cap) return Sys::ok();
   if (!vm::range_in_guest(a[2], cap)) return Sys::fail(d::EFAULT_);
-  if (!resolve4_linux_dns(name, a[5], gp<uint8_t>(a[2]), cap, len)) return Sys::fail(d::ETIMEDOUT_);
+  if (!resolve4_sure(name, a[5], gp<uint8_t>(a[2]), cap, len)) return Sys::fail(d::ETIMEDOUT_);
   return Sys::ok();
 }
 
