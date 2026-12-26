@@ -19,6 +19,30 @@ import (
 // launchd.plist.orig on the next `fwprep data` or `fwprep job`.
 const launchdPruneVersion = "p1-2-v20\n"
 
+// An installed Carryseed auth package needs these jobs back. Keep the usual
+// pruned state when packages are off, or when the package is absent.
+var authJobLabels = map[string]bool{
+	"com.apple.apsd":              true,
+	"com.apple.cloudd":            true,
+	"com.apple.identityservicesd": true,
+	"com.apple.appleaccountd":     true,
+	"com.apple.akd":               true,
+	"com.apple.cdpd":              true,
+	"com.apple.ind":               true,
+	"com.apple.amsengagementd":    true,
+}
+
+func authPackageInstalled(root string) bool {
+	const rel = "usr/lib/carryseed-auth/CarryseedAuth.dylib"
+	if isFile(filepath.Join(root, "private/var/jb", rel)) {
+		return true
+	}
+	if name := rhFind(root); name != "" {
+		return isFile(filepath.Join(rhBundleDir(root), name, rel))
+	}
+	return false
+}
+
 // Daemons disabled in /private/var/db/com.apple.xpc.launchd/disabled.plist and removed
 // from /System/Library/xpc/launchd.plist. Covers hardware drivers absent on Android,
 // Apple Watch/Vision companion services, always-crashing daemons, background telemetry /
@@ -440,7 +464,9 @@ func validBinaryPlist(path string) bool {
 // removed from LaunchDaemons (so launchd never registers their MachServices or spawns them
 // on demand), and all other daemons lose eager RunAtLoad/KeepAlive/LaunchEvents while
 // keeping their MachServices intact so they still launch on demand.
-func pruneLaunchdCache(root string) error {
+func pruneLaunchdCache(root string) error { return pruneLaunchdCacheAuth(root, false) }
+
+func pruneLaunchdCacheAuth(root string, auth bool) error {
 	xpcDir := filepath.Join(root, "System/Library/xpc")
 	cachePath := filepath.Join(xpcDir, "launchd.plist")
 	origPath := cachePath + ".orig"
@@ -457,6 +483,9 @@ func pruneLaunchdCache(root string) error {
 	vision := isVision(root)
 	tv := isTV(root)
 	wantVersion := launchdPruneVersion
+	if auth {
+		wantVersion = "p1-2-v20-auth1\n"
+	}
 	if vision {
 		wantVersion = "p1-2-v20-vision2\n"
 	}
@@ -497,7 +526,7 @@ func pruneLaunchdCache(root string) error {
 		return origErr
 	}
 
-	pruneLaunchdDocFor(doc, watch, vision, tv)
+	pruneLaunchdDocForAuth(doc, watch, vision, tv, auth)
 	// iDroid's own jobs go into the same write: a cache made again from .orig never stands
 	// without them, whatever happens after this.
 	if lds, ok := doc["LaunchDaemons"].(map[string]any); ok {
@@ -641,12 +670,30 @@ func disabledLabels(watch, vision bool) []string {
 	return out
 }
 
+func disabledLabelsAuth(watch, vision, auth bool) []string {
+	labels := disabledLabels(watch, vision)
+	if !auth {
+		return labels
+	}
+	out := make([]string, 0, len(labels))
+	for _, label := range labels {
+		if !authJobLabels[label] {
+			out = append(out, label)
+		}
+	}
+	return out
+}
+
 func pruneLaunchdDoc(doc map[string]any) { pruneLaunchdDocFor(doc, false, false, false) }
 
 func pruneLaunchdDocFor(doc map[string]any, watch, vision, tv bool) {
+	pruneLaunchdDocForAuth(doc, watch, vision, tv, false)
+}
+
+func pruneLaunchdDocForAuth(doc map[string]any, watch, vision, tv, auth bool) {
 	if lds, ok := doc["LaunchDaemons"].(map[string]any); ok {
 		disabled := map[string]bool{}
-		for _, l := range disabledLabels(watch, vision) {
+		for _, l := range disabledLabelsAuth(watch, vision, auth) {
 			disabled[l] = true
 		}
 		for key, rawJob := range lds {
@@ -765,6 +812,7 @@ func ownJobs(root string, lds map[string]any) bool {
 func jobCmd(args []string) error {
 	fl := flag.NewFlagSet("job", flag.ExitOnError)
 	root := fl.String("root", "", "the root")
+	auth := fl.Bool("auth", false, "enable Apple account jobs when the auth package is installed")
 	fl.Parse(args)
 	if *root == "" || fl.NArg() != 0 {
 		usage()
@@ -801,9 +849,10 @@ func jobCmd(args []string) error {
 	// depend on it: its error is reported with theirs (after tiann/iDroid#2698, which goes
 	// on to the launchd migration only).
 	stageErr := stageSystemApps(*root)
-	jobErr := disableDaemons(filepath.Join(*root, "private/var/db/com.apple.xpc.launchd"), isWatch(*root), isVision(*root))
+	withAuth := *auth && authPackageInstalled(*root) && !isWatch(*root) && !isVision(*root) && !isTV(*root)
+	jobErr := disableDaemonsAuth(filepath.Join(*root, "private/var/db/com.apple.xpc.launchd"), isWatch(*root), isVision(*root), withAuth)
 	if jobErr == nil {
-		jobErr = pruneLaunchdCache(*root)
+		jobErr = pruneLaunchdCacheAuth(*root, withAuth)
 	}
 	if jobErr != nil {
 		return errors.Join(stageErr, jobErr)

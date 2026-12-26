@@ -592,6 +592,31 @@ static void loadJBDaemons(void) {
       continue;
     NSDictionary* plist = installDictionary(job);
     if (![plist isKindOfClass:NSDictionary.class] || [plist[@"Disabled"] isEqual:@YES]) continue;
+    // A package may use @JBROOT@ for paths in a job launched by the system's
+    // launchd. RootHide's root name is random and launchd does not share a
+    // package tool's view of /. Keep the generated job outside the scan dir.
+    NSArray* args = plist[@"ProgramArguments"];
+    if ([args isKindOfClass:NSArray.class] &&
+        [args.firstObject isKindOfClass:NSString.class] &&
+        [args.firstObject containsString:@"@JBROOT@"]) {
+      NSString* root = jbRoothide ? jbRoot : @"/var/jb";
+      NSMutableDictionary* expanded = [plist mutableCopy];
+      NSMutableArray* newArgs = [NSMutableArray arrayWithCapacity:args.count];
+      for (id arg in args)
+        [newArgs addObject:[arg isKindOfClass:NSString.class]
+            ? [arg stringByReplacingOccurrencesOfString:@"@JBROOT@" withString:root] : arg];
+      expanded[@"ProgramArguments"] = newArgs;
+      for (NSString* key in @[@"StandardOutPath", @"StandardErrorPath"])
+        if ([expanded[key] isKindOfClass:NSString.class])
+          expanded[key] = [expanded[key] stringByReplacingOccurrencesOfString:@"@JBROOT@" withString:root];
+      NSString* generatedDir = @"/private/var/idroid/package-jobs";
+      [NSFileManager.defaultManager createDirectoryAtPath:generatedDir withIntermediateDirectories:YES
+                                               attributes:@{NSFilePosixPermissions: @0755} error:nil];
+      NSString* generated = [generatedDir stringByAppendingPathComponent:name];
+      if (![expanded writeToFile:generated atomically:YES]) continue;
+      chmod(generated.fileSystemRepresentation, 0644);
+      job = generated;
+    }
     // The bootstrap's shshd asks a signing server for this device's firmware blobs, every
     // week. This is no device a blob could ever restore, and the identifiers it would send
     // are made up: the one job left out.
