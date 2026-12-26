@@ -695,6 +695,55 @@ void exec_image(const char* path_in, const char* const* argv_in, const char* con
       }
     }
 
+    // Optional package-owned auth compatibility code has its own loader, so it
+    // cannot replace ElleKit's TweakInject.dylib. Only Apple system executables
+    // that use the account and store services receive it; ordinary tweaks keep
+    // the user-selected target policy above.
+    if (g_sileo_enabled &&
+        (strncmp(path_buf, "/System/", 8) == 0 || strncmp(path_buf, "/Applications/", 14) == 0 ||
+         strncmp(path_buf, "/usr/libexec/", 13) == 0 || strncmp(path_buf, "/usr/sbin/", 10) == 0)) {
+      const char* base = strrchr(path_buf, '/');
+      base = base ? base + 1 : path_buf;
+      static constexpr const char* kAuthTargets[] = {
+          "akd", "accountsd", "appleaccountd", "cdpd", "cloudd", "apsd", "ind",
+          "identityservicesd", "mobileactivationd", "appstored", "amsaccountsd",
+          "itunesstored", "amsengagementd", "storekitd", "jetpackassetd",
+          "weatherd", "Preferences", "Setup", "familycircled", "AppStore", "MobileStore", "PurpleBuddy",
+          "Weather", "WeatherWidget", "Stocks", "Music"};
+      bool target = false;
+      for (const char* name : kAuthTargets)
+        if (strcmp(base, name) == 0) { target = true; break; }
+      if (target && host_exists(jb("/usr/lib/carryseed-auth/AuthCompat.dylib", jb_b)) &&
+          host_exists(jb("/usr/libexec/idroid-anisetted", jb_b)) &&
+          host_exists(jb("/usr/libexec/idroid-nacd", jb_b)) &&
+          host_exists(jb("/usr/lib/carryseed-auth/CarryseedAuth.dylib", jb_a))) {
+        int idx = -1;
+        for (int j = 0; j < nenv; ++j)
+          if (strncmp(envp[j], "DYLD_INSERT_LIBRARIES=", 22) == 0) { idx = j; break; }
+        if (idx >= 0 && !strstr(envp[idx] + 22, jb_a)) {
+          size_t need = 22 + strlen(jb_a) + 1 + strlen(envp[idx] + 22) + 1;
+          char* value = static_cast<char*>(malloc(need));
+          if (value) {
+            snprintf(value, need, "DYLD_INSERT_LIBRARIES=%s:%s", jb_a, envp[idx] + 22);
+            free(envp[idx]);
+            envp[idx] = value;
+          }
+        } else if (idx < 0) {
+          char** next = static_cast<char**>(realloc(envp, static_cast<size_t>(nenv + 2) * sizeof(char*)));
+          if (next) {
+            envp = next;
+            size_t need = 22 + strlen(jb_a) + 1;
+            char* value = static_cast<char*>(malloc(need));
+            if (value) {
+              snprintf(value, need, "DYLD_INSERT_LIBRARIES=%s", jb_a);
+              envp[nenv++] = value;
+              envp[nenv] = nullptr;
+            }
+          }
+        }
+      }
+    }
+
     // --develop (a device its user develops on): what SpringBoard and apps write to stderr and
     // stdout is kept in /private/var/idroid/logs/BUNDLE.log, the run before in
     // BUNDLE.previous.log, for `carryseed log`. launchd gives them /dev/null; only that is

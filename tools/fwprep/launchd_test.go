@@ -197,6 +197,92 @@ func TestPruneKeepsOwnJobs(t *testing.T) {
 	}
 }
 
+// A package installed on one boot restores authentication jobs on the next;
+// turning packages off puts the firmware's pruned state back.
+func TestAuthPackageJobsFollowPackagesSwitch(t *testing.T) {
+	root := t.TempDir()
+	xpc := filepath.Join(root, "System/Library/xpc")
+	if err := os.MkdirAll(xpc, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	jobKey := "/System/Library/LaunchDaemons/com.apple.akd.plist"
+	job := map[string]any{"Label": "com.apple.akd", "MachServices": map[string]any{"com.apple.akd": true}}
+	cache := filepath.Join(xpc, "launchd.plist")
+	if err := writePlist(cache, map[string]any{"LaunchDaemons": map[string]any{jobKey: job}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, enabled := range []bool{false, true, false} {
+		if err := disableDaemonsAuth(filepath.Join(root, "private/var/db/com.apple.xpc.launchd"), false, false, enabled); err != nil {
+			t.Fatal(err)
+		}
+		if err := pruneLaunchdCacheAuth(root, enabled); err != nil {
+			t.Fatal(err)
+		}
+		var doc map[string]any
+		raw, err := os.ReadFile(cache)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := plist.Unmarshal(raw, &doc); err != nil {
+			t.Fatal(err)
+		}
+		_, found := doc["LaunchDaemons"].(map[string]any)[jobKey]
+		if found != enabled {
+			t.Fatalf("enabled %t: akd in launchd cache %t", enabled, found)
+		}
+		var disabled map[string]any
+		raw, err = os.ReadFile(filepath.Join(root, "private/var/db/com.apple.xpc.launchd/disabled.plist"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := plist.Unmarshal(raw, &disabled); err != nil {
+			t.Fatal(err)
+		}
+		if (disabled["com.apple.akd"] == true) == enabled {
+			t.Fatalf("enabled %t: akd disabled override %#v", enabled, disabled["com.apple.akd"])
+		}
+	}
+}
+
+func TestAuthPackageFoundInEitherBootstrap(t *testing.T) {
+	for _, scheme := range []string{"rootless", "roothide"} {
+		t.Run(scheme, func(t *testing.T) {
+			root := t.TempDir()
+			if authPackageInstalled(root) {
+				t.Fatal("auth package found before install")
+			}
+			jb := filepath.Join(root, "private/var/jb")
+			if scheme == "roothide" {
+				name, err := rhNewName()
+				if err != nil {
+					t.Fatal(err)
+				}
+				jb = filepath.Join(rhBundleDir(root), name)
+			}
+			for _, rel := range []string{
+				"usr/lib/carryseed-auth/CarryseedAuth.dylib",
+				"usr/lib/carryseed-auth/AuthCompat.dylib",
+				"usr/libexec/idroid-anisetted",
+				"usr/libexec/idroid-nacd",
+			} {
+				path := filepath.Join(jb, rel)
+				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte("test"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				if rel != "usr/libexec/idroid-nacd" && authPackageInstalled(root) {
+					t.Fatal("partial auth package enabled jobs")
+				}
+			}
+			if !authPackageInstalled(root) {
+				t.Fatal("auth package not found")
+			}
+		})
+	}
+}
+
 // After tiann/iDroid#2698: a failed staging and a failed launchd migration are both reported,
 // the overrides are written before the cache is pruned, and a cache that cannot be pruned is
 // neither backed up nor stamped.

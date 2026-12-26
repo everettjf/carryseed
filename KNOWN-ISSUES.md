@@ -180,6 +180,10 @@ Also known:
   stop at their welcome or sign-in screen or say they cannot connect. It has
   no Apple Account, App Store, packages or tweaks (apps can be installed since 0.12.3), no HDMI television's
   settings (Match Frame Rate and the like do nothing), and it is tried on an M6 only so far.
+  On a fresh tvOS 27.3 device with Carryseed 0.16.6, Settings showed the Carryseed Wi-Fi network
+  and an IPv4 address, and a small tvOS app fetched Apple's public connectivity page over HTTPS
+  with HTTP 200, including after a cold restart. The Apple TV app still said to check the Internet
+  connection before sign-in; that message alone does not show that the device's network is offline.
   Until 0.10.35 Photos' and Podcasts' tiles on the Home Screen were black while they had the
   focus: tvOS draws those two live, with a part of iOS that Carryseed kept off the GPU.
   Until 0.10.39 trailers and other streamed video did not start (the Apple TV app showed their
