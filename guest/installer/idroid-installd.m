@@ -592,6 +592,7 @@ static void loadJBDaemons(void) {
       continue;
     NSDictionary* plist = installDictionary(job);
     if (![plist isKindOfClass:NSDictionary.class] || [plist[@"Disabled"] isEqual:@YES]) continue;
+    NSString* launchTool = tool;
     // A package may use @JBROOT@ for paths in a job launched by the system's
     // launchd. RootHide's root name is random and launchd does not share a
     // package tool's view of /. Keep the generated job outside the scan dir.
@@ -615,13 +616,20 @@ static void loadJBDaemons(void) {
       NSString* generated = [generatedDir stringByAppendingPathComponent:name];
       if (![expanded writeToFile:generated atomically:YES]) continue;
       chmod(generated.fileSystemRepresentation, 0644);
-      job = generated;
+      if (jbRoothide) {
+        // RootHide's launchctl expects the native iOS path through /rootfs;
+        // Procursus's unpatched launchctl rejects jobs outside the jbroot.
+        launchTool = jbPath(@"usr/bin/launchctl");
+        job = [@"/rootfs" stringByAppendingString:generated];
+      } else {
+        job = generated;
+      }
     }
     // The bootstrap's shshd asks a signing server for this device's firmware blobs, every
     // week. This is no device a blob could ever restore, and the identifiers it would send
     // are made up: the one job left out.
     if ([plist[@"Label"] isEqual:@"us.diatr.shshd"]) continue;
-    char* argv[] = {(char*)tool.fileSystemRepresentation, "bootstrap", "system",
+    char* argv[] = {(char*)launchTool.fileSystemRepresentation, "bootstrap", "system",
                     (char*)job.fileSystemRepresentation, NULL};
     char* envp[] = {(char*)packagesPath(), NULL};
     pid_t pid = 0;
