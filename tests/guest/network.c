@@ -187,9 +187,11 @@ static int sockopts_and_close_reuse(void) {
   if (getsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &got, &len) != 0 || len != sizeof got ||
       got.tv_sec != 1 || got.tv_usec < 250000 || got.tv_usec >= 260000) return 1;
   int nosig = 0;
-  len = sizeof nosig;
-  if (setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &nosig, sizeof nosig) != 0 ||
-      getsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &nosig, &len) != 0 || nosig != 1) return 1;
+  for (int on = 1; on >= 0; --on) {
+    len = sizeof nosig;
+    if (setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on) != 0 ||
+        getsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &nosig, &len) != 0 || nosig != on) return 1;
+  }
   // Closing an fd with a registered knote must drop it so a reused fd never fires the old knote.
   int kq = kqueue();
   if (kq < 0) return 1;
