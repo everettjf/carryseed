@@ -30,6 +30,7 @@
 #include "ipc.h"
 #include "iokit.h"
 #include "shm.h"
+#include "nosigpipe.h"
 #include "proc.h"
 #include "iokit.h"
 #include "iosurface.h"
@@ -229,6 +230,7 @@ int main(int argc, char** argv) {
     }
   }
   shm::init();
+  nosigpipe::init();
   if (wifi_on) wifi::init();  // (before the registry: en0 is another kind of interface in it)
   iokit::init_panel_power();
   battery::init();  // before the first fork: every guest process reads the same report

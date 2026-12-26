@@ -37,7 +37,8 @@ final class DeviceChrome: NSView {
     static let alwaysKey = "AlwaysShowDeviceControls"
     static var always: Bool { UserDefaults.standard.bool(forKey: alwaysKey) }
     func alwaysChanged() {
-        if Self.always { reveal() } else { scheduleDismiss(after: 1) }
+        let full = window?.styleMask.contains(.fullScreen) == true
+        if Self.always && !full { reveal() } else { scheduleDismiss(after: 1) }
     }
     var shape: CGSize { didSet { needsLayout = true } }
     /// The device's name: which of several windows this is. Its end gives way where it is long.
@@ -95,6 +96,9 @@ final class DeviceChrome: NSView {
         for control in lights + [strip, title, actions] { control.alphaValue = 0 }
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(accessibilityChanged),
             name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
+        for name in [NSWindow.didEnterFullScreenNotification, NSWindow.didExitFullScreenNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(fullScreenChanged), name: name, object: window)
+        }
         reveal()
     }
 
@@ -160,6 +164,9 @@ final class DeviceChrome: NSView {
         shell.frame = shown ? bounds : panel.frame
         shell.cornerRadius = shown ? 20 : panel.layer?.cornerRadius ?? 0
         CATransaction.commit()
+        // AppKit does not always ask for new areas when the window turns: the old ones would
+        // leave the top edge of a turned window dead.
+        updateTrackingAreas()
     }
 
     override func updateTrackingAreas() {
@@ -174,6 +181,19 @@ final class DeviceChrome: NSView {
                                    owner: self, userInfo: nil)
         addTrackingArea(whole)
         self.whole = whole
+        // A window that turned or shrank away from under the pointer: the areas that would have
+        // said so are gone. Controls that are about to close anyway keep their time.
+        guard let window else { return }
+        let pointer = window.mouseLocationOutsideOfEventStream
+        if pointed, !bounds.contains(pointer) { point(false) }
+        if shown, dismiss == nil, !hotZone.contains(pointer) { scheduleDismiss() }
+    }
+
+    // The controls that always show do so in a window only: in full screen they close as the
+    // others do, and they are back with the window.
+    @objc private func fullScreenChanged() {
+        showGrabber()
+        alwaysChanged()
     }
 
     private var hotZone: CGRect {
@@ -211,6 +231,7 @@ final class DeviceChrome: NSView {
 
     private func reveal() {
         dismiss?.cancel()
+        dismiss = nil
         setShown(true)
     }
 
@@ -218,6 +239,7 @@ final class DeviceChrome: NSView {
     private func scheduleDismiss(after delay: TimeInterval = 0.5) {
         dismiss?.cancel()
         let work = DispatchWorkItem { [weak self] in
+            self?.dismiss = nil
             guard let self, let window, !menuOpen, !waiting,
                   !Self.always || window.styleMask.contains(.fullScreen), !NSWorkspace.shared.isVoiceOverEnabled,
                   !hotZone.contains(window.mouseLocationOutsideOfEventStream),

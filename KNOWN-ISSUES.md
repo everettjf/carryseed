@@ -236,9 +236,11 @@ Also known:
   own here, and the command looks in `/var/mobile/Documents`; use the app, or `apt` and `dpkg`
   through `carryseed exec`. A package's app opened within a few seconds of being installed still
   runs from a copy, and Irisin in that state says "You can browse, but not install": close it and
-  open it again. After it installs an app, Irisin warns that it was "Unable to add" the app to
-  the Home Screen and that the Home Screen "was not updated"; the app is there all the same
-  (Carryseed's installer registered it first). Irisin updating itself was not tried. Of the other
+  open it again. Until 0.16.6 Irisin warned after it installed an app that it was "Unable to add"
+  the app to the Home Screen; the app was there all the same. On RootHide it still does, until
+  Irisin has [owngoal-dev/icli#35](https://github.com/owngoal-dev/icli/pull/35). A device
+  whose packages were set up before 0.16.6 has an Irisin (5.1.11) that warns too: update Irisin in
+  Irisin. Of the other
   OwnGoal apps, Xrash, Fila and Inspector were tried (they install and open, rootless and
   RootHide; Inspector lists every process since 0.10.4, and a process's threads and open files
   since 0.10.14, where another process's thread names end at 15 characters), Apelin builds a
@@ -309,9 +311,7 @@ Also known:
   started again (since 0.9.4 the tweak is not in it any more either way). Since 0.9.12 the device starts again by
   itself, as a phone does (at most three times in five minutes), and iOS's own Power Off shows it as stopped, not as failed. Before 0.9.3, installing a package
   again whose filter file had the same date and size restarted nothing, and `tweak remove`
-  on a package's tweak deleted its files and left the package's record. Turning a device
-  (Rotate Left, `carryseed rotate`) does not turn what CoreMotion reports: gravity stays as
-  for a device held upright, so a tweak that follows tilt sees a lean in landscape. Of what `os_log`
+  on a package's tweak deleted its files and left the package's record. Of what `os_log`
   writes, only `NSLog`'s lines are in `carryseed log` since 0.9.2 (0.9.0 and 0.9.1 set
   `OS_ACTIVITY_DT_MODE` to have all of it, and that hung SpringBoard with a tweak that starts
   CoreMotion in its constructor, Graviboard 0.1.4 for one). Until 0.12.4

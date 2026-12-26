@@ -48,9 +48,9 @@ var jbInputs = []struct{ name, url, sha256 string }{
 	{"bootstrap-iphoneos-arm64.tar.zst",
 		"https://apt.procurs.us/bootstraps/1900/bootstrap-iphoneos-arm64.tar.zst",
 		"8354c3aa1ecdad8ebc47d9a76dfca6f830a2b757278068bd33b98bf1d638a9cb"},
-	{"wiki.qaq.irisin_5.1.11_iphoneos-arm64.deb",
-		"https://github.com/Lakr233/Irisin/releases/download/v5.1.11/wiki.qaq.irisin_5.1.11_iphoneos-arm64.deb",
-		"46d8bc6d341799fbb62946481801cf091483d35e7ac4451c40f8d960e64308db"},
+	{"wiki.qaq.irisin_5.2.1_iphoneos-arm64.deb",
+		"https://github.com/Lakr233/Irisin/releases/download/v5.2.1/wiki.qaq.irisin_5.2.1_iphoneos-arm64.deb",
+		"a9ffad49db64510ec9137a347ec0380f92f2e52568579a604373290072a20343"},
 }
 
 // jbHasApp tells whether the package manager's package left an app in jb's Applications.

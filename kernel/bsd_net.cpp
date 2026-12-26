@@ -37,6 +37,7 @@
 #include "proc.h"
 #include "torch.h"
 #include "memobj.h"
+#include "nosigpipe.h"
 #include "path.h"
 #include "shm.h"
 #include "trap.h"
@@ -1234,6 +1235,7 @@ Sys accept_socket(int fd, uint64_t dst, uint64_t len) {
   // Darwin's new socket has the listener's O_NONBLOCK; Linux's starts without.
   int flags = fcntl(fd, F_GETFL);
   if (flags >= 0 && (flags & O_NONBLOCK)) fcntl(conn, F_SETFL, fcntl(conn, F_GETFL) | O_NONBLOCK);
+  if (nosigpipe::get(fd) == 1) nosigpipe::set(conn, true);  // as SO_NOSIGPIPE of the listener's
   if (dst) peer.write(gp<void>(dst), gp<uint32_t>(len));
   return Sys::ok(static_cast<uint64_t>(conn));
 }
@@ -1349,7 +1351,9 @@ Sys socket_option(int fd, const uint64_t* a, bool get) {
     return Sys::ok();
   }
   // A private loopback socket (lo_convert) has its socket-level options, time limits included.
-  if (domain != AF_INET && domain != AF_INET6 && !(domain == AF_UNIX && level == 0xffff && lo_bound_port(fd) >= 0)) {
+  // SO_NOSIGPIPE is every socket's.
+  if (domain != AF_INET && domain != AF_INET6 && !(level == 0xffff && opt == 0x1022) &&
+      !(domain == AF_UNIX && level == 0xffff && lo_bound_port(fd) >= 0)) {
     // Local socket pairs and inert control sockets have advisory options.
     if (get && a[3] && a[4]) {
       if (!vm::range_in_guest(a[4], sizeof(uint32_t))) return Sys::fail(d::EFAULT_);
@@ -1360,7 +1364,7 @@ Sys socket_option(int fd, const uint64_t* a, bool get) {
     return Sys::ok();
   }
   const bool out_if = get && level == IPPROTO_IP && opt == kIpOutIf;
-  bool nosigpipe = false;
+  bool quiet = false;  // SO_NOSIGPIPE
   bool policy = false;  // advisory Darwin options: set is accepted, get answers 0
   bool is_timeval = false;
   if (level == 0xffff) {
@@ -1377,8 +1381,13 @@ Sys socket_option(int fd, const uint64_t* a, bool get) {
       case 0x1007: opt = SO_ERROR; break;
       case 0x1008: opt = SO_TYPE; break;
       case 0x1022:
-        if (!get) return Sys::ok();  // send uses MSG_NOSIGNAL
-        nosigpipe = true;
+        // The file's flag (F_SETNOSIGPIPE), for write(): a send never raises SIGPIPE here.
+        if (!get) {
+          if (a[4] < sizeof(int)) return Sys::fail(d::EINVAL_);
+          if (!vm::range_in_guest(a[3], sizeof(int))) return Sys::fail(d::EFAULT_);
+          return host(nosigpipe::set(fd, *gp<int>(a[3]) != 0));
+        }
+        quiet = true;
         break;
       // SO_RESTRICTIONS (interfaces a socket may not use) and SO_OPPORTUNISTIC (traffic
       // that yields to others): Darwin's network policy, which the one interface here has
@@ -1491,13 +1500,14 @@ Sys socket_option(int fd, const uint64_t* a, bool get) {
   }
   if (!vm::range_in_guest(a[4], sizeof(socklen_t))) return Sys::fail(d::EFAULT_);
   auto* len = gp<socklen_t>(a[4]);
-  if (out_if || nosigpipe || policy || (level == SOL_SOCKET && opt == SO_ERROR)) {
+  if (out_if || quiet || policy || (level == SOL_SOCKET && opt == SO_ERROR)) {
     if (!vm::range_in_guest(a[3], sizeof(int))) return Sys::fail(d::EFAULT_);
     if (*len < sizeof(int)) return Sys::fail(d::EINVAL_);
     int value = 0;
     *len = sizeof value;
-    if (nosigpipe) {
-      value = 1;
+    if (quiet) {
+      value = nosigpipe::get(fd);
+      if (value < 0) return Sys::fail(d::err(errno));
     } else if (policy) {
       value = 0;
     } else if (out_if) {

@@ -1,0 +1,32 @@
+a pipe's writer: at first 0, set 0 gives 1, in a duplicate 1, cleared there 0, set to 7 0 gives 1
+a pipe's reader: at first 0, set 0 gives 1, in a duplicate 1, cleared there 0, set to 7 0 gives 1
+a FIFO: at first 0, set 0 gives 1, in a duplicate 1, cleared there 0, set to 7 0 gives 1
+/dev/null: at first 0, set 0 gives 1, in a duplicate 1, cleared there 0, set to 7 0 gives 1
+a directory: at first 0, set 0 gives 1, in a duplicate 1, cleared there 0, set to 7 0 gives 1
+a kqueue: at first 0, set 0 gives 1, in a duplicate 1, cleared there 0, set to 7 0 gives 1
+a socket: at first 0, set 0 gives 1, in a duplicate 1, cleared there 0, set to 7 0 gives 1
+set on a closed descriptor: -1 errno 9
+get on a closed descriptor: -1 errno 9
+another open of the FIFO: 0
+write to a FIFO nobody reads: -1 errno 32, signals 1
+write to it, quiet: -1 errno 32, signals 0
+write to a pipe nobody reads: -1 errno 32, signals 1
+write to it, quiet, again: -1 errno 32, signals 0
+writev to it, quiet: -1 errno 32, signals 0
+quiet and blocked: -1 errno 32, signals 0
+waiting after it: 0
+blocked: -1 errno 32, signals 0
+waiting after that: 1
+quiet with one waiting: -1 errno 32, signals 0
+the one that waited: 1
+the default action: signal 13
+the default action, quiet: exit 0
+a new socket's option: 0
+the option set: option 1, flag 1
+the flag set: option 1, flag 1
+write to a quiet socket whose peer is gone: -1 errno 32, signals 0
+write with the option: -1 errno 32, signals 0
+write without it: -1 errno 32, signals 1
+send without it: -1, signals 1
+accepted by a listener with the option: 0 option 1, flag 1
+end: reached

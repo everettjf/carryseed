@@ -38,9 +38,9 @@ var rhInputs = []struct{ name, url, sha256 string }{
 		"420f72d1a62c9f884733cdefc596728469482a48858ec7ceca4d3ab2d3cba56c"},
 	// Since 0.10 the package manager is Irisin's roothide build (jbInputs says more); before,
 	// it was Bootstrap's sileo.deb.
-	{"wiki.qaq.irisin_5.1.11_iphoneos-arm64e.deb",
-		"https://github.com/Lakr233/Irisin/releases/download/v5.1.11/wiki.qaq.irisin_5.1.11_iphoneos-arm64e.deb",
-		"fc2ab90a57c713dae973bad016fd172b03c3637b37f3f70c309aefad24451740"},
+	{"wiki.qaq.irisin_5.2.1_iphoneos-arm64e.deb",
+		"https://github.com/Lakr233/Irisin/releases/download/v5.2.1/wiki.qaq.irisin_5.2.1_iphoneos-arm64e.deb",
+		"c71ea4df94af810ac2e9fd44a33e75cd251d69810bd1d1274fc0d07ae368fd15"},
 }
 
 // roothide's Procursus's launchctl, for what jbLaunchctlInput is for in the rootless layout.

@@ -984,6 +984,12 @@ GitHub 现状（2026-12-20）：没有开着的 issue、PR 和讨论；最近 12
   （`setFrameAutosaveName` 会把旧尺寸读回来）；「⋯」菜单在窗口未激活时也可用；标题栏有设备名、截图和安装；
   鼠标进窗口时有小横条提示，开机时控件一直在；View > Always Show Device Controls（⌥⌘T）可固定；全屏两侧不透明。
   没测的：真实鼠标悬停（只用测试钩子调过）、旁白、减弱动态效果。
+- [x] 0.16.6（build 147，2026-12-25）修已知的小问题：
+  - iPhone 和 iPad 窗口的控件：旋转或缩放后不再停在屏幕上不走；固定显示的控件进全屏时收起，出来时恢复，小横条不留在全屏里。
+  - Irisin 装完应用不再误报「无法加到主屏幕」（rootless）。原因在 ikernel：它没有 `F_SETNOSIGPIPE`，Irisin 就以为
+    安装服务不在。现在按 XNU 做全（`F_GETNOSIGPIPE`、`SO_NOSIGPIPE`，ABI 测试 `nosigpipe`）。首次安装的 Irisin 换成 5.2.1。
+    RootHide 上的误报在 icli 里，已提 owngoal-dev/icli#35。
+  - 量过：横屏时重力和加速度本来就跟着转（0.6 起），已知问题里那句是错的，删掉。
 - [ ] 1.0 稳定版：不加新功能；连续两周没有新的严重问题再发。
 
 **风险和怎么先排除**

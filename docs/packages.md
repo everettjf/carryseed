@@ -34,7 +34,7 @@ packages (choose **Off**, then **Remove Packages…**, below).
 1. In **Settings > Packages**, choose **Rootless** or **RootHide** and confirm, then choose
    **Restart iOS**.
 2. On that start, Carryseed downloads the bootstrap (Procursus's, or for RootHide RootHide's),
-   Irisin 5.1.11 from its GitHub release and Procursus's `launchctl`, about 26 MB in all, and
+   Irisin 5.2.1 from its GitHub release and Procursus's `launchctl`, about 26 MB in all, and
    checks each file against a fixed SHA-256. Nothing of theirs ships inside the
    app. The download happens once; if it is interrupted, the next start goes on with it.
 3. Irisin appears on the Home Screen. Its welcome screens offer two recommended repositories,
@@ -252,12 +252,13 @@ jailbreak parts.
 - `irisin-cli`, Irisin's command, does not find the app's catalogue: apps from packages have a
   data container of their own here, and the command looks in `/var/mobile/Documents`. Use the
   app, or `apt` and `dpkg` through `carryseed exec`.
-- After it installs an app, Irisin shows two warnings: "Unable to add … to the home screen: … is
-  already installed at …, an app the App Store or another installer installed", and "Packages
-  were changed, but the home screen was not updated". The app is on the Home Screen all the same:
-  Carryseed's installer had registered it before Irisin tried. **Rebuild Icons** is not needed.
+- On RootHide, Irisin shows two warnings after it installs an app: "Unable to add … to the home
+  screen: … is already installed at …, an app the App Store or another installer installed", and
+  "Packages were changed, but the home screen was not updated". The app is on the Home Screen all
+  the same: Carryseed's installer had registered it before Irisin tried. **Rebuild Icons** is not
+  needed. Rootless has neither since 0.16.6; on a device whose packages were set up before,
+  update Irisin in Irisin first.
 - A package's app opened within a few seconds of being installed still runs from the copy. Irisin
   in that state says "You can browse, but not install": close it and open it again.
-- Irisin updating itself was not tried.
 - iOS is not a phone here: tweaks that need hardware Carryseed does not have (cellular, Face ID,
   the Secure Enclave) do not work.

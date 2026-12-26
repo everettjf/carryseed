@@ -42,6 +42,7 @@
 #include "loader.h"
 #include "log.h"
 #include "memobj.h"
+#include "nosigpipe.h"
 #include "path.h"
 #include "signals.h"
 #include "threads.h"
@@ -581,6 +582,10 @@ Sys do_fcntl(const uint64_t* a) {
     case 84:   // F_RECYCLE (XNU sys/fcntl_private.h): vnode recycling is privileged.
       if (fcntl(fd, F_GETFD) < 0) return Sys::fail(d::err(errno));
       return Sys::fail(d::EPERM_);
+    case 73:   // F_SETNOSIGPIPE
+      return host(nosigpipe::set(fd, static_cast<int>(arg) != 0));
+    case 74:   // F_GETNOSIGPIPE
+      return host(nosigpipe::get(fd));
     case 95:   // F_SETCONFINED: the fd stays in this process (no effect here)
       return Sys::ok();
     case 96:   // F_GETCONFINED
@@ -1453,6 +1458,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
         t[m] = 0;
         logf("  write fd %d: %s", static_cast<int>(a[0]), t);
       }
+      nosigpipe::Quiet quiet(static_cast<int>(a[0]));
       long r;
       iovec one{gp<void>(a[1]), a[2]};
       if (net_dgram_write(static_cast<int>(a[0]), &one, 1, &r)) return transfer(a[0], true, host(r));
@@ -1477,14 +1483,18 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
     case B_pwritev: case B_pwritev_nocancel:
       return transfer(a[0], true, host(pwritev(static_cast<int>(a[0]), gp<iovec>(a[1]), static_cast<int>(a[2]), static_cast<off_t>(a[3]))));
     // Guarded variants (fd, guard*, ...): the guard only makes misuse of the fd fatal.
-    case B_guarded_write_np:
+    case B_guarded_write_np: {
       if (torch::is_inherited_writable(static_cast<int>(a[0]))) return Sys::fail(d::EPERM_);
+      nosigpipe::Quiet quiet(static_cast<int>(a[0]));
       return transfer(a[0], true, host(write(static_cast<int>(a[0]), gp<void>(a[2]), a[3])));
+    }
     case B_guarded_pwrite_np:
       return transfer(a[0], true, host(pwrite(static_cast<int>(a[0]), gp<void>(a[2]), a[3], static_cast<off_t>(a[4]))));
-    case B_guarded_writev_np:
+    case B_guarded_writev_np: {
       if (torch::is_inherited_writable(static_cast<int>(a[0]))) return Sys::fail(d::EPERM_);
+      nosigpipe::Quiet quiet(static_cast<int>(a[0]));
       return transfer(a[0], true, host(writev(static_cast<int>(a[0]), gp<iovec>(a[2]), static_cast<int>(a[3]))));
+    }
     case B_readv: case B_readv_nocancel: {
       auto* iov = gp<iovec>(a[1]);
       int cnt = static_cast<int>(a[2]);
@@ -1525,6 +1535,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
           logf("  writev fd %d: %s", static_cast<int>(a[0]), t);
         }
       }
+      nosigpipe::Quiet quiet(static_cast<int>(a[0]));
       long r;
       if (net_dgram_write(static_cast<int>(a[0]), gp<iovec>(a[1]), static_cast<int>(a[2]), &r))
         return transfer(a[0], true, host(r));

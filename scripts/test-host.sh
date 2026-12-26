@@ -22,7 +22,7 @@ build crashreporttest
 build pathtest $(k path darwin)
 build fdtest $(k bsd_fd darwin path)
 build waittest $(k shm)
-build socktest $(k bsd_net shm darwin wifi)
+build socktest $(k bsd_net nosigpipe shm darwin wifi)
 build stattest $(k darwin path)
 build xattrtest $(k darwin path)
 build pkgspawntest
