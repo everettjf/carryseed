@@ -33,12 +33,24 @@ var authJobLabels = map[string]bool{
 }
 
 func authPackageInstalled(root string) bool {
-	const rel = "usr/lib/carryseed-auth/CarryseedAuth.dylib"
-	if isFile(filepath.Join(root, "private/var/jb", rel)) {
+	complete := func(jb string) bool {
+		for _, rel := range []string{
+			"usr/lib/carryseed-auth/CarryseedAuth.dylib",
+			"usr/lib/carryseed-auth/AuthCompat.dylib",
+			"usr/libexec/idroid-anisetted",
+			"usr/libexec/idroid-nacd",
+		} {
+			if !isFile(filepath.Join(jb, rel)) {
+				return false
+			}
+		}
+		return true
+	}
+	if complete(filepath.Join(root, "private/var/jb")) {
 		return true
 	}
 	if name := rhFind(root); name != "" {
-		return isFile(filepath.Join(rhBundleDir(root), name, rel))
+		return complete(filepath.Join(rhBundleDir(root), name))
 	}
 	return false
 }

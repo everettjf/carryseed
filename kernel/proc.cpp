@@ -713,7 +713,10 @@ void exec_image(const char* path_in, const char* const* argv_in, const char* con
       bool target = false;
       for (const char* name : kAuthTargets)
         if (strcmp(base, name) == 0) { target = true; break; }
-      if (target && host_exists(jb("/usr/lib/carryseed-auth/CarryseedAuth.dylib", jb_a))) {
+      if (target && host_exists(jb("/usr/lib/carryseed-auth/AuthCompat.dylib", jb_b)) &&
+          host_exists(jb("/usr/libexec/idroid-anisetted", jb_b)) &&
+          host_exists(jb("/usr/libexec/idroid-nacd", jb_b)) &&
+          host_exists(jb("/usr/lib/carryseed-auth/CarryseedAuth.dylib", jb_a))) {
         int idx = -1;
         for (int j = 0; j < nenv; ++j)
           if (strncmp(envp[j], "DYLD_INSERT_LIBRARIES=", 22) == 0) { idx = j; break; }

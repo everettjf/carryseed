@@ -259,12 +259,22 @@ func TestAuthPackageFoundInEitherBootstrap(t *testing.T) {
 				}
 				jb = filepath.Join(rhBundleDir(root), name)
 			}
-			library := filepath.Join(jb, "usr/lib/carryseed-auth/CarryseedAuth.dylib")
-			if err := os.MkdirAll(filepath.Dir(library), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(library, []byte("test"), 0o644); err != nil {
-				t.Fatal(err)
+			for _, rel := range []string{
+				"usr/lib/carryseed-auth/CarryseedAuth.dylib",
+				"usr/lib/carryseed-auth/AuthCompat.dylib",
+				"usr/libexec/idroid-anisetted",
+				"usr/libexec/idroid-nacd",
+			} {
+				path := filepath.Join(jb, rel)
+				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte("test"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				if rel != "usr/libexec/idroid-nacd" && authPackageInstalled(root) {
+					t.Fatal("partial auth package enabled jobs")
+				}
 			}
 			if !authPackageInstalled(root) {
 				t.Fatal("auth package not found")

@@ -2,7 +2,7 @@
 # Apple Account package platform status
 
 This records the no-account checks made on the `feature/duo-apple-auth` branch with
-the companion `moderntweaks/iauth` fork. It is not a claim that a real Apple Account
+the companion `moderntweaks/iauth` fork, package `0.4.3+carryseed3`. It is not a claim that a real Apple Account
 login, iCloud sync, or App Store transaction works.
 
 | Device | Package setup | Checked on device |
