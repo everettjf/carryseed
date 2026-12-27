@@ -373,6 +373,9 @@ func rhRefresh(root, jb, sec, name string) error {
 	if err := jbVirtualPackagesFor(filepath.Join(jb, "Library/dpkg/status"), "iphoneos-arm64e"); err != nil {
 		return err
 	}
+	if err := jbIrisinTrigger(jb, false); err != nil {
+		return err
+	}
 
 	usrBin, sbin := filepath.Join(jb, "usr/bin"), filepath.Join(jb, "sbin")
 	wrappers := map[string][]byte{filepath.Join(usrBin, "uicache"): []byte(rhUicache)}

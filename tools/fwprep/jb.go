@@ -791,6 +791,9 @@ func jbRefresh(root, jb string) error {
 	if err := jbVirtualPackages(filepath.Join(jb, "Library/dpkg/status")); err != nil {
 		return err
 	}
+	if err := jbIrisinTrigger(jb, true); err != nil {
+		return err
+	}
 	if err := jbTweakLayout(jb); err != nil {
 		return err
 	}
@@ -857,6 +860,72 @@ func jbRefresh(root, jb string) error {
 		}
 	}
 	return nil
+}
+
+// jbIrisinTrigger asks dpkg to refresh the registered apps when Irisin replaces
+// its daemon during a self-update. The installer then copies the new app before
+// the old instance asks irisind to register itself. A separate virtual package
+// leaves the bootstrap's launchctl maintainer scripts and other triggers alone.
+func jbIrisinTrigger(jb string, rootless bool) error {
+	dpkg := filepath.Join(jb, "Library/dpkg")
+	statusPath := filepath.Join(dpkg, "status")
+	status, err := os.ReadFile(statusPath)
+	if err != nil {
+		return err
+	}
+	installed := false
+	for _, stanza := range strings.Split(string(status), "\n\n") {
+		if strings.HasPrefix(stanza, "Package: wiki.qaq.irisin\n") &&
+			strings.Contains(stanza+"\n", "\nStatus: install ok installed\n") {
+			installed = true
+			break
+		}
+	}
+	if !installed {
+		return nil
+	}
+	const pkg = "carryseed-irisin-refresh"
+	if !bytes.Contains(append([]byte{'\n'}, status...), []byte("\nPackage: "+pkg+"\n")) {
+		status = jbEndStanza(status)
+		status = append(status, []byte("Package: "+pkg+"\nStatus: install ok installed\nPriority: optional\nSection: System\nMaintainer: Carryseed\nArchitecture: all\nVersion: 1.0\nDescription: Refresh Irisin registration after an update\n")...)
+		if err := jbWriteAtomic(statusPath, status, 0o644); err != nil {
+			return err
+		}
+	}
+	info := filepath.Join(dpkg, "info")
+	if err := os.MkdirAll(info, 0o755); err != nil {
+		return err
+	}
+	if err := jbWriteAtomic(filepath.Join(info, pkg+".list"), nil, 0o644); err != nil {
+		return err
+	}
+	daemon, shell, uicache := "/usr/libexec/irisind", "/bin/sh", "/usr/bin/uicache"
+	if rootless {
+		daemon, shell, uicache = "/var/jb"+daemon, "/var/jb/bin/sh", "/var/jb/usr/bin/uicache"
+	}
+	if err := jbWriteAtomic(filepath.Join(info, pkg+".triggers"), []byte("interest-noawait "+daemon+"\n"), 0o644); err != nil {
+		return err
+	}
+	postinst := "#!" + shell + "\n[ \"$1\" = triggered ] && " + uicache + " -a\nexit 0\n"
+	if err := jbWriteAtomic(filepath.Join(info, pkg+".postinst"), []byte(postinst), 0o755); err != nil {
+		return err
+	}
+	file := filepath.Join(dpkg, "triggers/File")
+	entries, err := os.ReadFile(file)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	line := daemon + " " + pkg + "/noawait"
+	for _, existing := range strings.Split(string(entries), "\n") {
+		if existing == line {
+			return nil
+		}
+	}
+	if len(entries) > 0 && entries[len(entries)-1] != '\n' {
+		entries = append(entries, '\n')
+	}
+	entries = append(entries, []byte(line+"\n")...)
+	return jbWriteAtomic(file, entries, 0o644)
 }
 
 // Apps start with iOS's own PATH, which has no /var/jb, and a terminal (NewTerm's login -p)

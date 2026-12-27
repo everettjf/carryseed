@@ -271,6 +271,71 @@ func TestJBEssentialAcceptsInstalledIrisin(t *testing.T) {
 	}
 }
 
+func TestJBIrisinTrigger(t *testing.T) {
+	for _, tc := range []struct {
+		name, daemon, shell, uicache string
+		rootless                     bool
+	}{
+		{"rootless", "/var/jb/usr/libexec/irisind", "/var/jb/bin/sh", "/var/jb/usr/bin/uicache", true},
+		{"roothide", "/usr/libexec/irisind", "/bin/sh", "/usr/bin/uicache", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			jb := t.TempDir()
+			dpkg := filepath.Join(jb, "Library/dpkg")
+			if err := os.MkdirAll(filepath.Join(dpkg, "triggers"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			status := filepath.Join(dpkg, "status")
+			if err := os.WriteFile(status, []byte("Package: launchctl\nStatus: hold ok installed\nVersion: 1\n\nPackage: wiki.qaq.irisin\nStatus: install ok installed\nVersion: 5.2.1\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			file := filepath.Join(dpkg, "triggers/File")
+			if err := os.WriteFile(file, []byte("/Applications uikittools"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				if err := jbIrisinTrigger(jb, tc.rootless); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := read(t, status); strings.Count(got, "Package: carryseed-irisin-refresh\n") != 1 {
+				t.Fatalf("virtual package: %q", got)
+			}
+			if got := read(t, file); got != "/Applications uikittools\n"+tc.daemon+" carryseed-irisin-refresh/noawait\n" {
+				t.Fatalf("file interests: %q", got)
+			}
+			info := filepath.Join(dpkg, "info/carryseed-irisin-refresh")
+			if got := read(t, info+".triggers"); got != "interest-noawait "+tc.daemon+"\n" {
+				t.Fatalf("trigger: %q", got)
+			}
+			if got := read(t, info+".postinst"); !strings.Contains(got, tc.uicache+" -a\n") || !strings.HasPrefix(got, "#!"+tc.shell+"\n") {
+				t.Fatalf("postinst: %q", got)
+			}
+		})
+	}
+}
+
+func TestJBIrisinTriggerSkipsSileo(t *testing.T) {
+	jb := t.TempDir()
+	dpkg := filepath.Join(jb, "Library/dpkg")
+	if err := os.MkdirAll(dpkg, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	status := filepath.Join(dpkg, "status")
+	if err := os.WriteFile(status, []byte("Package: org.coolstar.sileo\nStatus: install ok installed\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := jbIrisinTrigger(jb, true); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(t, status); strings.Contains(got, "carryseed-irisin-refresh") {
+		t.Fatalf("Sileo status changed: %q", got)
+	}
+	if _, err := os.Stat(filepath.Join(dpkg, "triggers/File")); !os.IsNotExist(err) {
+		t.Fatalf("Sileo triggers changed: %v", err)
+	}
+}
+
 // A diversions file of the user's (no final newline) keeps its entries; ours follow.
 func TestJBDivertKeepsExisting(t *testing.T) {
 	jb := t.TempDir()
