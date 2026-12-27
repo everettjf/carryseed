@@ -258,9 +258,10 @@ jailbreak parts.
   the same: Carryseed's installer had registered it before Irisin tried. **Rebuild Icons** is not
   needed. Rootless has neither since 0.16.6; on a device whose packages were set up before,
   update Irisin in Irisin first.
-- Immediately after Irisin updates itself on RootHide, its first reopening may show the welcome
-  screens and no repositories. The data is still there: restart the device and reopen Irisin to
-  use the saved repositories and settings again.
+- Carryseed's Irisin refresh trigger registers a new Irisin copy after a self-update. On test
+  devices, updating from 5.2.1 to 5.2.2 left the saved repositories available on first reopening,
+  and Irisin installed another package without restarting iOS. This was checked on rootless and
+  RootHide, including a cold restart afterward.
 - A package's app opened within a few seconds of being installed still runs from the copy. Irisin
   in that state says "You can browse, but not install": close it and open it again.
 - iOS is not a phone here: tweaks that need hardware Carryseed does not have (cellular, Face ID,
