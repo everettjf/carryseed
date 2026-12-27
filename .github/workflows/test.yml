@@ -81,6 +81,8 @@ jobs:
         run: scripts/build.sh
       - name: Host tests
         run: scripts/test-host.sh build
+      - name: Installer service tests
+        run: python3 docker/test_install.py
       - name: ikernel of the base
         env:
           EVENT: ${{ github.event_name }}
@@ -162,6 +164,16 @@ jobs:
           echo "empty root: exit $?"
           sudo dmesg 2>/dev/null | tail -5
           exit 0
+
+  cli:
+    runs-on: xcode-27
+    timeout-minutes: 10
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v7
+      - name: Carryseed command protocol tests
+        run: python3 tools/mac-panel/cli/test_mcp.py
 
   guest-kept:
     runs-on: ubuntu-24.04
