@@ -96,6 +96,7 @@ struct ControlError: Error { let message: String }
 private final class ControlLink: @unchecked Sendable {
     struct Frame {
         let id: Int
+        let source: UUID
         let image: CGImage
         let thumb: [UInt8]  // gray, thumbSide wide, for telling whether a part of the screen changed
         let thumbHeight: Int
@@ -103,6 +104,7 @@ private final class ControlLink: @unchecked Sendable {
     static let thumbWidth = 96
 
     let port: UInt16
+    private let source = UUID()
     private let cond = NSCondition()
     private var fd: Int32 = -1
     private var closed = false
@@ -195,7 +197,7 @@ private final class ControlLink: @unchecked Sendable {
             let (thumb, thumbHeight) = Self.thumb(image)
             cond.lock()
             counter += 1
-            made = Frame(id: counter, image: image, thumb: thumb, thumbHeight: thumbHeight)
+            made = Frame(id: counter, source: source, image: image, thumb: thumb, thumbHeight: thumbHeight)
             cond.unlock()
         }
         cond.lock()
@@ -472,7 +474,7 @@ final class ControlService: @unchecked Sendable {
         userTouched[id] = ProcessInfo.processInfo.systemUptime
         lock.unlock()
     }
-    private var texts: [String: (frame: Int, turn: Int, items: [TextItem])] = [:]
+    private var texts: [String: (source: UUID, frame: Int, turn: Int, items: [TextItem])] = [:]
     private var acting: [String: NSLock] = [:]  // one action at a time on a device, across agents
 
     /// Does `action` with the device to itself. (Each device has a lock of its own: a question to the
@@ -1614,7 +1616,8 @@ final class ControlService: @unchecked Sendable {
     /// The text on a frame, read once a frame.
     private func text(_ device: ControlDevice, _ frame: ControlLink.Frame) -> [TextItem] {
         lock.lock()
-        if let known = texts[device.id], known.frame == frame.id, known.turn == device.turn {
+        if let known = texts[device.id], known.source == frame.source,
+           known.frame == frame.id, known.turn == device.turn {
             lock.unlock()
             return known.items
         }
@@ -1622,7 +1625,7 @@ final class ControlService: @unchecked Sendable {
         let upright = Self.turned(frame.image, turn: device.turn, scale: 1) ?? frame.image
         let items = Self.recognize(upright)
         lock.lock()
-        texts[device.id] = (frame.id, device.turn, items)
+        texts[device.id] = (frame.source, frame.id, device.turn, items)
         lock.unlock()
         return items
     }
