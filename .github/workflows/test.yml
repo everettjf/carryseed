@@ -166,10 +166,8 @@ jobs:
           exit 0
 
   cli:
-    runs-on: xcode-27
+    runs-on: macos-15
     timeout-minutes: 10
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     steps:
       - uses: actions/checkout@v7
       - name: Carryseed command protocol tests
