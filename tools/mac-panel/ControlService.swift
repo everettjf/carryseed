@@ -701,6 +701,9 @@ final class ControlService: @unchecked Sendable {
         defer { lock.unlock() }
         if let link = links[device.id], link.port == port { return link }
         links[device.id]?.close()
+        // Frame numbers start again on a new panel link. An OCR result from the old link
+        // must not be returned for a different picture with the same number.
+        texts.removeValue(forKey: device.id)
         let link = ControlLink(port: port)
         links[device.id] = link
         return link
