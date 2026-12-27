@@ -236,6 +236,41 @@ func TestJBInstallAndRefresh(t *testing.T) {
 	}
 }
 
+func TestJBEssentialAcceptsInstalledIrisin(t *testing.T) {
+	for _, tc := range []struct {
+		name, arch, manager string
+		wantIrisin          bool
+	}{
+		{"rootless", "iphoneos-arm64", "Package: wiki.qaq.irisin\nStatus: install ok installed\nVersion: 5.2.2\n", true},
+		{"roothide", "iphoneos-arm64e", "Package: wiki.qaq.irisin\nStatus: install ok installed\nVersion: 5.2.2\n", true},
+		{"sileo only", "iphoneos-arm64", "Package: org.coolstar.sileo\nStatus: install ok installed\nVersion: 2.5.1\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			status := filepath.Join(t.TempDir(), "status")
+			original := "Package: essential\nStatus: install ok installed\n" +
+				"Depends: bootstrap, org.coolstar.sileo (>= 2.1) | xyz.willy.zebra | cydia | openssh-server\n" +
+				"Pre-Depends: dpkg (>= 1.19.0)\n\n" + tc.manager
+			if err := os.WriteFile(status, []byte(original), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				if err := jbVirtualPackagesFor(status, tc.arch); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got := read(t, status)
+			want := " | openssh-server | wiki.qaq.irisin\n"
+			if strings.Contains(got, want) != tc.wantIrisin || strings.Count(got, want) > 1 {
+				t.Fatalf("essential manager alternatives: %q", got)
+			}
+			if !strings.Contains(got, "Pre-Depends: dpkg (>= 1.19.0)\n") ||
+				!strings.Contains(got, "Package: "+strings.Fields(tc.manager)[1]+"\n") {
+				t.Fatalf("other package metadata changed: %q", got)
+			}
+		})
+	}
+}
+
 // A diversions file of the user's (no final newline) keeps its entries; ours follow.
 func TestJBDivertKeepsExisting(t *testing.T) {
 	jb := t.TempDir()

@@ -48,9 +48,9 @@ var jbInputs = []struct{ name, url, sha256 string }{
 	{"bootstrap-iphoneos-arm64.tar.zst",
 		"https://apt.procurs.us/bootstraps/1900/bootstrap-iphoneos-arm64.tar.zst",
 		"8354c3aa1ecdad8ebc47d9a76dfca6f830a2b757278068bd33b98bf1d638a9cb"},
-	{"wiki.qaq.irisin_5.2.1_iphoneos-arm64.deb",
-		"https://github.com/Lakr233/Irisin/releases/download/v5.2.1/wiki.qaq.irisin_5.2.1_iphoneos-arm64.deb",
-		"a9ffad49db64510ec9137a347ec0380f92f2e52568579a604373290072a20343"},
+	{"wiki.qaq.irisin_5.2.2_iphoneos-arm64.deb",
+		"https://github.com/Lakr233/Irisin/releases/download/v5.2.2/wiki.qaq.irisin_5.2.2_iphoneos-arm64.deb",
+		"d018308216dba42ee084eea5a18617efee920c101fa2736b1c53690eb726111c"},
 }
 
 // jbHasApp tells whether the package manager's package left an app in jb's Applications.
@@ -1025,10 +1025,44 @@ func jbVirtualPackagesFor(statusPath, arch string) error {
 		}
 		updated += add.String()
 	}
+	updated = jbAllowIrisinManager(updated)
 	if updated == string(raw) {
 		return nil
 	}
 	return jbWriteAtomic(statusPath, []byte(updated), 0o644)
+}
+
+// Procursus's essential package accepts Sileo, Zebra, Cydia or OpenSSH as its package manager,
+// but not Irisin. Irisin's dependency resolver then refuses every update, including its own.
+// Add the installed Irisin as another choice in that existing alternatives group. Keep the
+// bootstrap's other dependencies and leave devices using another manager alone.
+func jbAllowIrisinManager(status string) string {
+	stanzas := strings.Split(status, "\n\n")
+	haveIrisin := false
+	for _, stanza := range stanzas {
+		if strings.HasPrefix(stanza, "Package: wiki.qaq.irisin\n") &&
+			strings.Contains(stanza+"\n", "\nStatus: install ok installed\n") {
+			haveIrisin = true
+			break
+		}
+	}
+	if !haveIrisin {
+		return status
+	}
+	for i, stanza := range stanzas {
+		if !strings.HasPrefix(stanza, "Package: essential\n") ||
+			!strings.Contains(stanza+"\n", "\nStatus: install ok installed\n") {
+			continue
+		}
+		lines := strings.Split(stanza, "\n")
+		for j, line := range lines {
+			if strings.HasPrefix(line, "Depends: ") && !strings.Contains(line, "wiki.qaq.irisin") {
+				lines[j] = strings.Replace(line, " | openssh-server", " | openssh-server | wiki.qaq.irisin", 1)
+			}
+		}
+		stanzas[i] = strings.Join(lines, "\n")
+	}
+	return strings.Join(stanzas, "\n\n")
 }
 
 // jbTweakLayout makes usr/lib/TweakInject the directory and Library/MobileSubstrate/
