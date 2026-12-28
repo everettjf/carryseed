@@ -86,6 +86,8 @@ completed with full plaintext verification and appeared on the Home Screen. Scri
 showed "Library Unavailable" and crashed; its guest log reported an invalid persona for its
 App Group container. Runestone remained on a blank first screen. The tested versions have
 not passed app runtime acceptance; the older ScriptWidget result above is version-specific.
+An App Store install of iVim 2.55 completed the same verification and opened its Vim buffer
+on iPhone Duo after the notification prompt was dismissed. Editor input was not verified.
 App extensions work: widgets from installed apps appear in the widget gallery and on the Home
 Screen (Weibo's, for one), and an app shares its App Group container and keychain access group
 with its extensions. They keep the entitlements of a signed `.ipa`; an unsigned one gets only
