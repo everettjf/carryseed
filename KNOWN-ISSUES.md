@@ -10,7 +10,7 @@ again on 0.4.0: all 49 open, none crashes, and none takes the Home Screen down (
 opening Contacts restarted iOS).
 
 **Works** (opens to its normal first screen; what needs an account, a SIM or hardware says so):
-App Store (opens, but says "Cannot Connect"; no Apple Account), Books, Calculator, Calendar, Camera (photos from the Mac's camera or a movie; see below),
+App Store (without the optional Apple Account package, opens but says "Cannot Connect"), Books, Calculator, Calendar, Camera (photos from the Mac's camera or a movie; see below),
 Clock, Compass (heading from Settings > Device), Contacts, FaceTime (asks for an Apple Account), Feedback, Files, Find My (asks to
 sign in), Fitness, Freeform, Games (opens; its service needs an account), Health, Home, Magnifier (no camera), Mail (add an account),
 Maps, Messages, Music, News, Notes, Passwords, Phone, Photos, Podcasts, Preview, Reminders, Remote, Safari, Settings, Shortcuts, Stocks, Tips, Translate, TV, Voice Memos, Wallet, Watch,
@@ -385,7 +385,11 @@ Also known:
   with 0.6.9 a device moves its removable system apps once, to where iOS can delete them.
 - There is no GPS: iOS gets its position from the Mac app (this Mac's location, or one you
   type in Settings > Device), as a simulated location. It does not move unless the Mac does.
-- No Apple Account sign-in: App Store purchases, iCloud, FaceTime and iMessage do not work.
+- Apple Account sign-in is not built in. With the separate, optional
+  [`moderntweaks/iauth`](https://github.com/moderntweaks/iauth) package, sign-in and App Store
+  Today/Search browsing worked on a RootHide iPhone Duo in 0.16.7. App Store downloads and
+  purchases, iCloud sync, FaceTime and iMessage have not been verified; see
+  [platform checks](docs/apple-auth-platforms.md).
 - Encrypted App Store apps do not run; install unencrypted `.ipa` files. Since 0.2.9 Carryseed
   says so and does not install them.
 

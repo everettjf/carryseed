@@ -990,6 +990,9 @@ GitHub 现状（2026-12-20）：没有开着的 issue、PR 和讨论；最近 12
     安装服务不在。现在按 XNU 做全（`F_GETNOSIGPIPE`、`SO_NOSIGPIPE`，ABI 测试 `nosigpipe`）。首次安装的 Irisin 换成 5.2.1。
     RootHide 上的误报在 icli 里，已提 owngoal-dev/icli#35。
   - 量过：横屏时重力和加速度本来就跟着转（0.6 起），已知问题里那句是错的，删掉。
+- [x] 0.16.7（build 148）：可选 Apple Account 包的兼容支持、Irisin 5.2.2、CLI 和安装服务检查。
+  RootHide 的 iPhone Duo 上人工登录成功，App Store 的 Today 和 Search 加载成功；系统 App Store
+  迁移到 Data 卷后，前台进程也要加载兼容库。下载和交易未测；其他机型及 rootless 的真实登录未测。
 - [ ] 1.0 稳定版：不加新功能；连续两周没有新的严重问题再发。
 
 **风险和怎么先排除**

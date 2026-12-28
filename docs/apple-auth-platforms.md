@@ -1,19 +1,21 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Apple Account package platform status
 
-This records the no-account checks made for the optional Apple Account package on `main`,
-using the companion `moderntweaks/iauth` fork, package `0.4.3+carryseed3`. It is not a claim that a real Apple Account
-login, iCloud sync, or App Store transaction works.
+This records checks of the optional Apple Account package on `main`, using the companion
+`moderntweaks/iauth` fork. The package is separate from Carryseed and is not included in its
+download. A real Apple Account sign-in and App Store browsing were checked on one RootHide
+iPhone Duo with package `0.4.3+carryseed5`; iCloud sync and App Store downloads or transactions
+have not been checked.
 
 | Device | Package setup | Checked on device |
 | --- | --- | --- |
 | iPhone 14 (`iPhone14,7`, iOS 27.2.1) | Rootless | Package install, cold-boot daemon startup, anisette/Store/KBSYNC/Mescal HTTP 200, AuthKit anisette data, manual sign-in page reached, no `akd` or Settings crash. |
-| iPhone Duo (`iPhone19,4`, iOS 27.2.1) | Rootless and RootHide | The same no-account checks, plus a synthetic NAC signing request on both setups. |
+| iPhone Duo (`iPhone19,4`, iOS 27.2.1) | Rootless and RootHide | The same no-account checks, plus a synthetic NAC signing request on both setups. On RootHide with `0.4.3+carryseed5`, a real account signed in; App Store Today and Search loaded, including after ending and reopening the app. Rootless has not had a real sign-in check. |
 | Other iPhones and iPads | Not checked | The iOS package and Carryseed auth job have no Duo-only model gate; these devices still need package installation and runtime checks. |
 | Apple TV 4K (`AppleTV14,1`, tvOS 27.3) | Not supported | General network checked separately below; authentication package not installed. |
 
-The iPhone 14, Duo, and Apple TV test devices have snapshots from before login or
-the network probe. No credentials were entered during these checks.
+The iPhone 14 and Apple TV checks did not enter account credentials. The RootHide Duo was
+signed in manually; its account data remains on that device and is not part of this repository.
 
 ## Apple TV networking
 

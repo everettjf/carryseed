@@ -506,8 +506,11 @@ To undo less than everything, go back to a [snapshot](#snapshots) instead.
 iOS draws with Metal on your Mac's GPU, and the screen goes straight into the window
 ([details](mac-gpu.md)). Most system apps open and work, Maps included; Weather opens but shows
 no forecasts. Alerts of iOS's own appear when they are due (a timer in Clock); notifications
-an app's server sends (push) were not tested, so do not count on them. There is no Apple Account sign-in, so the App Store, iCloud and
-FaceTime do not connect. The full list is in [KNOWN-ISSUES.md](../KNOWN-ISSUES.md#carryseed-on-the-mac).
+an app's server sends (push) were not tested, so do not count on them. Apple Account sign-in is
+not built in. With a separate optional package, a RootHide iPhone Duo signed in and loaded App
+Store Today and Search; downloads, iCloud sync and FaceTime remain unverified
+([platform checks](apple-auth-platforms.md)). The full list is in
+[KNOWN-ISSUES.md](../KNOWN-ISSUES.md#carryseed-on-the-mac).
 
 ## If something goes wrong
 
