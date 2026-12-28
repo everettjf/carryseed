@@ -244,6 +244,7 @@ private final class StoreModel: ObservableObject {
                 cleanup()
             } catch {
                 if Task.isCancelled { cleanup(); status = "Cancelled."; return }
+                if !canRetryInstall { cleanup() }
                 status = "Couldn’t install \(app.name)"
                 detail = error.localizedDescription
                 progress = nil
