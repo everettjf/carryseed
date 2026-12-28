@@ -418,11 +418,14 @@ On an iPhone or iPad window, choose **Device > Get App from App Store…** to se
 install an app through the optional `ipatool-rs` 0.7.0 or later. Carryseed shows the Homebrew
 commands to install the command-line tool and its desktop app. Sign in through IPATOOL-RS; the
 first sign-in can take a few minutes. Its desktop app also prepares this Mac's existing App Store
-authorization when an IPA needs it. The account and private
+authorization when an IPA needs it. You can close the IPATOOL-RS desktop app after signing in;
+Carryseed calls its command-line tool for searches and downloads. The account and private
 authorization stay on the Mac. Carryseed accepts the prepared IPA only after IPATOOL-RS reports
-complete plaintext verification. Search starts in your Mac's region; change the two-letter region
-code if your Apple Account uses another store. The first version offers free apps only. An installed
-app can still depend on device features Carryseed does not yet provide.
+complete plaintext verification. With a signed-in account, search starts in that account's Store
+region. The region picker also accepts a two-letter code for browsing other catalogs; downloads
+are available only in the account's region. The first version offers free apps only. An installed
+app can still depend on device features Carryseed does not yet provide. The window shows each
+download and installation stage; hover over **Signed in** for account details.
 
 - Drop one or more `.ipa` files onto the window, or choose Device > Install App… (Command-O), or
   open the files with Carryseed from Finder. Several install one after another; the window shows

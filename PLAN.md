@@ -993,6 +993,9 @@ GitHub 现状（2026-12-20）：没有开着的 issue、PR 和讨论；最近 12
 - [x] 0.16.7（build 148）：可选 Apple Account 包的兼容支持、Irisin 5.2.2、CLI 和安装服务检查。
   RootHide 的 iPhone Duo 上人工登录成功，App Store 的 Today 和 Search 加载成功；系统 App Store
   迁移到 Data 卷后，前台进程也要加载兼容库。下载和交易未测；其他机型及 rootless 的真实登录未测。
+- [x] 0.16.8（build 149）：Mac 端 App Store 窗口默认使用账号所属商店区域，可选其他区域搜索，跨区下载会禁用并说明原因；
+  登录状态不直接展示邮箱，安装过程显示账号、下载、IPA 准备和设备安装阶段。搭配 IPATOOL-RS 0.7.0，
+  iPhone Duo 上的免费应用下载、明文验证和安装已实测。系统 App Store 的设备内下载仍待验证。
 - [ ] 1.0 稳定版：不加新功能；连续两周没有新的严重问题再发。
 
 **风险和怎么先排除**
