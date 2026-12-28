@@ -14,6 +14,7 @@ private struct StoreApp: Decodable, Identifiable {
 }
 
 private struct StoreResults: Decodable { let apps: [StoreApp] }
+private struct StoreAccount: Decodable { let name: String; let email: String; let country: String? }
 private struct StoreIntegration: Decodable { let protocolVersion: Int; let version: String
     private enum CodingKeys: String, CodingKey { case protocolVersion = "protocol", version }
 }
@@ -120,6 +121,8 @@ private final class StoreModel: ObservableObject {
     @Published var results: [StoreApp] = []
     @Published var selected: StoreApp?
     @Published var account = ""
+    @Published var accountName = ""
+    @Published var accountCountry = ""
     @Published var status = "Search iPhone apps to get started."
     @Published var detail = ""
     @Published var busy = false
@@ -140,6 +143,21 @@ private final class StoreModel: ObservableObject {
     private var workDirectory: URL?
     private var downloadedIPA: URL?
     private var downloadedAppID: Int64?
+    private var appliedInitialAccountCountry = false
+
+    var canDownloadInBrowseRegion: Bool {
+        !accountCountry.isEmpty && country.trimmingCharacters(in: .whitespacesAndNewlines)
+            .uppercased() == accountCountry
+    }
+
+    var accountRegionMessage: String {
+        if account.isEmpty { return "Sign in to download. Other regions can be searched." }
+        if accountCountry.isEmpty { return "Account region unavailable. Update IPATOOL-RS to download." }
+        if canDownloadInBrowseRegion {
+            return "Your Apple Account downloads from \(accountCountry). Other regions are search-only."
+        }
+        return "Your Apple Account downloads from \(accountCountry) only. \(country.uppercased()) is search-only."
+    }
 
     init(deviceName: String, platform: String, install: @escaping (URL) async -> String?) {
         self.deviceName = deviceName
@@ -151,6 +169,8 @@ private final class StoreModel: ObservableObject {
         guard !busy else { return }
         busy = true
         account = ""
+        accountName = ""
+        accountCountry = ""
         toolInstalled = StoreCommand.executable() != nil
         desktopInstalled = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "dev.ipatool.rust") != nil
         status = "Checking IPATOOL-RS…"
@@ -167,9 +187,15 @@ private final class StoreModel: ObservableObject {
                 status = "IPATOOL-RS \(info.version) is ready."
                 let accountData = try? await command.run(["--format", "json", "auth", "info"])
                 if Task.isCancelled { status = "Cancelled."; return }
-                if let accountData,
-                   let record = try? JSONSerialization.jsonObject(with: accountData) as? [String: Any],
-                   let email = record["email"] as? String { account = email }
+                if let accountData, let record = try? JSONDecoder().decode(StoreAccount.self, from: accountData) {
+                    account = record.email
+                    accountName = record.name
+                    accountCountry = record.country?.uppercased() ?? ""
+                    if !appliedInitialAccountCountry, !accountCountry.isEmpty {
+                        country = accountCountry
+                        appliedInitialAccountCountry = true
+                    }
+                }
             } catch {
                 if Task.isCancelled { status = "Cancelled."; return }
                 toolReady = false
@@ -215,7 +241,7 @@ private final class StoreModel: ObservableObject {
     }
 
     func downloadAndInstall(_ app: StoreApp) {
-        guard !busy, app.price == 0 else { return }
+        guard !busy, app.price == 0, canDownloadInBrowseRegion else { return }
         cleanup()
         busy = true
         installed = false
@@ -272,7 +298,7 @@ private final class StoreModel: ObservableObject {
     }
 
     func retryInstall() {
-        guard let downloadedIPA, !busy else { return }
+        guard let downloadedIPA, !busy, canDownloadInBrowseRegion else { return }
         busy = true
         status = "Installing on \(deviceName)…"
         detail = ""
@@ -324,6 +350,91 @@ private final class StoreModel: ObservableObject {
     }
 }
 
+private struct StoreRegionField: View {
+    @Binding var code: String
+    let isEnabled: Bool
+    @State private var showingChoices = false
+    @State private var filter = ""
+
+    private struct Region: Identifiable {
+        let code: String
+        let name: String
+        var id: String { code }
+    }
+
+    private static let regions: [Region] = {
+        let english = Locale(identifier: "en_US")
+        let codes = Locale.Region.isoRegions.map(\.identifier).filter {
+            $0.count == 2 && $0.unicodeScalars.allSatisfy { CharacterSet.uppercaseLetters.contains($0) }
+        }
+        let priority = ["US", "CN", "GB", "JP", "CA", "AU", "DE", "FR", "KR", "TW", "HK", "SG", "IN", "BR"]
+        let sorted = codes.filter { !priority.contains($0) }.sorted {
+            (english.localizedString(forRegionCode: $0) ?? $0)
+                .localizedStandardCompare(english.localizedString(forRegionCode: $1) ?? $1) == .orderedAscending
+        }
+        return (priority + sorted).map { Region(code: $0, name: english.localizedString(forRegionCode: $0) ?? $0) }
+    }()
+
+    private var matches: [Region] {
+        let term = filter.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !term.isEmpty else { return Self.regions }
+        return Self.regions.filter { $0.code.localizedCaseInsensitiveContains(term)
+            || $0.name.localizedCaseInsensitiveContains(term) }
+    }
+
+    var body: some View {
+        HStack(spacing: 3) {
+            TextField("US", text: $code)
+                .textFieldStyle(.plain)
+                .frame(width: 36)
+                .accessibilityLabel("Browse region code")
+            Button {
+                filter = ""
+                showingChoices = true
+            } label: {
+                Image(systemName: "chevron.down").font(.caption.bold())
+                    .frame(width: 22, height: 20)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Choose browse region")
+            .popover(isPresented: $showingChoices, arrowEdge: .bottom) {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Browse region").font(.headline)
+                    TextField("Find a country or code", text: $filter)
+                        .textFieldStyle(.roundedBorder)
+                    ScrollView {
+                        LazyVStack(spacing: 0) {
+                            ForEach(matches) { region in
+                                Button {
+                                    code = region.code
+                                    showingChoices = false
+                                } label: {
+                                    HStack {
+                                        Text(region.name).lineLimit(1)
+                                        Spacer()
+                                        Text(region.code).foregroundStyle(.secondary)
+                                        if code.uppercased() == region.code {
+                                            Image(systemName: "checkmark").foregroundStyle(.tint)
+                                        }
+                                    }
+                                    .padding(.horizontal, 9).padding(.vertical, 7)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                }
+                .padding(12).frame(width: 280, height: 340)
+            }
+        }
+        .padding(.horizontal, 7).padding(.vertical, 5)
+        .background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
+        .disabled(!isEnabled)
+        .help("Browse another catalog or type a two-letter code. Downloads are limited to your Apple Account's region.")
+    }
+}
+
 private struct AppStoreView: View {
     @ObservedObject var model: StoreModel
     @State private var confirmApp: StoreApp?
@@ -340,8 +451,12 @@ private struct AppStoreView: View {
                         .font(.subheadline).foregroundStyle(.secondary)
                 }
                 Spacer()
-                if !model.account.isEmpty { Label(model.account, systemImage: "person.crop.circle")
-                    .font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+                if !model.account.isEmpty {
+                    Label("Signed in", systemImage: "person.crop.circle.fill")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .help("Name: \(model.accountName)\nEmail: \(model.account)\nAccount region: \(model.accountCountry.isEmpty ? "Unavailable" : model.accountCountry)\nBrowse region: \(model.country.uppercased())")
+                        .accessibilityLabel("App Store account signed in")
+                }
             }.padding(20)
 
             if !model.toolReady {
@@ -365,16 +480,18 @@ private struct AppStoreView: View {
                     Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                     TextField("Search \(model.appFamily) apps", text: $model.query)
                         .textFieldStyle(.plain).onSubmit { model.search() }
-                    Text("Region").font(.caption).foregroundStyle(.secondary)
-                    TextField("US", text: $model.country)
-                        .textFieldStyle(.roundedBorder).frame(width: 48)
+                    Text("Browse region").font(.caption).foregroundStyle(.secondary)
+                    StoreRegionField(code: $model.country, isEnabled: !model.busy)
                         .onChange(of: model.country) { _, _ in model.clearResults() }
-                        .disabled(model.busy)
-                        .help("Two-letter App Store catalog region. Downloads use your account's region.")
                     Button("Search") { model.search() }.disabled(model.busy || model.query.isEmpty)
                 }
                 .padding(12).background(.quaternary.opacity(0.55), in: RoundedRectangle(cornerRadius: 11))
-                .padding(.horizontal, 20).padding(.bottom, 14)
+                .padding(.horizontal, 20).padding(.bottom, 7)
+
+                Label(model.accountRegionMessage, systemImage: "info.circle")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 20).padding(.bottom, 14)
 
                 HStack(spacing: 0) {
                     ScrollView {
@@ -414,7 +531,10 @@ private struct AppStoreView: View {
                             : "Get \(confirmApp?.name ?? "this app")?", isPresented: Binding(
             get: { confirmApp != nil }, set: { if !$0 { confirmApp = nil } })) {
                 Button(model.installedAppID == confirmApp?.id ? "Install Again" : "Get and Install") {
-                    if let app = confirmApp { model.downloadAndInstall(app) }; confirmApp = nil
+                    if let app = confirmApp, model.canDownloadInBrowseRegion {
+                        model.downloadAndInstall(app)
+                    }
+                    confirmApp = nil
                 }
                 Button("Cancel", role: .cancel) { confirmApp = nil }
             } message: {
@@ -447,11 +567,16 @@ private struct AppStoreView: View {
                 Text(app.price == 0 ? "Free app" : "Paid app").font(.subheadline.bold())
                 if app.price == 0 {
                     Button(model.account.isEmpty ? "Sign In to Download"
+                           : !model.canDownloadInBrowseRegion ? "Search Only"
                            : model.installedAppID == app.id ? "Install Again" : "Get and Install") {
                         if model.account.isEmpty { openTool() }
-                        else { confirmApp = app }
+                        else if model.canDownloadInBrowseRegion { confirmApp = app }
                     }
-                        .buttonStyle(.borderedProminent).controlSize(.large).disabled(model.busy)
+                        .buttonStyle(.borderedProminent).controlSize(.large)
+                        .disabled(model.busy || (!model.account.isEmpty && !model.canDownloadInBrowseRegion))
+                    if !model.account.isEmpty && !model.canDownloadInBrowseRegion {
+                        Text(model.accountRegionMessage).font(.caption).foregroundStyle(.secondary)
+                    }
                 } else {
                     Text("Paid purchases are not available here yet.").foregroundStyle(.secondary)
                 }
