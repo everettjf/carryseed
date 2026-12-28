@@ -21,6 +21,28 @@ private struct StoreIntegration: Decodable { let protocolVersion: Int; let versi
 private struct StoreDownload: Decodable { let output: String; let decryptedOutput: String?; let report: String? }
 private struct StoreEvent: Decodable { let event: String; let stage: String; let completed: UInt64; let total: UInt64? }
 
+private enum StoreTransferPhase: Int, CaseIterable, Identifiable {
+    case account, download, prepare, install
+
+    var id: Int { rawValue }
+    var title: String {
+        switch self {
+        case .account: "Account"
+        case .download: "Download"
+        case .prepare: "Prepare"
+        case .install: "Install"
+        }
+    }
+    var symbol: String {
+        switch self {
+        case .account: "person.crop.circle"
+        case .download: "arrow.down.circle"
+        case .prepare: "checkmark.shield"
+        case .install: "iphone.gen3"
+        }
+    }
+}
+
 private enum StoreProblem: LocalizedError {
     case missingTool
     case incompatibleTool
@@ -127,6 +149,9 @@ private final class StoreModel: ObservableObject {
     @Published var detail = ""
     @Published var busy = false
     @Published var progress: Double?
+    @Published var transferPhase: StoreTransferPhase?
+    @Published var transferAppID: Int64?
+    @Published var transferAmount = ""
     @Published var toolReady = false
     @Published var toolInstalled = false
     @Published var desktopInstalled = false
@@ -247,6 +272,9 @@ private final class StoreModel: ObservableObject {
         installed = false
         canRetryInstall = false
         progress = nil
+        transferPhase = .account
+        transferAppID = app.id
+        transferAmount = ""
         detail = ""
         status = "Preparing \(app.name)…"
         task = Task {
@@ -279,7 +307,9 @@ private final class StoreModel: ObservableObject {
                 downloadedAppID = app.id
                 canRetryInstall = true
                 status = "Installing on \(deviceName)…"
+                transferPhase = .install
                 progress = nil
+                transferAmount = ""
                 if let problem = await install(URL(fileURLWithPath: path)) { throw StoreProblem.command(problem) }
                 try Task.checkCancellation()
                 installed = true
@@ -293,6 +323,7 @@ private final class StoreModel: ObservableObject {
                 status = "Couldn’t install \(app.name)"
                 detail = error.localizedDescription
                 progress = nil
+                transferPhase = nil
             }
         }
     }
@@ -301,6 +332,9 @@ private final class StoreModel: ObservableObject {
         guard let downloadedIPA, !busy, canDownloadInBrowseRegion else { return }
         busy = true
         status = "Installing on \(deviceName)…"
+        transferPhase = .install
+        transferAmount = ""
+        progress = nil
         detail = ""
         task = Task {
             defer { busy = false }
@@ -308,6 +342,7 @@ private final class StoreModel: ObservableObject {
                 if Task.isCancelled { cleanup(); status = "Cancelled."; return }
                 status = "Installation failed"
                 detail = problem
+                transferPhase = nil
             } else {
                 if Task.isCancelled { cleanup(); status = "Cancelled."; return }
                 status = "App installed on \(deviceName)."
@@ -323,6 +358,7 @@ private final class StoreModel: ObservableObject {
         command.cancel()
         status = busy ? "Cancelling…" : "Cancelled."
         progress = nil
+        transferPhase = nil
     }
 
     func close() {
@@ -340,13 +376,28 @@ private final class StoreModel: ObservableObject {
     }
 
     private func show(_ event: StoreEvent) {
-        guard busy, !installed else { return }
+        guard busy, !installed, transferPhase != .install else { return }
+        let phase: StoreTransferPhase = switch event.stage {
+        case "Preparing", "Authenticating", "Metadata", "Licensing": .account
+        case "Downloading": .download
+        default: .prepare
+        }
+        if let transferPhase, phase.rawValue < transferPhase.rawValue { return }
+        transferPhase = phase
         let names = ["Preparing": "Preparing", "Authenticating": "Checking account", "Metadata": "Finding version",
                      "Licensing": "Getting free app", "Downloading": "Downloading", "Processing": "Processing IPA",
-                     "Decrypting": "Preparing IPA", "Verifying": "Verifying IPA", "Publishing": "Saving IPA"]
+                     "Decrypting": "Preparing IPA", "Verifying": "Verifying IPA", "Publishing": "Saving IPA",
+                     "Inspecting": "Checking authorization", "Collecting": "Preparing authorization",
+                     "Recovering": "Preparing authorization", "RecoveringOracle": "Preparing authorization",
+                     "ValidatingModel": "Verifying authorization", "BuildingModel": "Preparing authorization"]
         status = (names[event.stage] ?? event.stage) + "…"
         if let total = event.total, total > 0 { progress = min(1, Double(event.completed) / Double(total)) }
         else { progress = nil }
+        if event.stage == "Downloading", let total = event.total, total > 0 {
+            let received = ByteCountFormatter.string(fromByteCount: Int64(clamping: event.completed), countStyle: .file)
+            let size = ByteCountFormatter.string(fromByteCount: Int64(clamping: total), countStyle: .file)
+            transferAmount = "\(received) of \(size)"
+        } else { transferAmount = "" }
     }
 }
 
@@ -435,6 +486,90 @@ private struct StoreRegionField: View {
     }
 }
 
+private struct StoreTransferCard: View {
+    @ObservedObject var model: StoreModel
+    let appName: String
+
+    private var phase: StoreTransferPhase { model.transferPhase ?? .account }
+
+    private var explanation: String {
+        if model.installed { return "Ready to open from the device’s Home Screen." }
+        return switch phase {
+        case .account: "Checking your account and the app license. This can take a few minutes."
+        case .download: "Downloading the app package to this Mac."
+        case .prepare: "Preparing and verifying the app package for your device."
+        case .install: "Sending the verified app to \(model.deviceName)."
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 15) {
+            HStack(spacing: 10) {
+                Image(systemName: model.installed ? "checkmark.circle.fill" : "shippingbox.fill")
+                    .font(.title2).foregroundStyle(model.installed ? Color.green : Color.accentColor)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(model.installed ? "Installed on \(model.deviceName)" : "Getting \(appName)")
+                        .font(.headline).lineLimit(1)
+                    Text(model.status).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }
+
+            HStack(alignment: .top, spacing: 0) {
+                ForEach(StoreTransferPhase.allCases) { step in
+                    VStack(spacing: 5) {
+                        ZStack {
+                            Circle()
+                                .fill(step.rawValue < phase.rawValue || model.installed
+                                      ? Color.green.opacity(0.15)
+                                      : step == phase ? Color.accentColor.opacity(0.16) : Color.secondary.opacity(0.12))
+                                .frame(width: 29, height: 29)
+                            if step == phase && model.busy && !model.installed {
+                                ProgressView().controlSize(.mini)
+                            } else {
+                                Image(systemName: step.rawValue < phase.rawValue || model.installed
+                                      ? "checkmark" : step.symbol)
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(step.rawValue < phase.rawValue || model.installed
+                                                     ? Color.green : step == phase ? Color.accentColor : Color.secondary)
+                            }
+                        }
+                        Text(step.title).font(.caption2)
+                            .foregroundStyle(step == phase && !model.installed ? .primary : .secondary)
+                    }
+                    .frame(maxWidth: .infinity)
+                    if step != .install {
+                        Capsule()
+                            .fill(step.rawValue < phase.rawValue || model.installed
+                                  ? Color.green.opacity(0.65) : Color.secondary.opacity(0.2))
+                            .frame(width: 15, height: 2).padding(.top, 14)
+                    }
+                }
+            }
+
+            if model.busy && !model.installed {
+                if let progress = model.progress {
+                    ProgressView(value: progress).progressViewStyle(.linear)
+                    HStack {
+                        Text(model.transferAmount.isEmpty ? "Current step" : model.transferAmount)
+                        Spacer()
+                        Text("\(Int(progress * 100))%")
+                            .contentTransition(.numericText())
+                    }.font(.caption2).foregroundStyle(.secondary)
+                } else {
+                    ProgressView().progressViewStyle(.linear)
+                }
+            }
+            Text(explanation).font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(17)
+        .background(.quaternary.opacity(0.55), in: RoundedRectangle(cornerRadius: 14))
+        .animation(.easeInOut(duration: 0.25), value: model.transferPhase)
+        .animation(.easeInOut(duration: 0.25), value: model.installed)
+    }
+}
+
 private struct AppStoreView: View {
     @ObservedObject var model: StoreModel
     @State private var confirmApp: StoreApp?
@@ -518,7 +653,9 @@ private struct AppStoreView: View {
             }
             Divider()
             HStack(spacing: 10) {
-                if model.busy { ProgressView().controlSize(.small) }
+                if model.busy && (model.transferPhase == nil || model.installed) {
+                    ProgressView().controlSize(.small)
+                }
                 Text(model.status).font(.subheadline).lineLimit(1)
                 Spacer()
                 if model.busy { Button("Cancel") { model.cancel() } }
@@ -559,50 +696,68 @@ private struct AppStoreView: View {
     }
 
     private var detail: some View {
-        VStack(alignment: .leading, spacing: 18) {
+        Group {
             if let app = model.selected {
-                artwork(app, size: 76)
-                Text(app.name).font(.title.bold())
-                Text("Version \(app.version)  ·  \(app.bundleID)").foregroundStyle(.secondary).textSelection(.enabled)
-                Text(app.price == 0 ? "Free app" : "Paid app").font(.subheadline.bold())
-                if app.price == 0 {
-                    Button(model.account.isEmpty ? "Sign In to Download"
-                           : !model.canDownloadInBrowseRegion ? "Search Only"
-                           : model.installedAppID == app.id ? "Install Again" : "Get and Install") {
-                        if model.account.isEmpty { openTool() }
-                        else if model.canDownloadInBrowseRegion { confirmApp = app }
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 18) {
+                        HStack(alignment: .center, spacing: 15) {
+                            artwork(app, size: 76)
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text(app.name).font(.title.bold())
+                                Text("Version \(app.version)  ·  \(app.bundleID)")
+                                    .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                                Text(app.price == 0 ? "Free app" : "Paid app").font(.caption.bold())
+                            }
+                        }
+                        if model.transferAppID == app.id && model.transferPhase != nil && (model.busy || model.installed) {
+                            StoreTransferCard(model: model, appName: app.name)
+                        }
+                        if app.price == 0 {
+                            Button(model.account.isEmpty ? "Sign In to Download"
+                                   : !model.canDownloadInBrowseRegion ? "Search Only"
+                                   : model.installedAppID == app.id ? "Install Again" : "Get and Install") {
+                                if model.account.isEmpty { openTool() }
+                                else if model.canDownloadInBrowseRegion { confirmApp = app }
+                            }
+                                .buttonStyle(.borderedProminent).controlSize(.large)
+                                .disabled(model.busy || (!model.account.isEmpty && !model.canDownloadInBrowseRegion))
+                                .help(!model.account.isEmpty && !model.canDownloadInBrowseRegion
+                                      ? model.accountRegionMessage : "Download and install on \(model.deviceName).")
+                            if !model.account.isEmpty && !model.canDownloadInBrowseRegion {
+                                Text(model.accountRegionMessage).font(.caption).foregroundStyle(.secondary)
+                            }
+                        } else {
+                            Text("Paid purchases are not available here yet.").foregroundStyle(.secondary)
+                        }
+                        Divider()
+                        Text("IPATOOL-RS downloads and prepares the IPA on this Mac. Carryseed then installs it on \(model.deviceName).")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if !model.detail.isEmpty && !model.installed {
+                            Text(model.detail).font(.subheadline).foregroundStyle(.red)
+                                .textSelection(.enabled)
+                        }
+                        if model.canRetryInstall && !model.busy {
+                            Button("Retry Installation") { model.retryInstall() }
+                                .disabled(!model.canDownloadInBrowseRegion)
+                                .help(model.canDownloadInBrowseRegion ? "Retry installation on \(model.deviceName)."
+                                      : model.accountRegionMessage)
+                        }
+                        Button("Open IPATOOL-RS for account or Mac authorization setup") {
+                            openTool()
+                        }.buttonStyle(.link).font(.caption)
                     }
-                        .buttonStyle(.borderedProminent).controlSize(.large)
-                        .disabled(model.busy || (!model.account.isEmpty && !model.canDownloadInBrowseRegion))
-                    if !model.account.isEmpty && !model.canDownloadInBrowseRegion {
-                        Text(model.accountRegionMessage).font(.caption).foregroundStyle(.secondary)
-                    }
-                } else {
-                    Text("Paid purchases are not available here yet.").foregroundStyle(.secondary)
+                    .padding(25).frame(maxWidth: .infinity, alignment: .topLeading)
                 }
-                Divider()
-                Text("IPATOOL-RS downloads and prepares the IPA on this Mac. Carryseed then installs it on \(model.deviceName).")
-                    .font(.subheadline).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                if model.progress != nil { ProgressView(value: model.progress) }
-                if !model.detail.isEmpty {
-                    Text(model.detail).font(.subheadline).foregroundStyle(model.installed ? Color.secondary : Color.red)
-                        .textSelection(.enabled)
-                }
-                if model.canRetryInstall && !model.busy {
-                    Button("Retry Installation") { model.retryInstall() }
-                }
-                Button("Open IPATOOL-RS for account or Mac authorization setup") {
-                    openTool()
-                }.font(.caption)
-                Spacer()
             } else {
-                Spacer()
-                ContentUnavailableView("Search for an app", systemImage: "magnifyingglass",
-                                       description: Text("Choose a result to see details and install it."))
-                Spacer()
+                VStack {
+                    Spacer()
+                    ContentUnavailableView("Search for an app", systemImage: "magnifyingglass",
+                                           description: Text("Choose a result to see details and install it."))
+                    Spacer()
+                }
             }
-        }.padding(25).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }.frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private func installCommand(_ command: String) -> some View {
