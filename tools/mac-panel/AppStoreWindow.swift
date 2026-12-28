@@ -4,13 +4,44 @@
 import AppKit
 import SwiftUI
 
-private struct StoreApp: Decodable, Identifiable {
+struct StoreApp: Decodable, Identifiable {
     let id: Int64
     let bundleID: String
     let name: String
     let version: String
     let price: Double
     let artworkURL: String?
+}
+
+struct StoreMeter {
+    private var samples: [(time: TimeInterval, bytes: UInt64)] = []
+
+    mutating func update(_ bytes: UInt64, total: UInt64?, now: TimeInterval) -> String {
+        if let last = samples.last, bytes < last.bytes { samples.removeAll() }
+        samples.append((now, bytes))
+        while samples.count > 2 && now - samples[1].time > 4 { samples.removeFirst() }
+        guard let first = samples.first, now - first.time >= 0.5, bytes > first.bytes else { return "" }
+        let rate = Double(bytes - first.bytes) / (now - first.time)
+        let speed = ByteCountFormatter.string(fromByteCount: Int64(clamping: UInt64(min(rate, 1e18))), countStyle: .file) + "/s"
+        guard let total, total > bytes else { return speed }
+        let seconds = ceil(Double(total - bytes) / rate)
+        guard seconds < 86400 else { return speed }
+        let remaining = seconds < 60 ? "\(Int(seconds)) sec" : "\(Int(ceil(seconds / 60))) min"
+        return "\(speed)  ·  About \(remaining) left"
+    }
+}
+
+extension StoreApp {
+    func action(installed: String?) -> String {
+        guard let installed else { return "Get and Install" }
+        let numeric = { (v: String) in
+            !v.isEmpty && v.components(separatedBy: ".").allSatisfy { UInt64($0) != nil }
+        }
+        if numeric(installed), numeric(version), installed.compare(version, options: .numeric) == .orderedAscending {
+            return "Update"
+        }
+        return "Reinstall"
+    }
 }
 
 private struct StoreResults: Decodable { let apps: [StoreApp] }
@@ -21,7 +52,7 @@ private struct StoreIntegration: Decodable { let protocolVersion: Int; let versi
 private struct StoreDownload: Decodable { let output: String; let decryptedOutput: String?; let report: String? }
 private struct StoreEvent: Decodable { let event: String; let stage: String; let completed: UInt64; let total: UInt64? }
 
-private enum StoreTransferPhase: Int, CaseIterable, Identifiable {
+enum StoreTransferPhase: Int, CaseIterable, Identifiable {
     case account, download, prepare, install
 
     var id: Int { rawValue }
@@ -49,6 +80,22 @@ private enum StoreProblem: LocalizedError {
     case command(String)
     case badResponse
 
+    // Never expose subprocess stderr, which can contain account names or signed URLs.
+    static func guidance(_ raw: String) -> String {
+        let text = raw.lowercased()
+        if ["no space", "disk full", "os error 28", "not enough space"].contains(where: text.contains) {
+            return "Free up storage on this Mac, then try again."
+        }
+        if ["not signed", "sign in", "login", "unauthorized", "session", "authentication", "401"].contains(where: text.contains) {
+            return "Sign in again with IPATOOL-RS, then click Refresh."
+        }
+        if ["network", "timed out", "connect", "dns", "request", "offline"].contains(where: text.contains) {
+            return "Check your internet connection and try again."
+        }
+        if text.contains("not found") { return "This app may be unavailable in the selected region." }
+        return "Check your account and Mac authorization in IPATOOL-RS, then try again."
+    }
+
     var errorDescription: String? {
         switch self {
         case .missingTool: "Install IPATOOL-RS to search and download App Store apps."
@@ -65,8 +112,8 @@ private final class StoreCommand {
     private(set) var process: Process?
 
     static func executable() -> URL? {
-        if let override = ProcessInfo.processInfo.environment["CARRYSEED_IPATOOL"],
-           override.hasPrefix("/"), FileManager.default.isExecutableFile(atPath: override) {
+        if let override = ProcessInfo.processInfo.environment["CARRYSEED_IPATOOL"], !override.isEmpty {
+            guard override.hasPrefix("/"), FileManager.default.isExecutableFile(atPath: override) else { return nil }
             return URL(fileURLWithPath: override)
         }
         let path = ProcessInfo.processInfo.environment["PATH"] ?? ""
@@ -78,6 +125,7 @@ private final class StoreCommand {
     func cancel() { if process?.isRunning == true { process?.terminate() } }
 
     func run(_ arguments: [String], onEvent: @escaping @MainActor (StoreEvent) -> Void = { _ in }) async throws -> Data {
+        try Task.checkCancellation()
         guard let executable = Self.executable() else { throw StoreProblem.missingTool }
         let child = Process()
         child.executableURL = executable
@@ -95,13 +143,16 @@ private final class StoreCommand {
             group.enter()
             DispatchQueue.global(qos: .userInitiated).async {
                 var pending = Data()
-                while let chunk = try? err.fileHandleForReading.read(upToCount: 4096), !chunk.isEmpty {
+                // Read each pipe write promptly, even when the event stream is smaller than 4 KB.
+                while true {
+                    let chunk = err.fileHandleForReading.availableData
+                    if chunk.isEmpty { break }
                     pending.append(chunk)
                     while let newline = pending.firstIndex(of: 10) {
                         let line = Data(pending[..<newline])
                         pending.removeSubrange(...newline)
                         if let event = try? JSONDecoder().decode(StoreEvent.self, from: line), event.event == "progress" {
-                            Task { @MainActor in onEvent(event) }
+                            DispatchQueue.main.async { onEvent(event) }
                         } else { message.add(line) }
                     }
                     if pending.count > 16_384 { pending.removeFirst(pending.count - 16_384) }
@@ -119,7 +170,7 @@ private final class StoreCommand {
         process = nil
         guard result.2 == 0 else {
             let detail = result.1.trimmingCharacters(in: .whitespacesAndNewlines)
-            throw StoreProblem.command(detail.isEmpty ? "IPATOOL-RS stopped before finishing." : detail)
+            throw StoreProblem.command(StoreProblem.guidance(detail))
         }
         return result.0
     }
@@ -137,7 +188,7 @@ private final class StoreErrorBuffer: @unchecked Sendable {
 }
 
 @MainActor
-private final class StoreModel: ObservableObject {
+final class StoreModel: ObservableObject {
     @Published var query = ""
     @Published var country = Locale.current.region?.identifier ?? "US"
     @Published var results: [StoreApp] = []
@@ -156,12 +207,19 @@ private final class StoreModel: ObservableObject {
     @Published var toolInstalled = false
     @Published var desktopInstalled = false
     @Published var installed = false
-    @Published var installedAppID: Int64?
-    @Published var canRetryInstall = false
+    var canRetryInstall: Bool { downloadedIPA != nil }
 
     let deviceName: String
     let platform: String
     var appFamily: String { platform == "ipad" ? "iPad" : "iPhone" }
+    private let versions: () async -> [String: String]?
+    private let launch: (String) async -> Bool
+    @Published var installedVersions: [String: String] = [:]
+    @Published var opening = false
+    @Published var transferRate = ""
+    private var meter = StoreMeter()
+    private var retryAccount = ""
+    private var retryRegion = ""
     private let install: (URL) async -> String?
     private let command = StoreCommand()
     private var task: Task<Void, Never>?
@@ -171,7 +229,7 @@ private final class StoreModel: ObservableObject {
     private var appliedInitialAccountCountry = false
 
     var canDownloadInBrowseRegion: Bool {
-        !accountCountry.isEmpty && country.trimmingCharacters(in: .whitespacesAndNewlines)
+        !account.isEmpty && !accountCountry.isEmpty && country.trimmingCharacters(in: .whitespacesAndNewlines)
             .uppercased() == accountCountry
     }
 
@@ -184,15 +242,20 @@ private final class StoreModel: ObservableObject {
         return "Your Apple Account downloads from \(accountCountry) only. \(country.uppercased()) is search-only."
     }
 
-    init(deviceName: String, platform: String, install: @escaping (URL) async -> String?) {
+    init(deviceName: String, platform: String,
+         versions: @escaping () async -> [String: String]?, launch: @escaping (String) async -> Bool,
+         install: @escaping (URL) async -> String?) {
         self.deviceName = deviceName
         self.platform = platform
+        self.versions = versions
+        self.launch = launch
         self.install = install
     }
 
     func refresh() {
         guard !busy else { return }
         busy = true
+        clearResults()
         account = ""
         accountName = ""
         accountCountry = ""
@@ -209,9 +272,10 @@ private final class StoreModel: ObservableObject {
                 else { throw toolInstalled ? StoreProblem.incompatibleTool : StoreProblem.missingTool }
                 guard info.protocolVersion == 1 else { throw StoreProblem.incompatibleTool }
                 toolReady = true
-                status = "IPATOOL-RS \(info.version) is ready."
+                status = "Checking your account…"
                 let accountData = try? await command.run(["--format", "json", "auth", "info"])
                 if Task.isCancelled { status = "Cancelled."; return }
+                status = "IPATOOL-RS \(info.version) is ready."
                 if let accountData, let record = try? JSONDecoder().decode(StoreAccount.self, from: accountData) {
                     account = record.email
                     accountName = record.name
@@ -229,36 +293,83 @@ private final class StoreModel: ObservableObject {
         }
     }
 
+    func openApp(_ app: StoreApp) {
+        guard !busy, installedVersions[app.bundleID] != nil else { return }
+        busy = true
+        opening = true
+        detail = ""
+        status = "Opening \(app.name)…"
+        task = Task {
+            defer { busy = false; opening = false }
+            if await launch(app.bundleID) {
+                status = "Opened \(app.name) on \(deviceName)."
+            } else {
+                status = "Couldn’t open \(app.name). Check the device and try Open App again."
+                if let list = await versions() { installedVersions = list }
+            }
+        }
+    }
+
+    func action(_ app: StoreApp) -> String {
+        if transferAppID == app.id && !installed && !canRetryInstall && !detail.isEmpty { return "Retry Download" }
+        return app.action(installed: installedVersions[app.bundleID])
+    }
+
     func search() {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !term.isEmpty, !busy else { return }
+        clearResults()
         let region = country.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-        guard region.count == 2, region.unicodeScalars.allSatisfy(CharacterSet.letters.contains) else {
+        guard region.utf8.count == 2, region.allSatisfy({ $0.isASCII && $0.isLetter }) else {
             status = "Enter a two-letter App Store region, such as US or GB."
             return
         }
+        var arguments = ["integration-search", term, "--platform", platform, "--country", region, "--limit", "30"]
+        let lookup = term.contains("://")
+        if lookup {
+            guard let url = URL(string: term), url.scheme?.lowercased() == "https",
+                  url.host?.lowercased() == "apps.apple.com", url.pathComponents.contains("app"),
+                  let last = url.pathComponents.last, last.hasPrefix("id"),
+                  let id = Int64(last.dropFirst(2)), id > 0 else {
+                status = "Paste an https://apps.apple.com link or search by name."
+                return
+            }
+            // Keep the selected storefront. Never forward tracking parameters or an arbitrary URL.
+            query = "https://apps.apple.com/app/id\(id)"
+            arguments = ["--format", "json", "lookup", "--app-id", String(id), "--platform", platform, "--country", region]
+        }
         busy = true
         status = "Searching the App Store…"
-        detail = ""
         task = Task {
             defer { busy = false }
             do {
-                let data = try await command.run(["integration-search", term,
-                                                  "--platform", platform, "--country", region, "--limit", "30"])
+                let data = try await command.run(arguments)
+                let list = await versions()
                 try Task.checkCancellation()
-                let found = try JSONDecoder().decode(StoreResults.self, from: data)
+                installedVersions = list ?? [:]
+                let decoder = JSONDecoder()
+                let found = try lookup ? StoreResults(apps: [decoder.decode(StoreApp.self, from: data)])
+                                       : decoder.decode(StoreResults.self, from: data)
                 results = found.apps
                 selected = found.apps.first
-                status = found.apps.isEmpty ? "No matching apps found in \(region)." : "\(found.apps.count) apps found in \(region)."
+                switch found.apps.count {
+                case 0: status = "No matching apps found in \(region)."
+                case 1: status = "1 app found in \(region)."
+                default: status = "\(found.apps.count) apps found in \(region)."
+                }
             } catch {
                 if Task.isCancelled { status = "Cancelled."; return }
-                status = "Search failed"
-                detail = error.localizedDescription
+                status = "Search failed. " + error.localizedDescription
             }
         }
     }
 
     func clearResults() {
+        cleanup()
+        installed = false
+        transferAppID = nil
+        transferPhase = nil
+        detail = ""
         results = []
         selected = nil
         let region = country.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
@@ -266,13 +377,14 @@ private final class StoreModel: ObservableObject {
     }
 
     func downloadAndInstall(_ app: StoreApp) {
-        guard !busy, app.price == 0, canDownloadInBrowseRegion else { return }
+        guard !busy, selected?.id == app.id, app.price == 0, canDownloadInBrowseRegion else { return }
         cleanup()
         busy = true
         installed = false
-        canRetryInstall = false
         progress = nil
         transferPhase = .account
+        meter = StoreMeter()
+        transferRate = ""
         transferAppID = app.id
         transferAmount = ""
         detail = ""
@@ -305,23 +417,15 @@ private final class StoreModel: ObservableObject {
                 }
                 downloadedIPA = URL(fileURLWithPath: path)
                 downloadedAppID = app.id
-                canRetryInstall = true
-                status = "Installing on \(deviceName)…"
-                transferPhase = .install
-                progress = nil
-                transferAmount = ""
-                if let problem = await install(URL(fileURLWithPath: path)) { throw StoreProblem.command(problem) }
-                try Task.checkCancellation()
-                installed = true
-                installedAppID = app.id
-                status = "\(app.name) is installed on \(deviceName)."
-                detail = "You can open it from the device’s Home Screen."
-                cleanup()
+                retryAccount = account
+                retryRegion = accountCountry
+                await installPrepared(app)
             } catch {
                 if Task.isCancelled { cleanup(); status = "Cancelled."; return }
-                if !canRetryInstall { cleanup() }
-                status = "Couldn’t install \(app.name)"
-                detail = error.localizedDescription
+                cleanup()
+                status = "Couldn’t download or prepare \(app.name)"
+                detail = (error as NSError).code == NSFileWriteOutOfSpaceError
+                    ? "Free up storage on this Mac and try again." : error.localizedDescription
                 progress = nil
                 transferPhase = nil
             }
@@ -329,28 +433,35 @@ private final class StoreModel: ObservableObject {
     }
 
     func retryInstall() {
-        guard let downloadedIPA, !busy, canDownloadInBrowseRegion else { return }
+        guard let app = selected, downloadedAppID == app.id, retryAccount == account,
+              retryRegion == accountCountry, !busy, canDownloadInBrowseRegion else { return }
         busy = true
+        task = Task {
+            defer { busy = false }
+            await installPrepared(app)
+        }
+    }
+
+    private func installPrepared(_ app: StoreApp) async {
+        guard let downloadedIPA else { return }
         status = "Installing on \(deviceName)…"
         transferPhase = .install
         transferAmount = ""
+        transferRate = ""
         progress = nil
         detail = ""
-        task = Task {
-            defer { busy = false }
-            if let problem = await install(downloadedIPA) {
-                if Task.isCancelled { cleanup(); status = "Cancelled."; return }
-                status = "Installation failed"
-                detail = problem
-                transferPhase = nil
-            } else {
-                if Task.isCancelled { cleanup(); status = "Cancelled."; return }
-                status = "App installed on \(deviceName)."
-                installed = true
-                installedAppID = downloadedAppID
-                cleanup()
-            }
+        let problem = await install(downloadedIPA)
+        if Task.isCancelled { cleanup(); status = "Cancelled."; return }
+        if let problem {
+            status = "Installation failed"
+            detail = problem
+            transferPhase = nil
+            return
         }
+        installed = true
+        installedVersions[app.bundleID] = (await versions())?[app.bundleID] ?? app.version
+        status = "\(app.name) is installed on \(deviceName)."
+        cleanup()
     }
 
     func cancel() {
@@ -362,9 +473,8 @@ private final class StoreModel: ObservableObject {
     }
 
     func close() {
-        let wasBusy = busy
         cancel()
-        if !wasBusy { cleanup() }
+        if !busy || opening { cleanup() }
     }
 
     private func cleanup() {
@@ -372,11 +482,12 @@ private final class StoreModel: ObservableObject {
         workDirectory = nil
         downloadedIPA = nil
         downloadedAppID = nil
-        canRetryInstall = false
+        retryAccount = ""
+        retryRegion = ""
     }
 
     private func show(_ event: StoreEvent) {
-        guard busy, !installed, transferPhase != .install else { return }
+        guard busy, !installed, transferPhase != nil, transferPhase != .install else { return }
         let phase: StoreTransferPhase = switch event.stage {
         case "Preparing", "Authenticating", "Metadata", "Licensing": .account
         case "Downloading": .download
@@ -393,10 +504,14 @@ private final class StoreModel: ObservableObject {
         status = (names[event.stage] ?? event.stage) + "…"
         if let total = event.total, total > 0 { progress = min(1, Double(event.completed) / Double(total)) }
         else { progress = nil }
-        if event.stage == "Downloading", let total = event.total, total > 0 {
+        transferRate = ""
+        if phase == .download {
+            transferRate = meter.update(event.completed, total: event.total, now: ProcessInfo.processInfo.systemUptime)
             let received = ByteCountFormatter.string(fromByteCount: Int64(clamping: event.completed), countStyle: .file)
-            let size = ByteCountFormatter.string(fromByteCount: Int64(clamping: total), countStyle: .file)
-            transferAmount = "\(received) of \(size)"
+            transferAmount = received
+            if let total = event.total, total > 0 {
+                transferAmount += " of " + ByteCountFormatter.string(fromByteCount: Int64(clamping: total), countStyle: .file)
+            }
         } else { transferAmount = "" }
     }
 }
@@ -493,7 +608,7 @@ private struct StoreTransferCard: View {
     private var phase: StoreTransferPhase { model.transferPhase ?? .account }
 
     private var explanation: String {
-        if model.installed { return "Ready to open from the device’s Home Screen." }
+        if model.installed { return "Choose Open App or launch from the Home Screen." }
         return switch phase {
         case .account: "Checking your account and the app license. This can take a few minutes."
         case .download: "Downloading the app package to this Mac."
@@ -547,7 +662,7 @@ private struct StoreTransferCard: View {
                 }
             }
 
-            if model.busy && !model.installed {
+            if model.busy && !model.installed && !model.opening {
                 if let progress = model.progress {
                     ProgressView(value: progress).progressViewStyle(.linear)
                     HStack {
@@ -559,6 +674,10 @@ private struct StoreTransferCard: View {
                 } else {
                     ProgressView().progressViewStyle(.linear)
                 }
+            }
+            if phase == .download && model.busy {
+                if model.progress == nil { Text(model.transferAmount).font(.caption) }
+                if !model.transferRate.isEmpty { Text(model.transferRate).font(.caption.monospacedDigit()) }
             }
             Text(explanation).font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -603,7 +722,7 @@ private struct AppStoreView: View {
                         VStack(alignment: .leading, spacing: 3) {
                             Text("Sign in with IPATOOL-RS before downloading. You can search without an account.")
                                 .font(.subheadline)
-                            Text("First sign-in may take a few minutes. Keep IPATOOL-RS open, then check your account here.")
+                            Text("First sign-in may take a few minutes. Keep IPATOOL-RS open until sign-in finishes, then click Check Account.")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                         Spacer()
@@ -613,8 +732,8 @@ private struct AppStoreView: View {
                 }
                 HStack(spacing: 10) {
                     Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                    TextField("Search \(model.appFamily) apps", text: $model.query)
-                        .textFieldStyle(.plain).onSubmit { model.search() }
+                    TextField("Search apps or paste an App Store link", text: $model.query)
+                        .textFieldStyle(.plain).disabled(model.busy).onSubmit { model.search() }
                     Text("Browse region").font(.caption).foregroundStyle(.secondary)
                     StoreRegionField(code: $model.country, isEnabled: !model.busy)
                         .onChange(of: model.country) { _, _ in model.clearResults() }
@@ -646,7 +765,7 @@ private struct AppStoreView: View {
                                 }.buttonStyle(.plain)
                             }
                         }.padding(10)
-                    }.frame(minWidth: 290, maxWidth: 350)
+                    }.disabled(model.busy).frame(minWidth: 290, maxWidth: 350)
                     Divider()
                     detail
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -656,29 +775,25 @@ private struct AppStoreView: View {
                 if model.busy && (model.transferPhase == nil || model.installed) {
                     ProgressView().controlSize(.small)
                 }
-                Text(model.status).font(.subheadline).lineLimit(1)
+                Text(model.status).font(.subheadline).lineLimit(2).help(model.status)
                 Spacer()
-                if model.busy { Button("Cancel") { model.cancel() } }
+                if model.busy {
+                    if !model.opening && model.transferPhase != .install { Button("Cancel") { model.cancel() } }
+                }
                 else { Button("Refresh") { model.refresh() }.disabled(!model.toolReady) }
             }.padding(.horizontal, 20).padding(.vertical, 12)
         }
         .frame(minWidth: 760, minHeight: 540)
-        .confirmationDialog(model.installedAppID == confirmApp?.id
-                            ? "Install \(confirmApp?.name ?? "this app") again?"
-                            : "Get \(confirmApp?.name ?? "this app")?", isPresented: Binding(
-            get: { confirmApp != nil }, set: { if !$0 { confirmApp = nil } })) {
-                Button(model.installedAppID == confirmApp?.id ? "Install Again" : "Get and Install") {
-                    if let app = confirmApp, model.canDownloadInBrowseRegion {
-                        model.downloadAndInstall(app)
-                    }
-                    confirmApp = nil
-                }
-                Button("Cancel", role: .cancel) { confirmApp = nil }
-            } message: {
-                Text(model.installedAppID == confirmApp?.id
-                     ? "Carryseed will reinstall the app and keep its existing data."
-                     : "This may add a free app license to your Apple Account.")
-            }
+        .confirmationDialog(confirmApp.map { "\(model.action($0)) \($0.name)?" } ?? "Install app?",
+                            isPresented: Binding(get: { confirmApp != nil }, set: { if !$0 { confirmApp = nil } }),
+                            presenting: confirmApp) { app in
+            Button(model.action(app)) { model.downloadAndInstall(app) }
+            Button("Cancel", role: .cancel) {}
+        } message: { app in
+            Text(model.installedVersions[app.bundleID] == nil
+                 ? "This may add a free app license to your Apple Account."
+                 : "Carryseed will replace this app on \(model.deviceName) and keep its data.")
+        }
     }
 
     private var setup: some View {
@@ -691,7 +806,7 @@ private struct AppStoreView: View {
             Text("For first-time sign-in and Mac authorization setup, also use its desktop app:")
                 .font(.subheadline).foregroundStyle(.secondary)
             installCommand(model.desktopInstalled ? "brew upgrade --cask everettjf/tap/ipatool-rs-gui" : "brew install --cask everettjf/tap/ipatool-rs-gui")
-            Button("Check Again") { model.refresh() }.buttonStyle(.borderedProminent)
+            Button("Check Again") { model.refresh() }.disabled(model.busy).buttonStyle(.borderedProminent)
         }.padding(30).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
@@ -712,10 +827,18 @@ private struct AppStoreView: View {
                         if model.transferAppID == app.id && model.transferPhase != nil && (model.busy || model.installed) {
                             StoreTransferCard(model: model, appName: app.name)
                         }
+                        if let version = model.installedVersions[app.bundleID] {
+                            HStack {
+                                Button("Open App") { model.openApp(app) }
+                                    .buttonStyle(.borderedProminent).controlSize(.large).disabled(model.busy)
+                                Text(version.isEmpty ? "Installed" : "Installed · \(version)")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
                         if app.price == 0 {
                             Button(model.account.isEmpty ? "Sign In to Download"
                                    : !model.canDownloadInBrowseRegion ? "Search Only"
-                                   : model.installedAppID == app.id ? "Install Again" : "Get and Install") {
+                                   : model.action(app)) {
                                 if model.account.isEmpty { openTool() }
                                 else if model.canDownloadInBrowseRegion { confirmApp = app }
                             }
@@ -733,11 +856,11 @@ private struct AppStoreView: View {
                         Text("IPATOOL-RS downloads and prepares the IPA on this Mac. Carryseed then installs it on \(model.deviceName).")
                             .font(.subheadline).foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
-                        if !model.detail.isEmpty && !model.installed {
+                        if !model.detail.isEmpty && !model.installed && model.transferAppID == app.id {
                             Text(model.detail).font(.subheadline).foregroundStyle(.red)
                                 .textSelection(.enabled)
                         }
-                        if model.canRetryInstall && !model.busy {
+                        if model.canRetryInstall && model.transferAppID == app.id && !model.busy {
                             Button("Retry Installation") { model.retryInstall() }
                                 .disabled(!model.canDownloadInBrowseRegion)
                                 .help(model.canDownloadInBrowseRegion ? "Retry installation on \(model.deviceName)."
@@ -798,14 +921,18 @@ private struct AppStoreView: View {
 @MainActor
 final class AppStoreWindow: NSObject, NSWindowDelegate {
     private static var shown: [String: AppStoreWindow] = [:]
+    static func close(deviceID: String) { shown[deviceID]?.window.close() }
+
     static func open(deviceID: String, deviceName: String, platform: String,
+                     versions: @escaping () async -> [String: String]?, launch: @escaping (String) async -> Bool,
                      install: @escaping (URL) async -> String?) {
         if let existing = shown[deviceID] {
             existing.window.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
             return
         }
-        let panel = AppStoreWindow(deviceID: deviceID, deviceName: deviceName, platform: platform, install: install)
+        let panel = AppStoreWindow(deviceID: deviceID, deviceName: deviceName, platform: platform,
+                           versions: versions, launch: launch, install: install)
         shown[deviceID] = panel
         panel.window.center()
         panel.window.makeKeyAndOrderFront(nil)
@@ -818,9 +945,11 @@ final class AppStoreWindow: NSObject, NSWindowDelegate {
     private let window: NSWindow
 
     private init(deviceID: String, deviceName: String, platform: String,
+                 versions: @escaping () async -> [String: String]?, launch: @escaping (String) async -> Bool,
                  install: @escaping (URL) async -> String?) {
         self.deviceID = deviceID
-        model = StoreModel(deviceName: deviceName, platform: platform, install: install)
+        model = StoreModel(deviceName: deviceName, platform: platform,
+                           versions: versions, launch: launch, install: install)
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 880, height: 600),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable],
                           backing: .buffered, defer: false)
