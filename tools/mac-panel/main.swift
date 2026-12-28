@@ -3812,6 +3812,7 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
     private var showHUD = false
     weak var settings: Settings?
     private var installTask: Task<Void, Never>?
+    private var storeInstallTask: Task<String?, Never>?
     private var removalWatch: Task<Void, Never>?
     private var safeModeWatch: Task<Void, Never>?
     private let hostDisplay = HostDisplay()
@@ -4268,6 +4269,7 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
         removalWatch?.cancel()
         hideStatus?.cancel()
         installTask?.cancel()
+        storeInstallTask?.cancel()
         installQueue.removeAll()
         safeModeWatch?.cancel()
         location.stop()
@@ -4891,6 +4893,26 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
         }
     }
 
+    @objc func browseAppStore() {
+        guard vm.device.model.supportsAppInstall,
+              [.phone, .pad].contains(vm.device.model.family) else { return }
+        AppStoreWindow.open(deviceID: vm.device.id, deviceName: vm.device.name,
+                            platform: vm.device.model.family == .pad ? "ipad" : "iphone") { [weak self] file in
+            guard let self, !self.closing else { return "The device window is closed." }
+            await self.installTask?.value
+            if let prior = self.storeInstallTask { _ = await prior.value }
+            let job = Task { [self] in
+                let failure = await self.installOne(file)
+                await self.refreshInstalledApps()
+                return failure
+            }
+            self.storeInstallTask = job
+            let failure = await job.value
+            self.storeInstallTask = nil
+            return failure
+        }
+    }
+
     private func showInstall(_ message: String) {
         guard view.installStatus.isHidden || view.installStatus.label.stringValue != message else { return }
         fputs("Install: \(message)\n", stderr)
@@ -4961,6 +4983,7 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
         installFailures = []
         hideStatus?.cancel()
         installTask = Task {
+            if let storeInstallTask { _ = await storeInstallTask.value }
             while !installQueue.isEmpty && !Task.isCancelled {
                 let file = installQueue.removeFirst()
                 installBatch += 1
@@ -5068,6 +5091,9 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
         guard menu === appsMenu else { return }
         menu.removeAllItems()
         menu.addItem(withTitle: "Install App…", action: #selector(chooseApp), keyEquivalent: "").target = self
+        if [.phone, .pad].contains(vm.device.model.family) {
+            menu.addItem(withTitle: "Get App from App Store…", action: #selector(browseAppStore), keyEquivalent: "").target = self
+        }
         menu.addItem(.separator())
         if installedApps.isEmpty {
             menu.addItem(withTitle: vm.webPanelURL == nil ? "\(vm.device.model.os) Is Not Running" : "No Apps Installed",
@@ -5199,6 +5225,8 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
             item.isHidden = vm.device.model.family != .tv
             return vm.device.model.family == .tv
         case #selector(chooseApp): return vm.device.model.supportsAppInstall
+        case #selector(browseAppStore):
+            return vm.device.model.supportsAppInstall && [.phone, .pad].contains(vm.device.model.family)
         case #selector(showSnapshots(_:)): return vm.device.installed
         case #selector(showFiles(_:)): return vm.device.installed && vm.webPanelURL != nil
         case #selector(restartSpringBoard): return vm.device.model.capabilities.packages && vm.webPanelURL != nil
@@ -5237,6 +5265,7 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
         Command(title: "Volume Up", symbol: "speaker.plus", key: "\u{f700}", action: #selector(pressButton(_:)), tag: 0xe9),
         Command(title: "Screenshot", symbol: "camera", key: "s", action: #selector(screenshot), tag: 0),
         Command(title: "Install App…", symbol: "square.and.arrow.down", key: "o", action: #selector(chooseApp), tag: 0),
+        Command(title: "Get App from App Store…", symbol: "bag", key: "", action: #selector(browseAppStore), tag: 0),
     ]
 
     static let sideButton = Command(title: "Side Button", symbol: "power", key: "l",
@@ -6011,6 +6040,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, HomeWindowDele
             file.addItem(.separator())
         }
         file.addItem(withTitle: "Install App…", action: #selector(DeviceController.chooseApp), keyEquivalent: "o")
+        file.addItem(withTitle: "Get App from App Store…", action: #selector(DeviceController.browseAppStore), keyEquivalent: "")
 
         let device = menu("Device")
         for command in DeviceController.commands {

@@ -390,8 +390,10 @@ Also known:
   Today/Search browsing worked on a RootHide iPhone Duo in 0.16.7. App Store downloads and
   purchases, iCloud sync, FaceTime and iMessage have not been verified; see
   [platform checks](docs/apple-auth-platforms.md).
-- Encrypted App Store apps do not run; install unencrypted `.ipa` files. Since 0.2.9 Carryseed
-  says so and does not install them.
+- Encrypted App Store apps do not run through the ordinary `.ipa` installer. Since 0.2.9 Carryseed
+  says so and does not install them. The optional Mac-side App Store window can prepare a free
+  iPhone or iPad app with IPATOOL-RS and installs it only after plaintext verification. This path
+  still needs an account-backed download and launch test before release.
 
 ## How to report
 
