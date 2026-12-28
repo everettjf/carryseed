@@ -116,6 +116,7 @@ private final class StoreErrorBuffer: @unchecked Sendable {
 @MainActor
 private final class StoreModel: ObservableObject {
     @Published var query = ""
+    @Published var country = Locale.current.region?.identifier ?? "US"
     @Published var results: [StoreApp] = []
     @Published var selected: StoreApp?
     @Published var account = ""
@@ -176,6 +177,11 @@ private final class StoreModel: ObservableObject {
     func search() {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !term.isEmpty, !busy else { return }
+        let region = country.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        guard region.count == 2, region.unicodeScalars.allSatisfy(CharacterSet.letters.contains) else {
+            status = "Enter a two-letter App Store region, such as US or GB."
+            return
+        }
         busy = true
         status = "Searching the App Store…"
         detail = ""
@@ -183,18 +189,25 @@ private final class StoreModel: ObservableObject {
             defer { busy = false }
             do {
                 let data = try await command.run(["integration-search", term,
-                                                  "--platform", platform, "--limit", "30"])
+                                                  "--platform", platform, "--country", region, "--limit", "30"])
                 try Task.checkCancellation()
                 let found = try JSONDecoder().decode(StoreResults.self, from: data)
                 results = found.apps
                 selected = found.apps.first
-                status = found.apps.isEmpty ? "No matching apps found." : "\(found.apps.count) apps found."
+                status = found.apps.isEmpty ? "No matching apps found in \(region)." : "\(found.apps.count) apps found in \(region)."
             } catch {
                 if Task.isCancelled { status = "Cancelled."; return }
                 status = "Search failed"
                 detail = error.localizedDescription
             }
         }
+    }
+
+    func clearResults() {
+        results = []
+        selected = nil
+        let region = country.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        status = region.count == 2 ? "Search the \(region) App Store catalog." : "Enter a two-letter App Store region."
     }
 
     func downloadAndInstall(_ app: StoreApp) {
@@ -340,6 +353,12 @@ private struct AppStoreView: View {
                     Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                     TextField("Search \(model.appFamily) apps", text: $model.query)
                         .textFieldStyle(.plain).onSubmit { model.search() }
+                    Text("Region").font(.caption).foregroundStyle(.secondary)
+                    TextField("US", text: $model.country)
+                        .textFieldStyle(.roundedBorder).frame(width: 48)
+                        .onChange(of: model.country) { _, _ in model.clearResults() }
+                        .disabled(model.busy)
+                        .help("Two-letter App Store catalog region. Downloads use your account's region.")
                     Button("Search") { model.search() }.disabled(model.busy || model.query.isEmpty)
                 }
                 .padding(12).background(.quaternary.opacity(0.55), in: RoundedRectangle(cornerRadius: 11))

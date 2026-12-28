@@ -419,8 +419,9 @@ install an app through the optional `ipatool-rs` tool. Carryseed shows the Homeb
 install the command-line tool and its desktop app. Sign in through IPATOOL-RS; its desktop app also
 prepares this Mac's existing App Store authorization when an IPA needs it. The account and private
 authorization stay on the Mac. Carryseed accepts the prepared IPA only after IPATOOL-RS reports
-complete plaintext verification. The first version offers free apps only. An installed app can
-still depend on device features Carryseed does not yet provide.
+complete plaintext verification. Search starts in your Mac's region; change the two-letter region
+code if your Apple Account uses another store. The first version offers free apps only. An installed
+app can still depend on device features Carryseed does not yet provide.
 
 - Drop one or more `.ipa` files onto the window, or choose Device > Install App… (Command-O), or
   open the files with Carryseed from Finder. Several install one after another; the window shows
