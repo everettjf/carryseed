@@ -410,9 +410,17 @@ The network has no password, so Settings calls it unsecured; what counts is how 
 
 ## Install an app
 
-Carryseed installs unencrypted `.ipa` files: apps you build yourself or open-source apps. Apps
-downloaded from the App Store are encrypted and do not run: Carryseed says so when you add one,
+Carryseed installs unencrypted `.ipa` files: apps you build yourself or open-source apps. An
+untreated App Store download is encrypted and does not run: Carryseed says so when you add one,
 before installing anything.
+
+On an iPhone or iPad window, choose **Device > Get App from App Store…** to search on your Mac and
+install an app through the optional `ipatool-rs` tool. Carryseed shows the Homebrew commands to
+install the command-line tool and its desktop app. Sign in through IPATOOL-RS; its desktop app also
+prepares this Mac's existing App Store authorization when an IPA needs it. The account and private
+authorization stay on the Mac. Carryseed accepts the prepared IPA only after IPATOOL-RS reports
+complete plaintext verification. The first version offers free apps only. An installed app can
+still depend on device features Carryseed does not yet provide.
 
 - Drop one or more `.ipa` files onto the window, or choose Device > Install App… (Command-O), or
   open the files with Carryseed from Finder. Several install one after another; the window shows
