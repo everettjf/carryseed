@@ -696,12 +696,28 @@ void exec_image(const char* path_in, const char* const* argv_in, const char* con
     }
 
     // Optional package-owned auth compatibility code has its own loader, so it
-    // cannot replace ElleKit's TweakInject.dylib. Only Apple system executables
-    // that use the account and store services receive it; ordinary tweaks keep
-    // the user-selected target policy above.
+    // cannot replace ElleKit's TweakInject.dylib. Some system apps, including
+    // App Store, run from the Data volume after migration. Check that app's
+    // bundle ID before treating its container path as a system auth target.
+    auto is_data_appstore = [&](const char* p) -> bool {
+      const char* prefix = "/var/containers/Bundle/Application/";
+      const char* private_prefix = "/private/var/containers/Bundle/Application/";
+      if (strncmp(p, prefix, strlen(prefix)) != 0 &&
+          strncmp(p, private_prefix, strlen(private_prefix)) != 0) return false;
+      const char* suffix = "/AppStore.app/AppStore";
+      size_t length = strlen(p), suffix_length = strlen(suffix);
+      if (length <= suffix_length || strcmp(p + length - suffix_length, suffix) != 0) return false;
+      char hp[path::kMax], id[256];
+      return path::resolve(p, true, hp) == 0 &&
+             bundle::executable_bundle_id(hp, id, sizeof id) &&
+             strcmp(id, "com.apple.AppStore") == 0;
+    };
+    // Only Apple system executables that use account and store services receive
+    // it; ordinary tweaks keep the user-selected target policy above.
     if (g_sileo_enabled &&
         (strncmp(path_buf, "/System/", 8) == 0 || strncmp(path_buf, "/Applications/", 14) == 0 ||
-         strncmp(path_buf, "/usr/libexec/", 13) == 0 || strncmp(path_buf, "/usr/sbin/", 10) == 0)) {
+         strncmp(path_buf, "/usr/libexec/", 13) == 0 || strncmp(path_buf, "/usr/sbin/", 10) == 0 ||
+         is_data_appstore(path_buf))) {
       const char* base = strrchr(path_buf, '/');
       base = base ? base + 1 : path_buf;
       static constexpr const char* kAuthTargets[] = {
