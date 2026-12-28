@@ -415,9 +415,10 @@ untreated App Store download is encrypted and does not run: Carryseed says so wh
 before installing anything.
 
 On an iPhone or iPad window, choose **Device > Get App from App Store…** to search on your Mac and
-install an app through the optional `ipatool-rs` tool. Carryseed shows the Homebrew commands to
-install the command-line tool and its desktop app. Sign in through IPATOOL-RS; its desktop app also
-prepares this Mac's existing App Store authorization when an IPA needs it. The account and private
+install an app through the optional `ipatool-rs` 0.7.0 or later. Carryseed shows the Homebrew
+commands to install the command-line tool and its desktop app. Sign in through IPATOOL-RS; the
+first sign-in can take a few minutes. Its desktop app also prepares this Mac's existing App Store
+authorization when an IPA needs it. The account and private
 authorization stay on the Mac. Carryseed accepts the prepared IPA only after IPATOOL-RS reports
 complete plaintext verification. Search starts in your Mac's region; change the two-letter region
 code if your Apple Account uses another store. The first version offers free apps only. An installed
