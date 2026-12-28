@@ -29,7 +29,7 @@ private enum StoreProblem: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .missingTool: "Install IPATOOL-RS to search and download App Store apps."
-        case .incompatibleTool: "Update IPATOOL-RS to a version that supports Carryseed integration."
+        case .incompatibleTool: "Update IPATOOL-RS to version 0.7.0 or later for Carryseed integration."
         case .command(let detail): detail
         case .badResponse: "IPATOOL-RS returned a response Carryseed could not read. Update both apps."
         }
@@ -126,6 +126,7 @@ private final class StoreModel: ObservableObject {
     @Published var progress: Double?
     @Published var toolReady = false
     @Published var toolInstalled = false
+    @Published var desktopInstalled = false
     @Published var installed = false
     @Published var canRetryInstall = false
 
@@ -149,6 +150,7 @@ private final class StoreModel: ObservableObject {
         busy = true
         account = ""
         toolInstalled = StoreCommand.executable() != nil
+        desktopInstalled = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "dev.ipatool.rust") != nil
         status = "Checking IPATOOL-RS…"
         task = Task { [self] in
             defer { busy = false }
@@ -342,8 +344,12 @@ private struct AppStoreView: View {
                 if model.account.isEmpty {
                     HStack(spacing: 10) {
                         Image(systemName: "person.crop.circle.badge.questionmark").foregroundStyle(.orange)
-                        Text("Sign in with IPATOOL-RS before downloading. You can search without an account.")
-                            .font(.subheadline)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("Sign in with IPATOOL-RS before downloading. You can search without an account.")
+                                .font(.subheadline)
+                            Text("First sign-in may take a few minutes. Keep IPATOOL-RS open, then check your account here.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
                         Spacer()
                         Button("Open IPATOOL-RS") { openTool() }
                         Button("Check Account") { model.refresh() }.disabled(model.busy)
@@ -411,9 +417,9 @@ private struct AppStoreView: View {
             Text("Carryseed uses IPATOOL-RS on your Mac to find, download and prepare apps. Your account stays with IPATOOL-RS.")
                 .foregroundStyle(.secondary)
             installCommand(model.toolInstalled ? "brew upgrade everettjf/tap/ipatool-rs" : "brew install everettjf/tap/ipatool-rs")
-            Text("For first-time Mac authorization setup, also install its desktop app:")
+            Text("For first-time sign-in and Mac authorization setup, also use its desktop app:")
                 .font(.subheadline).foregroundStyle(.secondary)
-            installCommand(model.toolInstalled ? "brew upgrade --cask everettjf/tap/ipatool-rs-gui" : "brew install --cask everettjf/tap/ipatool-rs-gui")
+            installCommand(model.desktopInstalled ? "brew upgrade --cask everettjf/tap/ipatool-rs-gui" : "brew install --cask everettjf/tap/ipatool-rs-gui")
             Button("Check Again") { model.refresh() }.buttonStyle(.borderedProminent)
         }.padding(30).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
