@@ -128,6 +128,7 @@ private final class StoreModel: ObservableObject {
     @Published var toolInstalled = false
     @Published var desktopInstalled = false
     @Published var installed = false
+    @Published var installedAppID: Int64?
     @Published var canRetryInstall = false
 
     let deviceName: String
@@ -138,6 +139,7 @@ private final class StoreModel: ObservableObject {
     private var task: Task<Void, Never>?
     private var workDirectory: URL?
     private var downloadedIPA: URL?
+    private var downloadedAppID: Int64?
 
     init(deviceName: String, platform: String, install: @escaping (URL) async -> String?) {
         self.deviceName = deviceName
@@ -248,12 +250,14 @@ private final class StoreModel: ObservableObject {
                     throw StoreProblem.command("IPATOOL-RS could not fully verify this IPA. It has not been installed.")
                 }
                 downloadedIPA = URL(fileURLWithPath: path)
+                downloadedAppID = app.id
                 canRetryInstall = true
                 status = "Installing on \(deviceName)…"
                 progress = nil
                 if let problem = await install(URL(fileURLWithPath: path)) { throw StoreProblem.command(problem) }
                 try Task.checkCancellation()
                 installed = true
+                installedAppID = app.id
                 status = "\(app.name) is installed on \(deviceName)."
                 detail = "You can open it from the device’s Home Screen."
                 cleanup()
@@ -282,6 +286,7 @@ private final class StoreModel: ObservableObject {
                 if Task.isCancelled { cleanup(); status = "Cancelled."; return }
                 status = "App installed on \(deviceName)."
                 installed = true
+                installedAppID = downloadedAppID
                 cleanup()
             }
         }
@@ -304,6 +309,7 @@ private final class StoreModel: ObservableObject {
         if let workDirectory { try? FileManager.default.removeItem(at: workDirectory) }
         workDirectory = nil
         downloadedIPA = nil
+        downloadedAppID = nil
         canRetryInstall = false
     }
 
@@ -403,11 +409,19 @@ private struct AppStoreView: View {
             }.padding(.horizontal, 20).padding(.vertical, 12)
         }
         .frame(minWidth: 760, minHeight: 540)
-        .confirmationDialog("Get \(confirmApp?.name ?? "this app")?", isPresented: Binding(
+        .confirmationDialog(model.installedAppID == confirmApp?.id
+                            ? "Install \(confirmApp?.name ?? "this app") again?"
+                            : "Get \(confirmApp?.name ?? "this app")?", isPresented: Binding(
             get: { confirmApp != nil }, set: { if !$0 { confirmApp = nil } })) {
-                Button("Get and Install") { if let app = confirmApp { model.downloadAndInstall(app) }; confirmApp = nil }
+                Button(model.installedAppID == confirmApp?.id ? "Install Again" : "Get and Install") {
+                    if let app = confirmApp { model.downloadAndInstall(app) }; confirmApp = nil
+                }
                 Button("Cancel", role: .cancel) { confirmApp = nil }
-            } message: { Text("This may add a free app license to your Apple Account.") }
+            } message: {
+                Text(model.installedAppID == confirmApp?.id
+                     ? "Carryseed will reinstall the app and keep its existing data."
+                     : "This may add a free app license to your Apple Account.")
+            }
     }
 
     private var setup: some View {
@@ -432,7 +446,8 @@ private struct AppStoreView: View {
                 Text("Version \(app.version)  ·  \(app.bundleID)").foregroundStyle(.secondary).textSelection(.enabled)
                 Text(app.price == 0 ? "Free app" : "Paid app").font(.subheadline.bold())
                 if app.price == 0 {
-                    Button(model.account.isEmpty ? "Sign In to Download" : "Get and Install") {
+                    Button(model.account.isEmpty ? "Sign In to Download"
+                           : model.installedAppID == app.id ? "Install Again" : "Get and Install") {
                         if model.account.isEmpty { openTool() }
                         else { confirmApp = app }
                     }
