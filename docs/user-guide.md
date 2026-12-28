@@ -427,6 +427,17 @@ are available only in the account's region. The first version offers free apps o
 app can still depend on device features Carryseed does not yet provide. The window shows each
 download and installation stage; hover over **Signed in** for account details.
 
+Search by name or paste an `https://apps.apple.com/…/id…` link. Links use the selected browse
+region. Choose **Get and Install** for a free app. The download shows the bytes received and,
+when enough samples and a total size are available, the speed and estimated time left. If the
+device installation fails, use **Retry Installation** before changing the search or closing the
+window to reuse the prepared package. For a failed download, use **Retry Download**.
+
+Choose **Open App** to bring the device forward. When the device reports an installed version,
+the window also offers **Update** for a newer numeric store version or **Reinstall** otherwise.
+Both replace the app without first uninstalling it. Opening an installed app does not require
+another download.
+
 - Drop one or more `.ipa` files onto the window, or choose Device > Install App… (Command-O), or
   open the files with Carryseed from Finder. Several install one after another; the window shows
   which one is installing ("2 of 3") and lists any that failed, with the reason.

@@ -4264,6 +4264,7 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
 
     func windowWillClose(_ notification: Notification) {
         closing = true
+        AppStoreWindow.close(deviceID: vm.device.id)
         window.setFrameAutosaveName("")
         view.showSetup(false)
         removalWatch?.cancel()
@@ -4897,13 +4898,33 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
         guard vm.device.model.supportsAppInstall,
               [.phone, .pad].contains(vm.device.model.family) else { return }
         AppStoreWindow.open(deviceID: vm.device.id, deviceName: vm.device.name,
-                            platform: vm.device.model.family == .pad ? "ipad" : "iphone") { [weak self] file in
+                            platform: vm.device.model.family == .pad ? "ipad" : "iphone",
+                            versions: { [weak self] in
+            guard let apps = await self?.refreshInstalledApps() else { return nil }
+            return Dictionary(apps.map { ($0.bundle, $0.version) }, uniquingKeysWith: { first, _ in first })
+        }, launch: { [weak self] bundle in
+            guard let self, !self.closing, let base = self.vm.webPanelURL else { return false }
+            var request = URLRequest(url: base.appendingPathComponent("api/open"), timeoutInterval: 10)
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try? JSONSerialization.data(withJSONObject: ["bundle": bundle, "wait": true])
+            guard let (data, response) = try? await URLSession.shared.data(for: request),
+                  (response as? HTTPURLResponse)?.statusCode == 200,
+                  let answer = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  answer["result"] as? String == "ok", !self.closing else { return false }
+            self.window.makeKeyAndOrderFront(nil)
+            return true
+        }) { [weak self] file in
             guard let self, !self.closing else { return "The device window is closed." }
             await self.installTask?.value
             if let prior = self.storeInstallTask { _ = await prior.value }
+            guard !self.closing, !Task.isCancelled else { return "Installation cancelled." }
             let job = Task { [self] in
                 let failure = await self.installOne(file)
-                await self.refreshInstalledApps()
+                self.hideStatus = Task { [weak self] in
+                    try? await Task.sleep(for: .seconds(failure == nil ? 3 : 12))
+                    if !Task.isCancelled { self?.view.installStatus.isHidden = true }
+                }
                 return failure
             }
             self.storeInstallTask = job
@@ -4914,6 +4935,7 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
     }
 
     private func showInstall(_ message: String) {
+        hideStatus?.cancel()
         guard view.installStatus.isHidden || view.installStatus.label.stringValue != message else { return }
         fputs("Install: \(message)\n", stderr)
         view.installStatus.label.stringValue = message
