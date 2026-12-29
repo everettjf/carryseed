@@ -2368,9 +2368,12 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
         // user-interactive instead; spawn's process type is not kept here to tell.
         uint64_t main_qos = 1u << (8 + 4 - 1) | 0xff, hint = 0x16f000000ull;
         memcpy(data + 16, &main_qos, 8);
-        memcpy(data + 40, &hint, 8);   // stack_addr_hint
-        uint32_t policy = 0x100 | 0;   // ulock-based mutexes, first-fit
-        memcpy(data + 48, &policy, 4);
+        // Darwin's packed registration data places the 64-bit hint right
+        // after mach_thread_self_offset. See iDroid #4779 and the
+        // pthread_defaults ABI test. The XNU default is first-fit on psynch.
+        uint32_t policy = 0;
+        memcpy(data + 36, &hint, 8);
+        memcpy(data + 44, &policy, 4);
       }
       // FINEPRIO | BSDTHREADCTL | SETSELF | QOS_MAINTENANCE | DISPATCHFUNC | KEVENT |
       // QOS_DEFAULT (no WORKLOOP: libdispatch then delivers events with kevent threads)
