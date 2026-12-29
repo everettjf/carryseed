@@ -172,6 +172,11 @@ jobs:
       - uses: actions/checkout@v7
       - name: Carryseed command protocol tests
         run: python3 tools/mac-panel/cli/test_mcp.py
+      - name: Store catalog and offline store tests
+        run: |
+          swiftc -parse-as-library tools/mac-panel/AppStoreWindow.swift tools/mac-panel/StoreCompatibility.swift \
+            tests/store/StoreTests.swift -o "$RUNNER_TEMP/store-tests"
+          "$RUNNER_TEMP/store-tests"
 
   guest-kept:
     runs-on: ubuntu-24.04

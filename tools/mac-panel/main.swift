@@ -4894,6 +4894,25 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
         }
     }
 
+    private func storeEnvironment() async -> StoreEnvironment? {
+        guard let base = vm.webPanelURL, let appVersion,
+              let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String else { return nil }
+        let request = URLRequest(url: base.appendingPathComponent("api/packages"),
+                                 cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 2)
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              let state = try? JSONDecoder().decode(PackagesState.self, from: data),
+              state.error == nil, state.safeMode == nil, let installed = state.installed else { return nil }
+        let packages: String
+        if state.roothide == true, state.scheme == "roothide", installed { packages = "RootHide" }
+        else if state.sileo, state.scheme == "rootless", installed {
+            packages = state.tweaks ? "Rootless + tweaks" : "Rootless"
+        } else if !installed, !state.sileo, state.roothide != true, !state.tweaks { packages = "Stock" }
+        else { return nil }
+        return StoreEnvironment(model: vm.device.model.identifier, osBuild: vm.device.model.system.build,
+                                packages: packages, carryseed: appVersion, build: build)
+    }
+
     @objc func browseAppStore() {
         guard vm.device.model.supportsAppInstall,
               [.phone, .pad].contains(vm.device.model.family) else { return }
@@ -4901,7 +4920,11 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
                             platform: vm.device.model.family == .pad ? "ipad" : "iphone",
                             versions: { [weak self] in
             guard let apps = await self?.refreshInstalledApps() else { return nil }
-            return Dictionary(apps.map { ($0.bundle, $0.version) }, uniquingKeysWith: { first, _ in first })
+            return StoreInventory(
+                versions: Dictionary(apps.map { ($0.bundle, $0.version) }, uniquingKeysWith: { first, _ in first }),
+                builds: Dictionary(apps.compactMap { app in app.build.map { (app.bundle, $0) } },
+                                   uniquingKeysWith: { first, _ in first }),
+                environment: await self?.storeEnvironment())
         }, launch: { [weak self] bundle in
             guard let self, !self.closing, let base = self.vm.webPanelURL else { return false }
             var request = URLRequest(url: base.appendingPathComponent("api/open"), timeoutInterval: 10)
@@ -5104,6 +5127,7 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
         let bundle: String
         let name: String
         let version: String
+        let build: String?
     }
 
     private struct AppList: Decodable { let apps: [InstalledApp] }

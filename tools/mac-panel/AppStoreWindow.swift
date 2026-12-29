@@ -212,9 +212,16 @@ final class StoreModel: ObservableObject {
     let deviceName: String
     let platform: String
     var appFamily: String { platform == "ipad" ? "iPad" : "iPhone" }
-    private let versions: () async -> [String: String]?
+    private let versions: () async -> StoreInventory?
     private let launch: (String) async -> Bool
-    @Published var installedVersions: [String: String] = [:]
+    @Published private var inventory = StoreInventory()
+    var installedVersions: [String: String] { inventory.versions }
+
+    func compatibility(_ app: StoreApp) -> StoreCatalog.Result {
+        let build = installedVersions[app.bundleID] == app.version ? inventory.builds[app.bundleID] : nil
+        return StoreCatalog.bundled?.lookup(app, environment: inventory.environment, build: build)
+            ?? .init(current: nil, history: [])
+    }
     @Published var opening = false
     @Published var transferRate = ""
     private var meter = StoreMeter()
@@ -243,7 +250,7 @@ final class StoreModel: ObservableObject {
     }
 
     init(deviceName: String, platform: String,
-         versions: @escaping () async -> [String: String]?, launch: @escaping (String) async -> Bool,
+         versions: @escaping () async -> StoreInventory?, launch: @escaping (String) async -> Bool,
          install: @escaping (URL) async -> String?) {
         self.deviceName = deviceName
         self.platform = platform
@@ -305,7 +312,7 @@ final class StoreModel: ObservableObject {
                 status = "Opened \(app.name) on \(deviceName)."
             } else {
                 status = "Couldn’t open \(app.name). Check the device and try Open App again."
-                if let list = await versions() { installedVersions = list }
+                if let list = await versions() { inventory = list }
             }
         }
     }
@@ -346,7 +353,7 @@ final class StoreModel: ObservableObject {
                 let data = try await command.run(arguments)
                 let list = await versions()
                 try Task.checkCancellation()
-                installedVersions = list ?? [:]
+                inventory = list ?? StoreInventory()
                 let decoder = JSONDecoder()
                 let found = try lookup ? StoreResults(apps: [decoder.decode(StoreApp.self, from: data)])
                                        : decoder.decode(StoreResults.self, from: data)
@@ -459,7 +466,14 @@ final class StoreModel: ObservableObject {
             return
         }
         installed = true
-        installedVersions[app.bundleID] = (await versions())?[app.bundleID] ?? app.version
+        if let fresh = await versions(), fresh.versions[app.bundleID] != nil {
+            inventory = fresh
+        } else {
+            // The installer succeeded but the refreshed list is unavailable or stale.
+            inventory.environment = nil
+            inventory.builds.removeValue(forKey: app.bundleID)
+            inventory.versions[app.bundleID] = app.version
+        }
         status = "\(app.name) is installed on \(deviceName)."
         cleanup()
     }
@@ -866,6 +880,7 @@ private struct AppStoreView: View {
                                 .help(model.canDownloadInBrowseRegion ? "Retry installation on \(model.deviceName)."
                                       : model.accountRegionMessage)
                         }
+                        StoreCompatibilityCard(result: model.compatibility(app)).id(app.id)
                         Button("Open IPATOOL-RS for account or Mac authorization setup") {
                             openTool()
                         }.buttonStyle(.link).font(.caption)
@@ -924,7 +939,7 @@ final class AppStoreWindow: NSObject, NSWindowDelegate {
     static func close(deviceID: String) { shown[deviceID]?.window.close() }
 
     static func open(deviceID: String, deviceName: String, platform: String,
-                     versions: @escaping () async -> [String: String]?, launch: @escaping (String) async -> Bool,
+                     versions: @escaping () async -> StoreInventory?, launch: @escaping (String) async -> Bool,
                      install: @escaping (URL) async -> String?) {
         if let existing = shown[deviceID] {
             existing.window.makeKeyAndOrderFront(nil)
@@ -945,7 +960,7 @@ final class AppStoreWindow: NSObject, NSWindowDelegate {
     private let window: NSWindow
 
     private init(deviceID: String, deviceName: String, platform: String,
-                 versions: @escaping () async -> [String: String]?, launch: @escaping (String) async -> Bool,
+                 versions: @escaping () async -> StoreInventory?, launch: @escaping (String) async -> Bool,
                  install: @escaping (URL) async -> String?) {
         self.deviceID = deviceID
         model = StoreModel(deviceName: deviceName, platform: platform,

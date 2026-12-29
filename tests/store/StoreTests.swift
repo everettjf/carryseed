@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// swiftc -parse-as-library tools/mac-panel/AppStoreWindow.swift tests/store/StoreTests.swift -o build/store-tests
+// swiftc -parse-as-library tools/mac-panel/AppStoreWindow.swift tools/mac-panel/StoreCompatibility.swift tests/store/StoreTests.swift -o build/store-tests
 import Foundation
 
 @main
@@ -34,14 +34,84 @@ struct StoreTests {
         } else { exit(2) }
     }
 
+    static func compatibility() throws {
+        let data = try Data(contentsOf: URL(fileURLWithPath: "compatibility/compatibility.json"))
+        let decoder = JSONDecoder()
+        let catalog = try decoder.decode(StoreCatalog.self, from: data)
+        precondition(catalog.schema == 1 && catalog.checks.count >= 5)
+        precondition(Set(catalog.checks.map(\.storeID)).count >= 3)
+        for check in catalog.checks {
+            let listing = StoreApp(id: check.storeID, bundleID: check.bundleID, name: "App",
+                                   version: check.version, price: 0, artworkURL: nil)
+            let current = catalog.lookup(listing, environment: check.environment, build: check.build)
+            precondition(current.current != nil && !check.build.isEmpty && !check.task.isEmpty)
+            precondition(!check.environment.osBuild.isEmpty && !check.date.isEmpty)
+            precondition(current.rating == check.rating)
+            if check.use == .blocked { precondition(check.rating == .untested) }
+            if check.rating == .verified {
+                precondition([check.install, check.launch, check.use, check.reboot].allSatisfy { $0 == .pass })
+            }
+        }
+        let app = StoreApp(id: 1266544660, bundleID: "com.terrychou.ivim", name: "iVim",
+                           version: "2.55", price: 0, artworkURL: nil)
+        let env = StoreEnvironment(model: "iPhone19,4", osBuild: "24B91034", packages: "RootHide",
+                                   carryseed: "0.17.2", build: "152")
+        let result = catalog.lookup(app, environment: env, build: nil)
+        precondition(result.rating == .verified && result.history.count >= 2)
+        precondition(catalog.lookup(app, environment: nil, build: nil).rating == .untested)
+        precondition(catalog.lookup(app, environment: env, build: "5").rating == .untested)
+        precondition(StoreCatalog(schema: 2, checks: catalog.checks).lookup(app, environment: env, build: nil).current == nil)
+        for (id, bundle, version) in [(app.id + 1, app.bundleID, app.version),
+                                       (app.id, "other", app.version), (app.id, app.bundleID, "2.56")] {
+            let different = StoreApp(id: id, bundleID: bundle, name: app.name, version: version, price: 0, artworkURL: nil)
+            let record = catalog.lookup(different, environment: env, build: nil)
+            precondition(record.rating == .untested)
+            precondition(record.history.isEmpty == (version == app.version))
+        }
+        let fields = [env.model, env.osBuild, env.packages, env.carryseed, env.build]
+        for i in fields.indices {
+            var values = fields
+            values[i] = "other"
+            let other = StoreEnvironment(model: values[0], osBuild: values[1], packages: values[2],
+                                         carryseed: values[3], build: values[4])
+            precondition(catalog.lookup(app, environment: other, build: "4").rating == .untested)
+        }
+        let source = try JSONSerialization.jsonObject(with: data) as! [String: Any]
+        let rows = source["checks"] as! [[String: Any]]
+        let base = rows.first {
+            $0["bundleID"] as? String == app.bundleID &&
+            ($0["environment"] as? [String: String])?["model"] == env.model
+        }!
+        func sample(_ changes: [String: Any]) throws -> StoreCheck {
+            let record = base.merging(changes) { _, new in new }
+            return try decoder.decode(StoreCheck.self, from: JSONSerialization.data(withJSONObject: record))
+        }
+        let limited = try sample(["reboot":"fail", "limitation":"Cannot reopen"])
+        let unreviewed = try sample(["reviewed":false])
+        let partial = try sample(["use":"not_run"])
+        let blocked = try sample(["use":"blocked", "limitation":"Sign-in required"])
+        let once = try sample(["usable":false,"use":"fail","cleanFailures":1,"limitation":"Cannot edit"])
+        let twice = try sample(["usable":false,"use":"fail","cleanFailures":2,"limitation":"Cannot edit"])
+        precondition(limited.rating == .limited && twice.rating == .fails)
+        precondition([unreviewed, partial, blocked, once].allSatisfy { $0.rating == .untested })
+        let conflict = StoreCatalog(schema: 1, checks: catalog.checks + [twice])
+        let another = try sample(["build":"5"])
+        let multiple = StoreCatalog(schema: 1, checks: catalog.checks + [another])
+        precondition(conflict.lookup(app, environment: env, build: "4").rating == .untested)
+        precondition(multiple.lookup(app, environment: env, build: nil).rating == .untested)
+        precondition(multiple.lookup(app, environment: env, build: "4").rating == .verified)
+        precondition((try? decoder.decode(StoreCatalog.self, from: Data("{}".utf8))) == nil)
+    }
+
     @MainActor static func main() async throws {
         if CommandLine.arguments.count > 1 { try tool(Array(CommandLine.arguments.dropFirst())); return }
+        try compatibility()
         let executable = URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL.path
         setenv("CARRYSEED_IPATOOL", "/nonexistent/store-test", 1)
         var attempts = 0, launches = 0
         var previous: URL?
         let model = StoreModel(deviceName: "iPad", platform: "ipad", versions: {
-            ["demo.app": attempts >= 2 ? "2.10" : "2.9"]
+            StoreInventory(versions: ["demo.app": attempts >= 2 ? "2.10" : "2.9"])
         }, launch: { bundle in
             precondition(bundle == "demo.app")
             launches += 1

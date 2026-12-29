@@ -1708,9 +1708,20 @@ final class ControlService: @unchecked Sendable {
     private func apps(_ request: [String: Any]) throws -> [String: Any] {
         let device = try device(request)
         let listed = try fetch(device, "api/tweak-apps")["apps"] as? [[String: Any]] ?? []
+        // Keep the existing order and system apps even when the installer is unavailable.
+        let records = (try? fetch(device, "api/apps", timeout: 3))?["apps"] as? [[String: Any]] ?? []
+        var versions = [String: [String: Any]]()
+        for record in records {
+            if let bundle = record["bundle"] as? String { versions[bundle] = record }
+        }
         let apps = listed.compactMap { app -> [String: Any]? in
             guard let bundle = app["bundle"] as? String, bundle != "com.apple.springboard" else { return nil }
-            return ["bundle": bundle, "name": app["name"] as? String ?? bundle, "kind": app["kind"] as? String ?? ""]
+            var row = ["bundle": bundle, "name": app["name"] as? String ?? bundle, "kind": app["kind"] as? String ?? ""]
+            if row["kind"] == "installed", let info = versions[bundle] {
+                row["version"] = info["version"] as? String
+                row["build"] = info["build"] as? String
+            }
+            return row
         }
         return ["device": device.id, "apps": apps]
     }

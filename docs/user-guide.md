@@ -438,6 +438,14 @@ the window also offers **Update** for a newer numeric store version or **Reinsta
 Both replace the app without first uninstalling it. Opening an installed app does not require
 another download.
 
+**App compatibility** shows local test records for the store version. **Verified** means the
+listed task passed, including after a device restart. **Limited** means a useful workflow
+works with a known restriction. **Fails** requires a reproduced failure on a clean device.
+**Untested** includes incomplete checks such as reaching sign-in without testing the app itself.
+Hover over a step for its outcome. Check the tested build number: store listings provide a
+version but may omit the build. Results for other models, package setups or versions appear
+under **Other test records**. The catalog ships with Carryseed and sends no reports.
+
 - Drop one or more `.ipa` files onto the window, or choose Device > Install App… (Command-O), or
   open the files with Carryseed from Finder. Several install one after another; the window shows
   which one is installing ("2 of 3") and lists any that failed, with the reason.

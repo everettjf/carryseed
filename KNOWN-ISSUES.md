@@ -399,8 +399,10 @@ Also known:
   [platform checks](docs/apple-auth-platforms.md).
 - Encrypted App Store apps do not run through the ordinary `.ipa` installer. Since 0.2.9 Carryseed
   says so and does not install them. The optional Mac-side App Store window can prepare a free
-  iPhone or iPad app with IPATOOL-RS and installs it only after plaintext verification. This path
-  still needs an account-backed download and launch test before release.
+  iPhone or iPad app with IPATOOL-RS and installs it only after plaintext verification. During 0.17.1 testing,
+  iVim 2.55 installed and launched on iPhone 14, iPhone Duo and iPad mini, including after a
+  reboot. Reinstalling the same version on Duo preserved a test document. This does not cover
+  upgrades between different Store versions or downloads inside the guest App Store.
 
 ## How to report
 
