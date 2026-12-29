@@ -348,6 +348,21 @@ int access_guest(const char* host_path, int mode, bool use_effective) {
   return 0;
 }
 
+// stat64_extended reports the required size even when the caller's buffer is short.
+// Unlike getattrlist, it returns a filesec with KAUTH_FILESEC_NOACL for a missing ACL.
+__attribute__((noinline)) Sys stat_security(const char* path, int fd, bool follow, uint64_t buf, uint64_t size) {
+  uint64_t cap;
+  if (!copy_in(&cap, size, sizeof cap)) return Sys::fail(d::EFAULT_);
+  d::FileSecurity acl;
+  uint64_t len = d::read_acl(path, fd, follow, acl);
+  if (!len) {
+    acl = d::FileSecurity{};
+    len = d::FileSecurity::header;
+  }
+  if (buf && cap >= len && !copy_out(buf, &acl, len)) return Sys::fail(d::EFAULT_);
+  return copy_out(size, &len, sizeof len) ? Sys::ok() : Sys::fail(d::EFAULT_);
+}
+
 Sys do_stat(const char* host_path, bool follow, uint64_t out) {
   struct stat st;
   int r = follow ? stat(host_path, &st) : lstat(host_path, &st);
@@ -1594,7 +1609,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
     // and an ACL it is to carry. Ownership here is the guest's own record, kept beside the file
     // (an extended attribute, darwin::set_owner), and a new file takes its creator's
     // credentials there, so an explicit uid and gid are not acted on: the file is the caller's.
-    // No file here carries an ACL either, so xsecurity is unused, and the open is open(2)'s.
+    // The open path still ignores a creation-time ACL. Later chmod_extended can set one.
     case B_open_extended: return do_open(d::AT_FDCWD_, a[0], static_cast<int>(a[1]), static_cast<int>(a[4]));
     case B_openat: case B_openat_nocancel: return do_open(static_cast<int64_t>(a[0]), a[1], static_cast<int>(a[2]), static_cast<int>(a[3]));
     case B_dup: return duplicated(static_cast<int>(a[0]), dup(static_cast<int>(a[0])));
@@ -1658,18 +1673,19 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
     }
     case B_stat64: case B_lstat64: case B_stat64_extended: case B_lstat64_extended: {
       // _extended: (path, stat*, xsecurity*, size_t* xsecurity_size) also gives the
-      // file's ACL. No file here has one: its size comes back 0.
+      // file's ACL, if requested.
       char hp[path::kMax];
       bool follow = n == B_stat64 || n == B_stat64_extended;
       if (int e = path::resolve(gstr(a[0]), follow, hp)) return Sys::fail(e);
       Sys r = do_stat(hp, follow, a[1]);
-      if (!r.err && (n == B_stat64_extended || n == B_lstat64_extended) && a[3]) memset(gp<void>(a[3]), 0, 8);
+      if (!r.err && (n == B_stat64_extended || n == B_lstat64_extended) && a[3])
+        return stat_security(hp, -1, follow, a[2], a[3]);
       return r;
     }
     case B_fstat64_extended: {
       uint64_t args[2] = {a[0], a[1]};
       Sys r = bsd(c, B_fstat64, args);
-      if (!r.err && a[3]) memset(gp<void>(a[3]), 0, 8);
+      if (!r.err && a[3]) return stat_security(nullptr, static_cast<int>(a[0]), true, a[2], a[3]);
       return r;
     }
     case B_fstatat64: {
