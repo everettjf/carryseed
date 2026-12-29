@@ -842,25 +842,61 @@ Sys psynch_cvsignal(const uint64_t* a) {
 // mutex's handoffs are counted (a drop that comes before its waiter is not lost): a
 // waiter takes one and returns, and libpthread then takes the lock or, if another
 // thread got it first (firstfit), waits again.
+// Retire idle mutexes as in tiann/iDroid #5263. Keep the backing storage fixed:
+// the trap path does not allocate, and a delayed futex wake can only prompt a
+// new waiter to recheck its count. The limit applies to live mutexes only.
 struct MutexGrant {
-  std::atomic<uint64_t> addr{0};
-  std::atomic<uint32_t> grants{0};
+  uint64_t addr;
+  uint32_t waiters;
+  std::atomic<uint32_t> grants;
+  MutexGrant* next;
 };
-constexpr int kMutexSlots = 4096;
+constexpr unsigned kMutexSlots = 4096;
 MutexGrant g_mutex_grants[kMutexSlots];
+MutexGrant* g_mutex_heads[256];
+MutexGrant* g_mutex_free;
+unsigned g_mutex_count;
+std::atomic_flag g_mutex_lock = ATOMIC_FLAG_INIT;
 
-MutexGrant* mutex_slot(uint64_t m) {
-  uint32_t h = static_cast<uint32_t>((m >> 3) * 2654435761u) % kMutexSlots;
-  for (int i = 0; i < kMutexSlots; ++i) {
-    MutexGrant& g = g_mutex_grants[(h + i) % kMutexSlots];
-    uint64_t cur = g.addr.load();
-    if (cur == m) return &g;
-    if (cur == 0) {
-      uint64_t zero = 0;
-      if (g.addr.compare_exchange_strong(zero, m) || zero == m) return &g;
-    }
+struct MutexTableGuard {
+  MutexTableGuard() {
+    while (g_mutex_lock.test_and_set(std::memory_order_acquire)) sched_yield();
   }
-  return nullptr;
+  ~MutexTableGuard() { g_mutex_lock.clear(std::memory_order_release); }
+};
+
+MutexGrant*& mutex_head(uint64_t addr) {
+  return g_mutex_heads[(static_cast<uint32_t>(addr >> 3) * 2654435761u) >> 24];
+}
+
+// Hold the table guard for lookup, accounting and unlinking. A sleeping waiter
+// pins the entry until it takes a grant. An early drop pins it by its count.
+MutexGrant* mutex_slot(uint64_t addr) {
+  auto& head = mutex_head(addr);
+  for (auto* slot = head; slot; slot = slot->next)
+    if (slot->addr == addr) return slot;
+  auto* slot = g_mutex_free;
+  if (slot) {
+    g_mutex_free = slot->next;
+  } else {
+    if (g_mutex_count == kMutexSlots) return nullptr;
+    slot = &g_mutex_grants[g_mutex_count++];
+  }
+  slot->addr = addr;
+  slot->waiters = 0;
+  slot->grants.store(0);
+  slot->next = head;
+  head = slot;
+  return slot;
+}
+
+void mutex_retire(MutexGrant* slot) {
+  if (slot->waiters || slot->grants.load()) return;
+  auto** link = &mutex_head(slot->addr);
+  while (*link != slot) link = &(*link)->next;
+  *link = slot->next;
+  slot->next = g_mutex_free;
+  g_mutex_free = slot;
 }
 
 // psynch read-write locks. libpthread keeps the lock's L/S/U sequence words and comes here
@@ -1155,10 +1191,11 @@ void reset_sync_after_fork() {
   memobj::reset_lock_after_fork();
   for (auto& w : g_ulock_waiters) w = {0, 0};
   g_ulock_waiters_lock.store(0);
-  for (auto& g : g_mutex_grants) {
-    g.addr.store(0);
-    g.grants.store(0);
-  }
+  // A sibling might have been changing a chain at fork. Discard all roots.
+  for (auto& head : g_mutex_heads) head = nullptr;
+  g_mutex_free = nullptr;
+  g_mutex_count = 0;
+  g_mutex_lock.clear();
   for (auto& q : g_rw_queues) q = RwQueue{};
   g_rw_lock.store(0);
 }
@@ -1166,23 +1203,35 @@ void reset_sync_after_fork() {
 namespace {
 
 Sys psynch_mutexwait(uint64_t m) {
-  MutexGrant* g = mutex_slot(m);
-  if (!g) return Sys::fail(d::ENOMEM_);
-  while (true) {
-    uint32_t v = g->grants.load();
-    if (v > 0) {
-      if (g->grants.compare_exchange_weak(v, v - 1)) return Sys::ok(0);
-      continue;
-    }
-    syscall(SYS_futex, &g->grants, FUTEX_WAIT_PRIVATE, 0, nullptr, nullptr, 0);
+  MutexGrant* slot;
+  {
+    MutexTableGuard guard;
+    slot = mutex_slot(m);
+    if (!slot) return Sys::fail(d::ENOMEM_);
+    ++slot->waiters;
+  }
+  for (;;) {
+    if (!slot->grants.load())
+      syscall(SYS_futex, &slot->grants, FUTEX_WAIT_PRIVATE, 0, nullptr, nullptr, 0);
+    MutexTableGuard guard;
+    if (!slot->grants.load()) continue;
+    slot->grants.fetch_sub(1);
+    --slot->waiters;
+    mutex_retire(slot);
+    return Sys::ok(0);
   }
 }
 
 Sys psynch_mutexdrop(uint64_t m) {
-  MutexGrant* g = mutex_slot(m);
-  if (!g) return Sys::fail(d::ENOMEM_);
-  g->grants.fetch_add(1);
-  syscall(SYS_futex, &g->grants, FUTEX_WAKE_PRIVATE, 1, nullptr, nullptr, 0);
+  MutexGrant* slot;
+  {
+    MutexTableGuard guard;
+    slot = mutex_slot(m);
+    if (!slot) return Sys::fail(d::ENOMEM_);
+    slot->grants.fetch_add(1);
+    if (!slot->waiters) return Sys::ok(0);
+  }
+  syscall(SYS_futex, &slot->grants, FUTEX_WAKE_PRIVATE, 1, nullptr, nullptr, 0);
   return Sys::ok(0);
 }
 
