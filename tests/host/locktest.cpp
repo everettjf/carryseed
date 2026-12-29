@@ -315,6 +315,7 @@ int main() {
   // A foreground WKWebView and its helpers do not share a jetsam priority.
   for (const char* path : {
            "/System/Library/ExtensionKit/Extensions/WebContentExtension.appex/com.apple.WebKit.WebContent",
+           "/System/Library/ExtensionKit/Extensions/WebContentEnhancedSecurityExtension.appex/com.apple.WebKit.WebContent.EnhancedSecurity",
            "/System/Library/ExtensionKit/Extensions/NetworkingExtension.appex/com.apple.WebKit.Networking",
            "/System/Library/ExtensionKit/Extensions/GPUExtension.appex/com.apple.WebKit.GPU"}) {
     for (int pct : {20, 19, 12, 11, 6, 5}) {

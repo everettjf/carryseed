@@ -1057,6 +1057,7 @@ int pressure_tier(const char* path, int available_pct, bool has_priority, int pr
   // a blank view. As in iDroid #1862, defer these helpers to severe pressure.
   if (exe.starts_with("/System/Library/") &&
       (exe.ends_with("/com.apple.WebKit.WebContent") ||
+       exe.ends_with("/com.apple.WebKit.WebContent.EnhancedSecurity") ||
        exe.ends_with("/com.apple.WebKit.Networking") ||
        exe.ends_with("/com.apple.WebKit.GPU")))
     return severe ? 2 : -1;

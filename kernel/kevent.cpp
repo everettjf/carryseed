@@ -424,7 +424,7 @@ uint32_t epoll_events(const Knote& k) {
   if (k.kev.filter == EVFILT_SOCK) {
     if (k.socket_levels & kSockDisconnected) return 0;
     const uint32_t pending = k.kev.fflags & ~k.socket_levels;
-    uint32_t watch = (k.socket_levels & kSockConnected) ? 0 : EPOLLOUT;
+    uint32_t watch = (k.socket_levels & kSockConnected) ? 0u : static_cast<uint32_t>(EPOLLOUT);
     if (pending & kSockReadClosed) watch |= EPOLLRDHUP;
     // EPOLLHUP is unconditional. Do not re-arm a level-triggered RDHUP
     // after reporting it, or epoll will spin for the rest of the connection.
