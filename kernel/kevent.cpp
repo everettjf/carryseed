@@ -82,7 +82,7 @@ struct Knote {
   bool in_epoll;
   int edge_fd = -1;
   uint64_t edge_token;
-  bool sock_connected;  // EVFILT_SOCK: connect completed, now watching for disconnect
+  uint32_t socket_levels;  // EVFILT_SOCK state independent of the requested mask
   bool wl_woken;     // workloop sync waiter: SYNC_WAKE arrived
   uint32_t p_execs, p_forks;  // EVFILT_PROC: the target's counters when last seen
   uint32_t p_pending;         // EVFILT_PROC: NOTE_* bits not yet delivered
@@ -393,6 +393,7 @@ uint64_t waiting_socket(int fd) {
 }
 
 void forget_socket(int fd) {
+  set_sock_connecting(fd, false);
   for (int i = 0; i < g_nwaiting; ++i) {
     if (g_waiting[i].fd != fd) continue;
     g_waiting[i] = g_waiting[--g_nwaiting];
@@ -403,18 +404,32 @@ void forget_socket(int fd) {
 
 bool is_sock_connecting(int fd) {
   if (fd < 0) return false;
-  if (fd < kSockBits) return (g_sock_connecting[fd >> 6] & (1ull << (fd & 63))) != 0;
+  if (fd < kSockBits && (g_sock_connecting[fd >> 6] & (1ull << (fd & 63)))) return true;
+  if (waiting_socket(fd)) return false;
+  // Accepted sockets have a peer without a local connect call.
   sockaddr_storage ss{};
   socklen_t len = sizeof ss;
   return getpeername(fd, reinterpret_cast<sockaddr*>(&ss), &len) == 0;
 }
 
+// Socket events from Darwin event_private.h. A FIN is a read half-close,
+// not a loss of the path. Network.framework must still drain buffered data
+// (see iDroid #1350). SO_ERROR belongs to the application.
+constexpr uint32_t kSockReadClosed = 2, kSockWriteClosed = 4;
+constexpr uint32_t kSockConnected = 0x800, kSockDisconnected = 0x1000;
+
 uint32_t epoll_events(const Knote& k) {
   if (k.kev.filter == EVFILT_READ) return EPOLLIN | EPOLLRDHUP;
   if (k.kev.filter == EVFILT_WRITE) return EPOLLOUT;
   if (k.kev.filter == EVFILT_SOCK) {
-    if (!k.sock_connected) return EPOLLOUT;
-    return (k.kev.fflags & 0x1000) ? EPOLLRDHUP : 0;
+    if (k.socket_levels & kSockDisconnected) return 0;
+    const uint32_t pending = k.kev.fflags & ~k.socket_levels;
+    uint32_t watch = (k.socket_levels & kSockConnected) ? 0 : EPOLLOUT;
+    if (pending & kSockReadClosed) watch |= EPOLLRDHUP;
+    // EPOLLHUP is unconditional. Do not re-arm a level-triggered RDHUP
+    // after reporting it, or epoll will spin for the rest of the connection.
+    if (pending & (kSockWriteClosed | kSockDisconnected)) watch |= EPOLLHUP;
+    return watch;
   }
   return 0;
 }
@@ -515,17 +530,16 @@ void* epoll_main(void*) {
         if (!(events & (ready | EPOLLERR | EPOLLHUP))) continue;
         k.in_epoll = false;
         if (k.kev.filter == EVFILT_SOCK) {
-          if (!k.sock_connected) {
-            bool failed = (events & (EPOLLERR | EPOLLHUP)) != 0;
-            k.fired = failed ? 0x1000 : 0x800;  // disconnected / connected
-            if (!failed) k.sock_connected = true;
-            if (!(k.kev.fflags & k.fired)) {
-              if (!failed && (k.kev.fflags & 0x1000)) k.in_epoll = true;
-              continue;
-            }
+          const uint32_t before = k.socket_levels;
+          if (events & (EPOLLERR | EPOLLHUP)) {
+            k.socket_levels = kSockReadClosed | kSockWriteClosed | kSockDisconnected;
           } else {
-            k.fired = 0x1000;  // disconnected
-            if (!(k.kev.fflags & k.fired)) continue;
+            k.socket_levels |= kSockConnected;
+            if (events & EPOLLRDHUP) k.socket_levels |= kSockReadClosed;
+          }
+          if (!(k.socket_levels & ~before & k.kev.fflags)) {
+            k.in_epoll = epoll_events(k) != 0;
+            continue;
           }
         } else if (k.kev.filter == EVFILT_READ ? (events & (EPOLLHUP | EPOLLRDHUP)) : (events & EPOLLHUP)) {
           k.kev.flags |= EV_EOF;
@@ -1123,7 +1137,16 @@ int apply(int kq, const Kev& c) {
     }
     k.kev.udata = c.udata;
     k.kev.flags = static_cast<uint16_t>((k.kev.flags & EV_EOF) | c.flags);
-    if (c.filter == EVFILT_SOCK || c.filter == EVFILT_MEMORYSTATUS) k.kev.fflags = c.fflags;
+    if (c.filter == EVFILT_MEMORYSTATUS) k.kev.fflags = c.fflags;
+    if (c.filter == EVFILT_SOCK && c.fflags != k.kev.fflags) {
+      const auto newly_watched = c.fflags & ~k.kev.fflags;
+      k.kev.fflags = c.fflags;
+      k.active = (k.socket_levels & (k.active ? c.fflags : newly_watched)) != 0;
+      if (k.in_epoll) {
+        k.in_epoll = !k.active && epoll_events(k);
+        update_epoll(static_cast<int>(c.ident));
+      }
+    }
     if (c.filter == EVFILT_MACHPORT) {
       k.kev.fflags = c.fflags;
       k.kev.ext[0] = c.ext[0];
@@ -1146,10 +1169,11 @@ int apply(int kq, const Kev& c) {
     if (c.fflags & NOTE_TRIGGER) activate(i);
   }
   if (c.flags & EV_DISABLE) k.enabled = false;
-  if (c.flags & EV_ENABLE) {
+  if ((c.flags & EV_ENABLE) ||
+      (c.filter == EVFILT_SOCK && (c.flags & EV_ADD) && !(c.flags & EV_DISABLE))) {
     k.enabled = true;
     if (k.kev.filter == EVFILT_READ || k.kev.filter == EVFILT_WRITE ||
-        (k.kev.filter == EVFILT_SOCK && is_sock_connecting(static_cast<int>(k.kev.ident))))
+        (k.kev.filter == EVFILT_SOCK && !k.active && is_sock_connecting(static_cast<int>(k.kev.ident))))
       epoll_arm(i);
     if (k.kev.filter == EVFILT_MACHPORT) {
       uint32_t sz;
@@ -1187,7 +1211,8 @@ bool produce(int i, Kev* out, uint64_t* data_top, uint64_t data_bottom, bool sta
       k.active = false;
       break;
     case EVFILT_SOCK:
-      out->fflags = k.fired;
+      out->fflags = k.socket_levels & k.kev.fflags;
+      out->data = k.socket_levels & kSockDisconnected ? 2 : 1;
       k.active = false;
       break;
     case EVFILT_USER:
@@ -1328,7 +1353,7 @@ bool produce(int i, Kev* out, uint64_t* data_top, uint64_t data_bottom, bool sta
     // XNU (EV_DISPATCH2 + ONESHOT): disabled, dropped by the owner's EV_DELETE.
     k.enabled = false;
   } else if (k.kev.filter == EVFILT_READ || k.kev.filter == EVFILT_WRITE ||
-             (k.kev.filter == EVFILT_SOCK && is_sock_connecting(static_cast<int>(k.kev.ident)))) {
+             (k.kev.filter == EVFILT_SOCK && !k.active && is_sock_connecting(static_cast<int>(k.kev.ident)))) {
     epoll_arm(i);
   }
   return true;
@@ -1823,6 +1848,10 @@ void fd_duplicated(int from, int to) {
     mark_tracked_fd(to);
   }
   forget_socket(to);
+  if (from >= 0 && from < kSockBits && (g_sock_connecting[from >> 6] & (1ull << (from & 63)))) {
+    mark_tracked_fd(to);
+    set_sock_connecting(to, true);
+  }
   uint64_t serial = waiting_socket(from);
   if (serial && g_nwaiting < kMaxKnotes) {
     mark_tracked_fd(to);
@@ -1835,12 +1864,13 @@ void fd_duplicated(int from, int to) {
 // descriptor for the same socket (dup, dup2, dup3, F_DUPFD): the state is the socket's, as
 // in XNU, so a connect or listen through any one of them wakes them all. Called with g_lock
 // held.
-static void arm_waiting(int fd) {
+static void arm_waiting(int fd, bool connecting = false) {
   uint64_t serial = waiting_socket(fd);
   if (!serial) return;
   for (int j = g_nwaiting - 1; j >= 0; --j) {
     if (g_waiting[j].serial != serial) continue;
     int alias = g_waiting[j].fd;
+    if (connecting) set_sock_connecting(alias, true);
     g_waiting[j] = g_waiting[--g_nwaiting];
     sync_waiting_count();
     for (int i = 0; i < g_knote_end; ++i) {
@@ -1849,7 +1879,8 @@ static void arm_waiting(int fd) {
       if (k.edge_fd >= 0) {
         if (int err = register_edge(i, k.edge_fd))
           ILOG(kMissing, "kevent: arming edge fd %d failed: errno %d", k.edge_fd, err);
-      } else if (k.kev.filter == EVFILT_READ || k.kev.filter == EVFILT_WRITE) {
+      } else if (k.kev.filter == EVFILT_READ || k.kev.filter == EVFILT_WRITE ||
+                 (connecting && k.kev.filter == EVFILT_SOCK)) {
         epoll_arm(i);
       }
     }
@@ -1873,7 +1904,7 @@ void socket_connecting(int fd) {
   mark_tracked_fd(fd);
   KevHold h;
   set_sock_connecting(fd, true);
-  arm_waiting(fd);
+  arm_waiting(fd, true);
   for (int i = 0; i < g_knote_end; ++i) {
     auto& k = g_knotes[i];
     if (k.used && !k.dying && k.kev.ident == uint64_t(fd) && k.kev.filter == EVFILT_SOCK) epoll_arm(i);
