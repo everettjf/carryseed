@@ -17,6 +17,7 @@
 #include "fileport.h"
 #include "identity.h"
 #include "ipc.h"
+#include "kevent.h"
 #include "loader.h"
 #include "log.h"
 #include "path.h"
@@ -169,6 +170,8 @@ PersonaTable* personas() {
 Sys fileport_makeport(int fd, uint64_t name_out) {
   if (torch::is_writable_fd(fd)) return Sys::fail(d::EPERM_);
   if (!vm::range_in_guest(name_out, sizeof(uint32_t))) return Sys::fail(d::EFAULT_);
+  // XNU rejects kqueues, including duplicates, before creating a fileport.
+  if (kevent::is_kqueue_fd(fd)) return Sys::fail(d::EINVAL_);
   uint64_t key = fileport::keep(fd);
   if (!key) {
     int error = errno;

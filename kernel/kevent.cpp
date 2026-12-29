@@ -13,6 +13,7 @@
 #include <unistd.h>
 
 #include <atomic>
+#include <vector>
 #include <cerrno>
 #include <new>
 #include <climits>
@@ -107,7 +108,8 @@ struct Knote {
 struct Kq {
   bool used;
   bool workq;
-  int fd;  // the eventfd that stands for this kqueue in the fd table
+  int fd;  // one live descriptor for signal_kq; dup shares the same eventfd
+  unsigned active_refs;  // callers that can drop g_lock while retaining the queue index
   std::atomic<uint32_t> seq;
   std::atomic<uint32_t> waiters;
   uint16_t knote_head;  // 1-based head of knotes attached to this Kq (0 = empty)
@@ -1380,11 +1382,77 @@ int collect(int kq, Kev* out, int max, uint64_t* data_top, uint64_t data_bottom,
   return n;
 }
 
+struct QueueFd { int fd, queue; };
+std::vector<QueueFd> g_queue_fds;
+
 int kq_from_fd(int fd) {
-  if (fd < 0) return -1;
-  for (int i = 0; i < g_kq_end; ++i)
-    if (g_kqs[i].used && g_kqs[i].fd == fd) return i;
+  for (auto entry : g_queue_fds)
+    if (entry.fd == fd) return entry.queue;
   return -1;
+}
+
+void try_reclaim_closed_kq(int queue) {
+  Kq& q = g_kqs[queue];
+  if (q.fd == -2 && !q.active_refs && !q.knote_head) q.used = false;
+}
+
+struct QueueRef {
+  int index = -1;
+  ~QueueRef() {
+    if (index < 0) return;
+    KevHold h;
+    --g_kqs[index].active_refs;
+    try_reclaim_closed_kq(index);
+  }
+};
+
+// Keep the knotes until the last descriptor is gone. Only that close retires the queue.
+void release_queue_fd(int fd) {
+  for (auto& entry : g_queue_fds) {
+    if (entry.fd != fd) continue;
+    int queue = entry.queue;
+    entry = g_queue_fds.back();
+    g_queue_fds.pop_back();
+    Kq& q = g_kqs[queue];
+    if (q.fd != fd) return;
+    for (auto other : g_queue_fds) {
+      if (other.queue != queue) continue;
+      q.fd = other.fd;
+      return;
+    }
+    // The last descriptor is gone: a later socket may reuse its number. Don't signal the
+    // socket or close it in a forked child. -1 is reserved for workloops and workqueues.
+    q.fd = -2;
+    ++q.active_refs;
+    bool dropped_any;
+    do {
+      dropped_any = false;
+      for (uint16_t cur = q.knote_head; cur; cur = g_knotes[cur - 1].kq_next) {
+        int i = cur - 1;
+        Knote& k = g_knotes[i];
+        if (!k.used || k.dying) continue;
+        if (k.busy) {
+          k.enabled = false;
+          k.active = false;
+          k.dying = true;
+          if (k.edge_fd >= 0) unwatch_edge(k);
+          if (k.in_epoll) {
+            k.in_epoll = false;
+            update_epoll(static_cast<int>(k.kev.ident));
+          }
+        } else {
+          drop(i);
+          dropped_any = true;
+          break;
+        }
+      }
+    } while (dropped_any);
+    q.seq.fetch_add(1, std::memory_order_release);
+    if (q.waiters.load(std::memory_order_acquire) > 0) queue_wake(&q.seq, true);
+    --q.active_refs;
+    try_reclaim_closed_kq(queue);
+    return;
+  }
 }
 
 int workq_kq() {
@@ -1740,9 +1808,20 @@ void socket_waiting(int fd) {
   }
 }
 
-void socket_duplicated(int from, int to) {
-  if (from == to || g_nwaiting_atomic.load(std::memory_order_acquire) == 0) return;
+// High descriptors are not covered by the fast negative check.
+static bool possibly_tracked(int fd) {
+  return fd >= kSockBits || (fd >= 0 && (g_ever_tracked_fd[fd >> 6].load(std::memory_order_acquire) &
+                                         (1ull << (fd & 63))));
+}
+
+void fd_duplicated(int from, int to) {
+  if (from == to || (!possibly_tracked(from) && !possibly_tracked(to))) return;
   KevHold h;
+  release_queue_fd(to);
+  if (int queue = kq_from_fd(from); queue >= 0) {
+    g_queue_fds.push_back({to, queue});
+    mark_tracked_fd(to);
+  }
   forget_socket(to);
   uint64_t serial = waiting_socket(from);
   if (serial && g_nwaiting < kMaxKnotes) {
@@ -1783,9 +1862,10 @@ void socket_ready(int fd) {
   arm_waiting(fd);
 }
 
-void socket_gone(int fd) {
-  if (g_nwaiting_atomic.load(std::memory_order_acquire) == 0) return;
+void fd_gone(int fd) {
+  if (!possibly_tracked(fd)) return;
   KevHold h;
+  release_queue_fd(fd);
   forget_socket(fd);
 }
 
@@ -1834,18 +1914,11 @@ int fd_closed(int fd) {
       break;
     }
   }
-  // A later socket may reuse this kqueue's fd. Don't signal the socket or
-  // close it in a forked child. -1 is reserved for workloops and workqueues.
-  int queue = kq_from_fd(fd);
-  if (queue >= 0) g_kqs[queue].fd = -2;
+  release_queue_fd(fd);
   set_sock_connecting(fd, false);
   forget_socket(fd);
   for (int i = 0; i < g_knote_end; ++i) {
     auto& k = g_knotes[i];
-    if (queue >= 0 && k.used && k.kq == queue && k.edge_fd >= 0) {
-      drop(i);
-      continue;
-    }
     if (!k.used || k.dying || k.kev.ident != uint64_t(fd)) continue;
     if (k.kev.filter != EVFILT_READ && k.kev.filter != EVFILT_WRITE && k.kev.filter != EVFILT_SOCK &&
         k.kev.filter != EVFILT_VNODE)
@@ -1891,10 +1964,11 @@ void reset_after_fork() {
   }
   g_knote_end = 0;
   g_free_knote_hint = 0;
+  for (auto entry : g_queue_fds) close(entry.fd);
+  g_queue_fds.clear();
   for (int i = 0; i < g_kq_end; ++i) {
     Kq& q = g_kqs[i];
     if (!q.used) continue;
-    if (q.fd >= 0) close(q.fd);
     q.used = false;
     q.workq = false;
     q.fd = -1;
@@ -1942,6 +2016,8 @@ trap::Sys kqueue_create() {
     g_kqs[i].used = true;
     g_kqs[i].workq = false;
     g_kqs[i].fd = fd;
+    g_kqs[i].active_refs = 0;
+    g_queue_fds.push_back({fd, i});
     g_kqs[i].knote_head = 0;
     g_kqs[i].waiters.store(0, std::memory_order_relaxed);
     if (i >= g_kq_end) g_kq_end = i + 1;
@@ -1953,9 +2029,7 @@ trap::Sys kqueue_create() {
 
 bool is_kqueue_fd(int fd) {
   KevHold h;
-  for (int i = 0; i < g_kq_end; ++i)
-    if (g_kqs[i].used && g_kqs[i].fd == fd) return true;
-  return false;
+  return kq_from_fd(fd) >= 0;
 }
 
 // kevent(kq, changelist, nchanges, eventlist, nevents, timeout)
@@ -2023,6 +2097,7 @@ trap::Sys kevent(trap::Ctx& c, int which, const uint64_t* a) {
     return trap::Sys::ok(static_cast<uint64_t>(out));
   }
   int kq;
+  QueueRef ref;
   int out = 0;
   {
     KevHold h;
@@ -2030,6 +2105,10 @@ trap::Sys kevent(trap::Ctx& c, int which, const uint64_t* a) {
     if (flags & (KEVENT_FLAG_WORKQ | KEVENT_FLAG_WORKQ_MANAGER)) kq = workq_kq();
     else kq = kq_from_fd(static_cast<int>(a[0]));
     if (kq < 0) return trap::Sys::fail(d::EBADF_);
+    if (!g_kqs[kq].workq) {
+      ref.index = kq;
+      ++g_kqs[kq].active_refs;
+    }
     for (int i = 0; i < nchanges; ++i) {
       Kev ch = load(a[1] + static_cast<uint64_t>(i) * stride(which), which);
       int err = apply(kq, ch);
@@ -2076,6 +2155,7 @@ trap::Sys kevent(trap::Ctx& c, int which, const uint64_t* a) {
     bool will_wait = false;
     {
       KevHold h;
+      if (g_kqs[kq].fd == -2) return trap::Sys::fail(d::EBADF_);
       int max = nevents < 64 ? nevents : 64;
       n = collect(kq, evs, max, data_top ? &data_top : nullptr, data_bottom, flags & KEVENT_FLAG_STACK_DATA);
       if (n == 0 && timeout_ns != 0) {

@@ -477,7 +477,7 @@ int fcntl_flags_from_linux(int l) {
 
 Sys duplicated(int from, int to, bool clofork = false) {
   if (to >= 0) {
-    kevent::socket_duplicated(from, to);
+    kevent::fd_duplicated(from, to);
     necp_duplicated(from, to, clofork);
   }
   return host(to);
