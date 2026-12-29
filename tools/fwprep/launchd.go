@@ -17,13 +17,14 @@ import (
 // Bump whenever launchdDisabledLabels, launchdDisabledAppExtensions, or
 // launchdCoreKeepLabels changes so existing roots automatically re-prune from
 // launchd.plist.orig on the next `fwprep data` or `fwprep job`.
-const launchdPruneVersion = "p1-2-v20\n"
+const launchdPruneVersion = "p1-2-v21\n"
 
 // An installed Carryseed auth package needs these jobs back. Keep the usual
 // pruned state when packages are off, or when the package is absent.
 var authJobLabels = map[string]bool{
 	"com.apple.apsd":              true,
 	"com.apple.cloudd":            true,
+	"com.apple.bird":              true,
 	"com.apple.identityservicesd": true,
 	"com.apple.appleaccountd":     true,
 	"com.apple.akd":               true,
@@ -208,6 +209,11 @@ var launchdDisabledLabels = []string{
 	"com.apple.cmfsyncagent",
 
 	// iCloud / Push / Apple ID / Store / TV / GameCenter / Secure Element.
+	// Keep the CloudDocs service with the cloud stack. Without that stack
+	// bird aborts setting up its account. During launchd's increasing
+	// restart delay, synchronous CloudDocs clients wait past scene creation
+	// deadlines. Omit its Mach services too so clients get an immediate reply.
+	"com.apple.bird",
 	"com.apple.cloudd",
 	"com.apple.apsd",
 	"com.apple.syncdefaultsd",
@@ -496,15 +502,15 @@ func pruneLaunchdCacheAuth(root string, auth bool) error {
 	tv := isTV(root)
 	wantVersion := launchdPruneVersion
 	if auth {
-		wantVersion = "p1-2-v20-auth1\n"
+		wantVersion = "p1-2-v21-auth1\n"
 	}
 	if vision {
-		wantVersion = "p1-2-v20-vision2\n"
+		wantVersion = "p1-2-v21-vision2\n"
 	}
 	if tv {
-		wantVersion = "p1-2-v20-tv2\n"
+		wantVersion = "p1-2-v21-tv2\n"
 		if isHomeView(root) {
-			wantVersion = "p1-2-v20-home1\n"
+			wantVersion = "p1-2-v21-home1\n"
 		}
 	}
 	if origErr == nil {

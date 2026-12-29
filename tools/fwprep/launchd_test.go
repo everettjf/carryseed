@@ -200,13 +200,20 @@ func TestPruneKeepsOwnJobs(t *testing.T) {
 // A package installed on one boot restores authentication jobs on the next;
 // turning packages off puts the firmware's pruned state back.
 func TestAuthPackageJobsFollowPackagesSwitch(t *testing.T) {
+	for _, label := range []string{"com.apple.akd", "com.apple.cloudd", "com.apple.bird"} {
+		t.Run(label, func(t *testing.T) { checkPackageJob(t, label) })
+	}
+}
+
+func checkPackageJob(t *testing.T, label string) {
+	t.Helper()
 	root := t.TempDir()
 	xpc := filepath.Join(root, "System/Library/xpc")
 	if err := os.MkdirAll(xpc, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	jobKey := "/System/Library/LaunchDaemons/com.apple.akd.plist"
-	job := map[string]any{"Label": "com.apple.akd", "MachServices": map[string]any{"com.apple.akd": true}}
+	jobKey := "/System/Library/LaunchDaemons/" + label + ".plist"
+	job := map[string]any{"Label": label, "MachServices": map[string]any{label: true}}
 	cache := filepath.Join(xpc, "launchd.plist")
 	if err := writePlist(cache, map[string]any{"LaunchDaemons": map[string]any{jobKey: job}}); err != nil {
 		t.Fatal(err)
@@ -228,7 +235,7 @@ func TestAuthPackageJobsFollowPackagesSwitch(t *testing.T) {
 		}
 		_, found := doc["LaunchDaemons"].(map[string]any)[jobKey]
 		if found != enabled {
-			t.Fatalf("enabled %t: akd in launchd cache %t", enabled, found)
+			t.Fatalf("enabled %t: job in launchd cache %t", enabled, found)
 		}
 		var disabled map[string]any
 		raw, err = os.ReadFile(filepath.Join(root, "private/var/db/com.apple.xpc.launchd/disabled.plist"))
@@ -238,8 +245,8 @@ func TestAuthPackageJobsFollowPackagesSwitch(t *testing.T) {
 		if _, err := plist.Unmarshal(raw, &disabled); err != nil {
 			t.Fatal(err)
 		}
-		if (disabled["com.apple.akd"] == true) == enabled {
-			t.Fatalf("enabled %t: akd disabled override %#v", enabled, disabled["com.apple.akd"])
+		if (disabled[label] == true) == enabled {
+			t.Fatalf("enabled %t: job disabled override %#v", enabled, disabled[label])
 		}
 	}
 }
