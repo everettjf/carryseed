@@ -6,11 +6,25 @@
 #import <Metal/Metal.h>
 #include <stdio.h>
 
+@protocol TextureQuery
+- (BOOL)canGenerateMipmapLevels;
+@end
+
 int main(void) {
   @autoreleasepool {
     id<MTLDevice> device = MTLCreateSystemDefaultDevice();
     if (!device) {
       printf("metaldev: no Metal device\n");
+      return 1;
+    }
+    MTLTextureDescriptor *desc = [MTLTextureDescriptor
+        texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:8 height:8 mipmapped:YES];
+    desc.usage = MTLTextureUsageRenderTarget;
+    id<MTLTexture> texture = [device newTextureWithDescriptor:desc];
+    if (texture.mipmapLevelCount != 4 ||
+        ![texture respondsToSelector:@selector(canGenerateMipmapLevels)] ||
+        [(id<TextureQuery>)texture canGenerateMipmapLevels]) {
+      printf("metaldev: unexpected mipmap capability\n");
       return 1;
     }
     printf("metaldev: class %s, superclass %s\n", NSStringFromClass([device class]).UTF8String,
