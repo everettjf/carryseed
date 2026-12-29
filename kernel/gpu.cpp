@@ -478,8 +478,7 @@ void give_connection(int fd, uint32_t generation, bool good) {
   std::lock_guard<std::mutex> hold(g_lock);
   auto it = std::find(g_busy.begin(), g_busy.end(), fd);
   if (it != g_busy.end()) g_busy.erase(it);
-  // One of a client that has ended since, or that failed, is not used again. A failed one
-  // ends the client at the host, as any of its connections' ends does.
+  // Retire just this channel on failure. Other connections keep the host client alive.
   if (good && generation == g_generation) g_idle.push_back(fd);
   else ::close(fd);
 }
