@@ -793,6 +793,14 @@ int zero_mappings(uint64_t lo, uint64_t hi) {
   visit_maps(lo, [&](uint64_t map_lo, uint64_t map_hi, uint64_t, int prot, bool shared, const char* path) {
     kr = map_lo > at ? kKernInvalidAddress : zero_refusal(at, prot, shared, path);
     const uint64_t end = std::min(map_hi, hi);
+    // Free shared anonymous backing instead of filling it with dirty zero
+    // pages. Restrict hole punching to anonymous RAM and our own double
+    // mappings. A file, surface or device must never be punched here.
+    while (*path == ' ') ++path;
+    if (!kr && shared && (prot & PROT_WRITE) && !(at % kHostPage) && !(end % kHostPage) &&
+        (!strcmp(path, "/dev/zero (deleted)") || !strcmp(path, "/memfd:ikernel-twice (deleted)")) &&
+        madvise(reinterpret_cast<void*>(at), end - at, MADV_REMOVE) == 0)
+      at = end;
     while (!kr && at < end) {
       const uint64_t n = std::min(vm::round_down(at) + vm::kPage, end) - at;
       // All of the guest page or none of it: what it maps may end inside.

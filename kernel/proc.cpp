@@ -1048,6 +1048,27 @@ bool is_protected_daemon(const char* path) {
   return false;
 }
 
+int pressure_tier(const char* path, int available_pct, bool has_priority, int priority) {
+  if (!path || !*path || available_pct >= 20 || is_protected_daemon(path)) return -1;
+  const std::string_view exe(path);
+  const bool severe = available_pct < 6;
+  // A page can still own a rendering or network process after runningboardd
+  // assigns it idle priority. Killing that helper leaves the app in front with
+  // a blank view. As in iDroid #1862, defer these helpers to severe pressure.
+  if (exe.starts_with("/System/Library/") &&
+      (exe.ends_with("/com.apple.WebKit.WebContent") ||
+       exe.ends_with("/com.apple.WebKit.Networking") ||
+       exe.ends_with("/com.apple.WebKit.GPU")))
+    return severe ? 2 : -1;
+  if (has_priority && priority <= 0) return 0;
+  if (available_pct >= 12) return -1;
+  if (exe.find(".appex/") != std::string_view::npos) return 1;
+  if (exe.find(".app/") != std::string_view::npos)
+    return has_priority && priority < 100 ? 2 : -1;
+  if (severe && (exe.starts_with("/usr/libexec/") || exe.starts_with("/System/Library/"))) return 3;
+  return -1;
+}
+
 namespace {
 
 void shed_under_pressure() {
@@ -1087,28 +1108,24 @@ void shed_under_pressure() {
     int32_t host;
     int tier;
     int32_t priority;
-    char path[256];
+    char path[sizeof(Proc::path)];
   };
-  static thread_local Victim victims[kMaxProcs];
+  // Only pid 1 selects victims. A static buffer avoids reserving hundreds
+  // of KiB of TLS in every guest thread. A slow scan must not overlap the
+  // next tick, since it also updates the per-executable cooldown table.
+  static std::atomic_flag scanning = ATOMIC_FLAG_INIT;
+  if (scanning.test_and_set(std::memory_order_acquire)) return;
+  struct EndScan {
+    ~EndScan() { scanning.clear(std::memory_order_release); }
+  } end_scan;
+  static Victim victims[kMaxProcs];
   int n = 0;
   {
     shm::Hold h(g->lock);
     for (auto& p : g->procs) {
-      if (!p.used || p.exited || p.host_pid <= 0 || p.pid == 1 || is_protected_daemon(p.path)) continue;
-      const std::string_view gp(p.path);
-      const bool app = gp.find(".app/") != std::string_view::npos;
-      const bool extension = gp.find(".appex/") != std::string_view::npos;
-      int tier;
-      if (p.jetsam_set && p.jetsam_priority <= 0)
-        tier = 0;  // idle: launchd or the app's next launch starts it again
-      else if (low && extension)
-        tier = 1;  // on-demand extension: shed first, restarted when asked again
-      else if (low && app && p.jetsam_set && p.jetsam_priority < 100)
-        tier = 2;  // an app in the background
-      else if (severe && !app && (gp.starts_with("/usr/libexec/") || gp.starts_with("/System/Library/")))
-        tier = 3;  // a non-core system daemon binary, never an app or protected daemon
-      else
-        continue;
+      if (!p.used || p.exited || p.host_pid <= 0 || p.pid == 1) continue;
+      const int tier = pressure_tier(p.path, pct, p.jetsam_set, p.jetsam_priority);
+      if (tier < 0) continue;
       victims[n].pid = p.pid;
       victims[n].host = p.host_pid;
       victims[n].tier = tier;
@@ -1156,7 +1173,17 @@ void shed_under_pressure() {
           free_slot = j;
       }
       if (recent) continue;
-      if (::kill(victims[i].host, SIGKILL) != 0) continue;
+      // Sorting and cooldown checks run unlocked. An app may have resumed,
+      // exited or exec'd since selection. Recheck while holding the table lock.
+      {
+        shm::Hold h(g->lock);
+        Proc* p = by_pid(victims[i].pid);
+        if (!p || p->exited || p->host_pid != victims[i].host ||
+            strcmp(p->path, victims[i].path) != 0 ||
+            pressure_tier(p->path, pct, p->jetsam_set, p->jetsam_priority) != victims[i].tier)
+          continue;
+        if (::kill(p->host_pid, SIGKILL) != 0) continue;
+      }
       ++killed;
       if (free_slot >= 0) {
         shed[free_slot].hash = vh;
