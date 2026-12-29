@@ -22,6 +22,7 @@
 #include "log.h"
 #include "path.h"
 #include "proc.h"
+#include "persona.h"
 #include "shm.h"
 #include "signals.h"
 #include "torch.h"
@@ -149,7 +150,7 @@ PersonaTable* personas() {
       // See tiann/iDroid 106f6491. The login name remains "mobile".
       persona_fill(g_personas->info[0], proc::kMobilePersona, 5 /*PERSONA_DEFAULT*/, 501,
                    "FEEDEEEE-DDDD-CCCC-BBBB-0000000001F5");
-      persona_fill(g_personas->info[1], 1001, 6 /*PERSONA_SYSTEM_PROXY*/, 0, "systemproxy");
+      persona_fill(g_personas->info[1], kPresetProxyPersona, 6 /*PERSONA_SYSTEM_PROXY*/, 0, "systemproxy");
       g_personas->stand_in[0] = g_personas->stand_in[1] = true;
       g_personas->n = 2;
       g_personas->next_id = 2;
@@ -301,6 +302,14 @@ Sys persona_call(const uint64_t* a) {
 
 
 }  // namespace
+
+uint32_t received_persona(uint32_t sent) {
+  const uint32_t own = proc::self_persona();
+  if (own == sent || own == proc::kNoPersona || own == proc::kSystemPersona) return sent;
+  PersonaTable* t = personas();
+  shm::Hold h(t->lock);
+  return persona_for_receiver(t->info, t->n, own, sent);
+}
 
 int32_t audit_auid_of(int32_t asid) {
   auto* t = audit_table();

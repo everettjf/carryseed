@@ -1283,6 +1283,7 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
     if (desc[10] >= 16 && desc[11]) {
       // _posix_spawn_persona_info: id, flags, uid, gid, ...
       memcpy(persona, reinterpret_cast<void*>(desc[11]), 16);
+      if (flags & 0x40) return trap::Sys::fail(d::ENOTSUP_);  // POSIX_SPAWN_SETEXEC
       have_persona = true;
       ILOG(kLoad, "posix_spawn %s: persona id %u flags %#x uid %u gid %u", gpath, persona[0], persona[1],
            persona[2], persona[3]);
@@ -1362,10 +1363,6 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
     pid = self().pid;
     slot = self().task;
     pslot = g_self;
-    if (have_persona) {
-      shm::Hold h(g->lock);
-      adopt_persona(self(), persona);
-    }
     if (have_posix_cred) {
       shm::Hold h(g->lock);
       adopt_posix_cred(self(), posix_cred);
@@ -1789,6 +1786,13 @@ bool container_of_pid(int32_t pid, char* out, size_t cap) {
   if (!p || !p->container[0]) return false;
   snprintf(out, cap, "%s", p->container);
   return true;
+}
+
+// The spawn persona never changes after publication. Avoid the process lock under IPC.
+uint32_t self_persona() {
+  const uint32_t persona = self().persona;
+  if (persona == kNoPersona && (identity::watch() || identity::tv())) return kSystemPersona;
+  return persona;
 }
 
 uint32_t persona_of_pid(int32_t pid) {

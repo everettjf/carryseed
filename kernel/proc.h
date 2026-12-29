@@ -164,6 +164,7 @@ inline constexpr uint32_t kSystemPersona = 99;  // PERSONA_SYSTEM_UID
 // The mobile user's personal persona, which the persona table starts with (bsd_misc.cpp).
 inline constexpr uint32_t kMobilePersona = 1000;
 uint32_t persona_of_pid(int32_t pid);
+uint32_t self_persona();
 // The audit session id (au_asid_t) of this process or another (default 100000).
 int32_t asid();
 void set_asid(int32_t id);
