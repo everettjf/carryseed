@@ -515,10 +515,13 @@ Sys do_fcntl(const uint64_t* a) {
       return host(r);
     }
     case 3: {
+      if (int flags = kevent::queue_flags(fd); flags >= 0) return Sys::ok(flags);
       int r = fcntl(fd, F_GETFL);
       return r < 0 ? host(r) : Sys::ok(fcntl_flags_from_linux(r));
     }
     case 4: {
+      if (kevent::queue_flags(fd, static_cast<int>(arg), d::O_NONBLOCK_ | d::O_APPEND_) >= 0)
+        return Sys::fail(d::ENOTTY_);
       int cur = fcntl(fd, F_GETFL);
       if (cur < 0) return host(cur);
       int next = d::open_flags_to_linux(static_cast<int>(arg)) & (O_NONBLOCK | O_APPEND);
@@ -1867,6 +1870,8 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
         case 0x8004667eu: {  // FIONBIO
           int fd = static_cast<int>(a[0]), on = 0;
           memcpy(&on, gp<void>(a[2]), 4);
+          if (kevent::queue_flags(fd, on ? d::O_NONBLOCK_ : 0, d::O_NONBLOCK_) >= 0)
+            return Sys::fail(d::ENOTTY_);
           int fl = fcntl(fd, F_GETFL);
           if (fl < 0) return Sys::fail(d::err(errno));
           return host(fcntl(fd, F_SETFL, on ? fl | O_NONBLOCK : fl & ~O_NONBLOCK));

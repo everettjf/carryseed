@@ -108,6 +108,7 @@ struct Knote {
 struct Kq {
   bool used;
   bool workq;
+  int guest_flags;  // F_GETFL, never applied to the internal eventfd
   int fd;  // one live descriptor for signal_kq; dup shares the same eventfd
   unsigned active_refs;  // callers that can drop g_lock while retaining the queue index
   std::atomic<uint32_t> seq;
@@ -2047,6 +2048,7 @@ trap::Sys kqueue_create() {
     g_kqs[i].used = true;
     g_kqs[i].workq = false;
     g_kqs[i].fd = fd;
+    g_kqs[i].guest_flags = 2;  // O_RDWR
     g_kqs[i].active_refs = 0;
     g_queue_fds.push_back({fd, i});
     g_kqs[i].knote_head = 0;
@@ -2056,6 +2058,20 @@ trap::Sys kqueue_create() {
     return trap::Sys::ok(static_cast<uint64_t>(fd));
   }
   return trap::Sys::fail(d::ENOMEM_);
+}
+
+// collect() drains the eventfd under g_lock even when the counter is
+// empty. The host file must stay nonblocking, including through dup.
+// On XNU F_SETFL and FIONBIO change the flags even though the queue
+// returns ENOTTY. Keep the guest view with the queue, not its fd number.
+int queue_flags(int fd, int flags, int mask) {
+  if (!possibly_tracked(fd)) return -1;
+  KevHold h;
+  int index = kq_from_fd(fd);
+  if (index < 0) return -1;
+  int& value = g_kqs[index].guest_flags;
+  if (mask) value = (value & ~mask) | (flags & mask);
+  return value;
 }
 
 bool is_kqueue_fd(int fd) {

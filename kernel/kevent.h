@@ -13,6 +13,9 @@ namespace idroid::kevent {
 trap::Sys kqueue_create();
 // Is `fd` one of this process's kqueues (an eventfd on the host, as other descriptors can be)?
 bool is_kqueue_fd(int fd);
+// Guest file status shared by aliases. Returns -1 for non-queues.
+// Update only the masked flags, in Darwin notation.
+int queue_flags(int fd, int flags = 0, int mask = 0);
 // Register the process's NECP notification source on the existing epoll thread.
 bool watch_network(int fd);
 // A new stream socket: its read and write filters stay quiet until socket_ready (a connect,
