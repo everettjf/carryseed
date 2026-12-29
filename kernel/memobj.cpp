@@ -932,9 +932,13 @@ int new_view(int backing_id, uint64_t base_off, uint64_t len, int imm_filter) {
 
 // Fallback /proc/self/maps check for a shared mem-* mapping (e.g. after mach_vm_remap /
 // share_at, remote map realization, or LocalMap eviction).
-int entry_backing_maps(uint64_t addr, uint64_t len, uint64_t* file_off_out) {
+int entry_backing_maps(uint64_t addr, uint64_t len, uint64_t* file_off_out, int* source_prot) {
   MapInfo mi;
-  if (!map_info(addr, &mi) || !mi.shared || mi.lo > addr || addr + len > mi.hi) return -1;
+  if (!map_info(addr, &mi) || mi.lo > addr || addr + len > mi.hi) return -1;
+  // Sharing an RX page must not turn the owner's code into writable data.
+  // Reuse this map lookup for the owner's protection even on a private page.
+  *source_prot = logical_prot(addr, mi.prot);
+  if (!mi.shared) return -1;
   const char* m = strstr(mi.path, "/.ikernel-shm/mem-");
   if (!m || strstr(m, "(deleted)")) return -1;
   if (file_off_out) *file_off_out = mi.offset + (addr - mi.lo);
@@ -1382,6 +1386,7 @@ int make_entry(uint64_t* size, uint64_t offset, uint32_t permission, uint32_t pa
 
   const bool named_create = (permission & 0x020000 /*NAMED_CREATE*/) != 0;
   const bool want_copy = (permission & 0x200000 /*VM_COPY*/) != 0;
+  int orig_prot = PROT_READ | PROT_WRITE;
   uint64_t addr = 0;
 
   if (!named_create) {
@@ -1418,7 +1423,7 @@ int make_entry(uint64_t* size, uint64_t offset, uint32_t permission, uint32_t pa
     // (e.g. created via mach_vm_remap / share_at, remote mapping, or LocalMap eviction).
     if (!want_copy) {
       uint64_t sub_off = 0;
-      int shared_id = entry_backing_maps(addr, len, &sub_off);
+      int shared_id = entry_backing_maps(addr, len, &sub_off, &orig_prot);
       if (shared_id > 0) {
         int idx = new_view(shared_id, sub_off, len, /*imm_filter=*/0);
         if (idx > 0) {
@@ -1444,7 +1449,6 @@ int make_entry(uint64_t* size, uint64_t offset, uint32_t permission, uint32_t pa
     // If making a large VM_COPY snapshot from a private mapping, also CoW-guard src so any
     // repeat VM_COPY on the same unmodified buffer hits zero-copy too.
     bool guarded = false;
-    int orig_prot = PROT_READ | PROT_WRITE;
     if (want_copy && len >= kCowMinSize) {
       MapInfo mi;
       if (map_info(addr, &mi) && mi.lo <= addr && addr + len <= mi.hi && !mi.shared && (mi.prot & PROT_READ)) {
@@ -1473,14 +1477,14 @@ int make_entry(uint64_t* size, uint64_t offset, uint32_t permission, uint32_t pa
         LocalGuard lg;
         remove_overlap_locked(addr, addr + len);
       }
-      if (mmap(reinterpret_cast<void*>(addr), len, PROT_READ | PROT_WRITE,
+      if (mmap(reinterpret_cast<void*>(addr), len, orig_prot,
                MAP_SHARED | MAP_FIXED, fd, 0) == MAP_FAILED) {
         close(fd);
         port_gone(static_cast<uint64_t>(idx));
         return 1;
       }
       LocalGuard lg;
-      insert_slot_locked({addr, addr + len, idx, 0, PROT_READ | PROT_WRITE, false, true, false});
+      insert_slot_locked({addr, addr + len, idx, 0, orig_prot, false, true, false});
     }
   }
 
