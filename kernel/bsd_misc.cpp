@@ -143,7 +143,11 @@ PersonaTable* personas() {
     // too, which every process there is in, as on a watch: proc.cpp), under the names its
     // clients look them up by: there is nothing to stand in for.
     if (g_personas->n == 0 && !identity::tv()) {
-      persona_fill(g_personas->info[0], proc::kMobilePersona, 5 /*PERSONA_DEFAULT*/, 501, "mobile");
+      // UserManagement reuses this entry for uid 501. Its unique name must match
+      // the one containermanagerd expects for App Group queries after a restart.
+      // See tiann/iDroid 106f6491. The login name remains "mobile".
+      persona_fill(g_personas->info[0], proc::kMobilePersona, 5 /*PERSONA_DEFAULT*/, 501,
+                   "FEEDEEEE-DDDD-CCCC-BBBB-0000000001F5");
       persona_fill(g_personas->info[1], 1001, 6 /*PERSONA_SYSTEM_PROXY*/, 0, "systemproxy");
       g_personas->stand_in[0] = g_personas->stand_in[1] = true;
       g_personas->n = 2;
