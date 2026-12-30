@@ -5,10 +5,16 @@ set -eu
 source_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 repo_dir=$(CDPATH='' cd -- "$source_dir/../.." && pwd)
 output_dir="$repo_dir/build/mac-panel"
+mode=${1:-}
+case "$mode" in
+    --lab) output_dir="$repo_dir/build/lab-panel"; set -- -D CARRYSEED_LAB ;;
+    "") set -- ;;
+    *) echo "usage: $0 [--lab]" >&2; exit 2 ;;
+esac
 mkdir -p "$output_dir"
 module_cache=$(mktemp -d "$source_dir/.module-cache.XXXXXXXX")
 trap 'rm -rf "$module_cache"' EXIT
-swiftc -O -target arm64-apple-macos27 -framework AVFoundation -framework WebKit -module-cache-path "$module_cache" \
+swiftc "$@" -O -target arm64-apple-macos27 -framework AVFoundation -framework WebKit -module-cache-path "$module_cache" \
     "$source_dir/DeviceChrome.swift" "$source_dir/Models.swift" "$source_dir/Devices.swift" "$source_dir/Snapshots.swift" "$source_dir/SnapshotsWindow.swift" "$source_dir/HomeWindow.swift" \
     "$source_dir/DeviceFiles.swift" "$source_dir/FilesWindow.swift" "$source_dir/AppStoreWindow.swift" "$source_dir/StoreCompatibility.swift" \
     "$source_dir/GuestVM.swift" "$source_dir/MapPicker.swift" "$source_dir/MotionSensors.swift" "$source_dir/SeedView.swift" \
@@ -68,5 +74,8 @@ https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-$version.tar.xz
 See kernel.config for the full configuration and kernel.fragment for the overrides.
 Build instructions and scripts: docs/vm.md and vm/build-kernel.sh in Carryseed.
 SOURCES
-"$source_dir/bundle-gpu.sh"
+"$source_dir/bundle-gpu.sh" "$mode"
 codesign -f -s - --entitlements "$source_dir/Carryseed.entitlements" "$output_dir/Carryseed.app"
+if [ "$mode" = --lab ]; then
+    git -C "$repo_dir" rev-parse HEAD > "$output_dir/lab.commit"
+fi

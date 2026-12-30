@@ -34,6 +34,14 @@ It has read-only repository access. It never executes upstream code, pushes a br
 The summary links to each candidate. The artifact contains a text index, JSON with all paths
 and both revisions, and a separate mail patch for each candidate.
 
+The ledger in `scripts/idroid-reviewed.tsv` records a full upstream SHA, decision
+and rationale or review reference separated by tabs. Reviewed changes remain
+visible without another mail patch. Use `take`, `adapt`, `defer` or `skip`. A
+change in circumstances requires a fresh review of a deferred entry. Remove
+that row temporarily to reconsider one commit, or use `--decisions /dev/null`
+for a historical replay. The report's `reviewed_through` stops at the first
+gap. Only a reviewed change to the cursor advances it.
+
 The cursor in `scripts/idroid-base` starts at the common ancestor. Every run revisits the
 unreviewed range against Carryseed HEAD, ignoring uncommitted edits. Each upstream mainline
 commit is considered as a whole, in chronological order. The explicit L1 list in
@@ -66,9 +74,12 @@ choosing a new base.
 
 On a clean topic branch, inspect a single patch and its subsequent upstream fixes.
 For example, [iDroid #3516](https://github.com/tiann/iDroid/commit/8f95ea97f460a1157334ebcc351872523e93fadc)
-supplied Carryseed's zero-length munmap fix and ABI test. To replay it on the pre-fix tree:
+supplied Carryseed's zero-length munmap fix and ABI test. For a historical replay,
+generate the report on the pre-fix tree with an empty ledger:
 
 ```sh
+out=work/replay-$(date +%Y%m%d-%H%M%S)
+python3 scripts/idroid-sync.py --decisions /dev/null --out "$out"
 patch="$out/8f95ea97f460a1157334ebcc351872523e93fadc.patch"
 less "$patch"
 git am -s "$patch"
@@ -84,3 +95,8 @@ as a series.
 Advance `scripts/idroid-base` in a reviewed change only through a **contiguous** range of
 decided commits. Record any deferred SHAs and reasons in the review before moving past them.
 An artifact expiring or a scheduled job succeeding never advances the cursor.
+
+
+See [the regression lab](../tests/apps/README.md) for the reverse path. Use
+`scripts/idroid-export.py` to prepare a selected source-only patch and local
+PR draft after checking the latest upstream tests and running a reproducer.

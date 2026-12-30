@@ -85,7 +85,29 @@ def candidate(upstream, repo, sha, env, out):
     return "ready"
 
 
-def scan(repo, upstream, base, tip, out):
+def decisions(file):
+    result = {}
+    for line in file.read_text().splitlines():
+        if line.startswith("#") or not line:
+            continue
+        sha, action, reason = line.split("\t")
+        if (not re.fullmatch("[0-9a-f]{40}", sha) or action not in {"take", "adapt", "defer", "skip"}
+                or sha in result or not reason.strip()):
+            raise ValueError(f"invalid or duplicate decision: {line}")
+        result[sha] = (action, reason)
+    return result
+
+
+def reviewed_prefix(base, rows, reviewed):
+    for row in rows:
+        if row["sha"] not in reviewed:
+            break
+        base = row["sha"]
+    return base
+
+
+def scan(repo, upstream, base, tip, out, reviewed=None):
+    reviewed = reviewed or {}
     # Require the cursor on main's spine. A side-branch ancestor can drop part of a merge.
     if not re.fullmatch("[0-9a-f]{40}", base):
         raise ValueError("expected a full base commit ID")
@@ -114,17 +136,23 @@ def scan(repo, upstream, base, tip, out):
             paths, regular = changes(raw)
             layers = sorted(set(map(layer, paths)))
             status = "review"
-            if len(ids) == 2 and regular and "L1" in layers and all(map(eligible, paths)):
+            if sha in reviewed:
+                status = reviewed[sha][0]
+            elif len(ids) == 2 and regular and "L1" in layers and all(map(eligible, paths)):
                 status = candidate(upstream, repo, sha, env, out)
             rows.append(dict(sha=sha, subject=subject, layers=layers, paths=paths, status=status))
-    report = dict(source=URL, base=base, tip=tip, carryseed=head, commits=rows)
+            if sha in reviewed:
+                rows[-1]["reason"] = reviewed[sha][1]
+    cursor = reviewed_prefix(base, rows, reviewed)
+    report = dict(source=URL, base=base, tip=tip, carryseed=head, commits=rows, reviewed_through=cursor)
     (out / "report.json").write_text(json.dumps(report, indent=2) + "\n")
     counts = Counter(row["status"] for row in rows)
     lines = [f"Carryseed {head}", f"{URL}/compare/{base}...{tip}", f"{len(rows)} commits {dict(counts)}"]
+    lines.append(f"Reviewed through {cursor}")
     for row in rows:
         lines.append(f"{row['status']:16} {','.join(row['layers']):20} {row['sha']} {row['subject']}")
     (out / "report.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
-    print(*lines[:3], sep="\n")
+    print(*lines[:4], sep="\n")
     print()
     for row in rows:
         if row["status"] == "ready":
@@ -137,7 +165,8 @@ if __name__ == "__main__":
     parser.add_argument("--repo", type=Path, default=ROOT / "work/idroid-sync.git",
                         help="local upstream Git repository")
     parser.add_argument("--base", default=Path(__file__).with_name("idroid-base").read_text().strip())
+    parser.add_argument("--decisions", type=Path, default=Path(__file__).with_name("idroid-reviewed.tsv"))
     parser.add_argument("--tip", default="refs/heads/main")
     parser.add_argument("--out", type=Path, required=True, help="new output directory")
     args = parser.parse_args()
-    scan(ROOT, args.repo, args.base, args.tip, args.out)
+    scan(ROOT, args.repo, args.base, args.tip, args.out, decisions(args.decisions))

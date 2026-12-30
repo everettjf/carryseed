@@ -62,6 +62,32 @@ class Backports(unittest.TestCase):
         self.assertIn(f"Upstream-commit: {sync['URL']}/commit/{sha}", message)
         self.assertEqual((self.host / "kernel/ipc.cpp").read_text(), "one\n")
 
+    def test_noncontiguous_reviews(self):
+        a, b, c = [commit(self.up, {f"kernel/{n}.cpp": "file"}) for n in ["ipc", "vm", "path"]]
+        ledger = self.root / "decisions"
+        ledger.write_text(f"{a}\ttake\tchecked\n{c}\tdefer\tneeds tests\n")
+        reviewed = sync["decisions"](ledger)
+        rows = scan(self.host, self.up, self.base, "main", self.out, reviewed)
+        self.assertEqual([r["status"] for r in rows], ["take", "ready", "defer"])
+        self.assertEqual(sync["reviewed_prefix"](self.base, rows, reviewed), a)
+        self.assertTrue((self.out / (b + ".patch")).exists())
+        self.assertFalse((self.out / (c + ".patch")).exists())
+        ledger.write_text(ledger.read_text() * 2)
+        with self.assertRaises(ValueError):
+            sync["decisions"](ledger)
+
+    def test_minimal_export(self):
+        subset = runpy.run_path(str(Path(__file__).with_name("idroid-export.py")))["subset"]
+        name = "tests/abi/demo.c"
+        sha = commit(self.host, {name: "// SPDX-License-Identifier: GPL-3.0-or-later\n",
+                                 "tools/mac-panel/Mac.swift": "unrelated", "kernel/vm.cpp": "binary\0"})
+        patch = subset(self.host, sha, [name])
+        self.assertIn(name.encode(), patch)
+        self.assertNotIn(b"unrelated", patch)
+        for path in ["tools/mac-panel/Mac.swift", "kernel/vm.cpp", "kernel/../vm.cpp", "tests/abi/no.c"]:
+            with self.assertRaises(ValueError):
+                subset(self.host, sha, [path])
+
     def test_cursor(self):
         git(self.up, "checkout", "-qb", "topic")
         side = commit(self.up, {"kernel/ipc.cpp": "branch\n"})

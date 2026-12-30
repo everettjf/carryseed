@@ -10,6 +10,7 @@ set -eu
 cd "$(dirname "$0")"
 repo=$(cd ../.. && pwd)
 gpu="$repo/build/mac-panel/Carryseed.app/Contents/Resources/gpu"
+if [ "${1:-}" = --lab ]; then gpu="$repo/build/lab-panel/Carryseed.app/Contents/Resources/gpu"; fi
 dist="$repo/work/src/reims-vgpu/target/dist-metal"
 krun_vm="$repo/build/krun-vm"
 krun="$repo/work/src/libkrun/target/release/libkrun.dylib"
