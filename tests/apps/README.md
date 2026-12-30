@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
-# Carryseed 0.18.1 kernel and app regression lab
+# Carryseed kernel and app regression lab
 
 Run from the repository root on an Apple silicon Mac. The host needs Python 3.10+,
 Xcode, Docker with arm64 Linux, and Homebrew e2fsprogs. Set `E2FS` to its sbin
@@ -92,6 +92,66 @@ that directory as DEVICE with `--mode installed` to run without reinstalling.
 In installed mode the install field records identity verification only. Prepare
 with one worker for a single shared baseline. Prepared disks retain all data of
 the test source and must remain under local control.
+
+### Reusable real-app suite
+
+Use a dedicated directory of trusted, authorized, directly installable IPAs.
+The staging tool scans its top level, checks the app identifier and both version
+fields and copies matching packages into a new local directory. The original
+catalog stays fixed. Each selected package gets a SHA-256 pin. Conflicting
+packages for one version stop staging. Inspect `availability.json` for the
+full denominator, missing packages and mismatched versions. Exit 1 indicates
+incomplete coverage. An explicit subset can still run if nonempty. Keep its
+results separate from the full catalog and the self-owned fixtures.
+
+```sh
+python3 tests/apps/real.py build/real/samples.json "$IPA_DIR" build/staged
+python3 tests/apps/batch.py "$DEVICE" 2faf5034 build/preload build/staged/samples.json --mode prepare
+python3 tests/apps/batch.py build/preload/prepared 2faf5034 build/check build/preload/prepared/samples.json --mode installed --workers 2
+```
+
+To reuse apps already present on a stopped test device, make a separate local
+JSON array. Each row needs `bundle`, `version`, `build` and `scenario`.
+Set the scenario to `launch-v1`. Capture verifies installed versions only,
+so it rejects an IPA hash. For crash matching when bundleID is absent, an
+optional `executable` must give the verified AppName.app/Executable pair.
+
+```sh
+python3 tests/apps/batch.py "$DEVICE" 2faf5034 build/pin build/local-pilot.json --mode capture
+python3 tests/apps/batch.py build/pin/prepared 2faf5034 build/replay-pilot build/pin/prepared/samples.json --mode installed
+```
+
+Both snapshot modes require a single worker and all selected identities to
+pass. Replays check membership, versions and package pins against the receipt
+and recheck installed versions in the VM. Keep the prepared directory private.
+Use the same scenario file for all four comparison runs.
+
+`launch-v1` without a selector checks three seconds of foreground presence on
+cold launch and again after reboot. It cannot establish UI readiness. Set
+`ready` to an exact OCR string for a page assertion and optionally `restored`
+to a different string expected after reboot. The summary separates
+`foreground_pass`, `ready_pass` and `full_pass`. Launch checks skip the task
+phase. A first-run welcome or subscription page can differ from the next launch.
+
+### Three business tasks
+
+Use a disposable English iPhone Duo snapshot (1078 × 1568) with a clean
+iVim 2.55 (4) buffer, Runestone 1.6.2 (1) on first launch with no documents
+and ScriptWidget 27.2.11 (27035) with its starter templates. Do not use a
+personal device. The recipes check foreground and display size, and guard
+taps with frame IDs. They target this specific layout and app versions.
+
+```sh
+python3 tests/apps/business.py build/business.json
+python3 tests/apps/batch.py "$DEVICE" 2faf5034 build/business-pin build/business.json --mode capture
+python3 tests/apps/batch.py build/business-pin/prepared 2faf5034 build/business-run build/business.json --mode installed
+```
+
+iVim writes orchard.txt and reads the saved text after a reboot. Runestone
+dismisses the subscription sheet, creates a plain text file, verifies the
+file size in Browse and reads the content back after reboot. ScriptWidget
+renders its bundled empty template and repeats the preview after reboot.
+No purchase, login or external widget installation is part of these checks.
 
 ## 3 · Repeat and locate
 

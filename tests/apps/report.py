@@ -6,7 +6,7 @@ from collections import Counter
 import json
 from pathlib import Path
 
-from batch import PHASES, passed_case, select, verify, Blocked
+from batch import PHASES, coverage, passed_case, select, verify, Blocked
 
 
 def available(rows, inventory):
@@ -52,7 +52,7 @@ def aggregate(rows, folders):
     first = [v[0] for v in history.values() if v]
     last = [v[-1] for v in history.values() if v]
     counts = {p: dict(Counter(c[p]["status"] for c in last)) for p in PHASES}
-    return dict(total=len(rows), missing=len(rows) - len(last), mode=mode,
+    return dict(**coverage(last), total=len(rows), missing=len(rows) - len(last), mode=mode,
                 first_pass=sum(passed_case(c, mode) for c in first),
                 latest_pass=sum(passed_case(c, mode) for c in last),
                 full_pass=sum(all(c[p]["status"] == "pass" for p in PHASES) for c in last),

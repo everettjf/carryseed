@@ -12,6 +12,7 @@ import re
 import subprocess
 import time
 
+import business
 from lab import digest, save, session
 
 PHASES = ("install", "cold", "task", "reopen")
@@ -36,9 +37,28 @@ def verify(row, app):
         raise Blocked("version_mismatch")
 
 
+def metadata(path):
+    try:
+        with ZipFile(path) as ipa:
+            entries = [i for i in ipa.namelist() if re.fullmatch(r"Payload/[^/]+\.app/Info.plist", i)]
+            if len(entries) != 1 or ipa.getinfo(entries[0]).file_size > 1024 * 1024:
+                raise Blocked("invalid_ipa")
+            info = plistlib.loads(ipa.read(entries[0]))
+    except (BadZipFile, plistlib.InvalidFileException, ValueError, RuntimeError, OSError):
+        raise Blocked("invalid_ipa")
+    if not isinstance(info, dict) or not isinstance(info.get("CFBundleIdentifier"), str):
+        raise Blocked("invalid_ipa")
+    name = info.get("CFBundleExecutable")
+    if not isinstance(name, str) or not name or "/" in name:
+        raise Blocked("invalid_ipa")
+    return info, entries[0].split("/")[1] + "/" + name
+
+
 def install(device, row, folder, apps, mode):
     bundle = row["bundle"]
-    if mode == "installed":
+    if mode == "capture" and row.get("sha256"):
+        raise Blocked("cannot_verify_installed_ipa_hash")
+    if mode in ("installed", "capture"):
         verify(row, apps.get(bundle))
         return
     if bundle in apps:
@@ -48,14 +68,9 @@ def install(device, row, folder, apps, mode):
         raise Blocked("missing_ipa")
     if digest(path) != row.get("sha256"):
         raise Blocked("hash_mismatch")
-    try:
-        with ZipFile(path) as ipa:
-            entries = [i for i in ipa.namelist() if re.fullmatch(r"Payload/[^/]+\.app/Info.plist", i)]
-            if len(entries) != 1 or ipa.getinfo(entries[0]).file_size > 1024 * 1024:
-                raise Blocked("invalid_ipa")
-            info = plistlib.loads(ipa.read(entries[0]))
-    except (BadZipFile, plistlib.InvalidFileException):
-        raise Blocked("invalid_ipa")
+    info, executable = metadata(path)
+    if row.get("executable", executable) != executable:
+        raise Blocked("executable_mismatch")
     if info.get("CFBundleIdentifier") != bundle:
         raise Blocked("bundle_mismatch")
     verify(row, dict(version=info.get("CFBundleShortVersionString"), build=info.get("CFBundleVersion")))
@@ -71,6 +86,7 @@ def install(device, row, folder, apps, mode):
 def screen(device, row, target):
     deadline = time.monotonic() + row.get("timeout", 16)
     reason = "not_foreground"
+    stable = None
     while time.monotonic() < deadline:
         s = device.call("screen", "image=false", timeout=20)
         if s.get("app") == row["bundle"]:
@@ -80,9 +96,18 @@ def screen(device, row, target):
             for name, text in row.get("blockers", {}).items():
                 if text in words:
                     raise Blocked(name)
-            if target in words:
+            if target is None:
+                now = time.monotonic()
+                if stable is None:
+                    stable = now
+                if now - stable >= 3:
+                    return s["frame"]
+            elif target in words:
                 return s["frame"]
             reason = "no_text" if not words else "unexpected_screen"
+        else:
+            stable = None
+            reason = "not_foreground"
         time.sleep(.45)
     raise Failure(reason)
 
@@ -166,7 +191,7 @@ def run(device, rows, folder, mode):
             device.sample_memory()
         arg = "bundle=" + bundle
         phase(case, "install", lambda: install(device, row, folder, apps, mode))
-        if mode == "prepare" or case["install"]["status"] != "pass" or row["scenario"] == "inventory-v1":
+        if mode in ("prepare", "capture") or case["install"]["status"] != "pass" or row["scenario"] == "inventory-v1":
             continue
 
         def cold():
@@ -175,20 +200,23 @@ def run(device, rows, folder, mode):
                 if not re.fullmatch(r"ended [0-9]+", reply.get("result", "")):
                     raise Blocked("cold_start_unverified")
             device.call("open", arg)
-            return screen(device, row, row.get("ready", "Ready"))
+            return screen(device, row, row.get("ready") if launch else row.get("ready", "Ready"))
 
+        launch = row["scenario"] == "launch-v1"
         frame = phase(case, "cold", cold)
         if frame is None:
             continue
 
         def task():
+            if row["scenario"] == "business-v1":
+                return business.run_task(device, row, False, lambda text: screen(device, row, text), Blocked)
             case["task"]["stale_frames"] = tap(device, row, frame)
             screen(device, row, row.get("done", "Saved"))
             if row["scenario"] == "storage-v1":
                 return token(device, bundle, "Saved")
             return row["restored"]
 
-        saved = phase(case, "task", task)
+        saved = True if launch else phase(case, "task", task)
         if saved is not None:
             pending.append((case, saved))
         device.call("key", "name=home")
@@ -201,7 +229,10 @@ def run(device, rows, folder, mode):
 
         def reopen():
             device.call("open", "bundle=" + bundle)
-            screen(device, row, row.get("restored", "Restored"))
+            if row["scenario"] == "business-v1":
+                return business.run_task(device, row, True, lambda text: screen(device, row, text), Blocked)
+            target = row.get("ready") if row["scenario"] == "launch-v1" else "Restored"
+            screen(device, row, row.get("restored", target))
             if row["scenario"] == "storage-v1" and token(device, bundle, "Restored") != saved:
                 raise Failure("wrong_token")
 
@@ -222,9 +253,13 @@ def select(path, retry=None):
     if not rows or len({r["bundle"] for r in rows}) != len(rows):
         raise ValueError("empty or duplicate bundles")
     for row in rows:
-        if not re.fullmatch(r"[a-zA-Z0-9.-]+", row["bundle"]) or not row["version"] or not row["build"]:
+        if not re.fullmatch(r"[a-zA-Z0-9-]+(?:[.][a-zA-Z0-9-]+)*", row["bundle"]) or not row["version"] or not row["build"]:
             raise ValueError("invalid sample")
-        if row["scenario"] not in ("inventory-v1", "storage-v1"):
+        if row.get("executable") and not re.fullmatch(r"[^/]+[.]app/[^/]+", row["executable"]):
+            raise ValueError("invalid executable")
+        if row["scenario"] == "business-v1" and row in business.samples():
+            continue
+        if row["scenario"] not in ("inventory-v1", "storage-v1", "launch-v1"):
             if row["scenario"] != "tap-v1" or not all(row.get(k) for k in ("ready", "tap", "done", "restored")):
                 raise ValueError("incomplete scenario")
     if retry:
@@ -241,20 +276,38 @@ def select(path, retry=None):
 
 
 def passed_case(case, mode):
-    if mode == "prepare" or case["sample"]["scenario"] == "inventory-v1":
+    if mode in ("prepare", "capture") or case["sample"]["scenario"] == "inventory-v1":
         return case["install"]["status"] == "pass"
+    if case["sample"]["scenario"] == "launch-v1":
+        return all(case[p]["status"] == "pass" for p in ("install", "cold", "reopen"))
     return all(case[p]["status"] == "pass" for p in PHASES)
+
+
+def coverage(cases):
+    launches = [c for c in cases if c["sample"]["scenario"] == "launch-v1"]
+    return dict(launch_only=len(launches),
+                foreground_pass=sum(not c["sample"].get("ready") and passed_case(c, "installed") for c in launches),
+                ready_pass=sum(bool(c["sample"].get("ready")) and passed_case(c, "installed") for c in launches))
 
 
 def summarize(cases, elapsed, mode="install"):
     passed = sum(passed_case(c, mode) for c in cases)
     tested = sum(c["reopen"]["status"] in ("pass", "fail") for c in cases)
-    return dict(total=len(cases), mode=mode, passed=passed, seconds=round(elapsed, 2),
+    return dict(**coverage(cases), total=len(cases), mode=mode, passed=passed, seconds=round(elapsed, 2),
                 inventory_only=sum(c["sample"]["scenario"] == "inventory-v1" for c in cases),
                 full_pass=sum(all(c[p]["status"] == "pass" for p in PHASES) for c in cases),
                 control_timeouts=sum(c[p].get("reason") == "control_timeout" for c in cases for p in PHASES),
                 completed_per_hour=round(tested * 3600 / elapsed, 2),
                 counts={p: dict(Counter(c[p]["status"] for c in cases)) for p in PHASES})
+
+
+def verify_snapshot(source, samples):
+    pinned = {r["bundle"]: r for r in select(source / "samples.json")}
+    for row in samples:
+        original = pinned.get(row["bundle"])
+        keys = ("version", "build", "sha256", "executable")
+        if not original or any(row.get(k) != original.get(k) for k in keys):
+            raise ValueError("sample not pinned by snapshot")
 
 
 if __name__ == "__main__":
@@ -263,7 +316,7 @@ if __name__ == "__main__":
     parser.add_argument("revision")
     parser.add_argument("output", type=Path)
     parser.add_argument("manifest", type=Path)
-    parser.add_argument("--mode", choices=["install", "installed", "prepare"], default="install")
+    parser.add_argument("--mode", choices=["install", "installed", "prepare", "capture"], default="install")
     parser.add_argument("--retry", type=Path, action="append")
     parser.add_argument("--limit", type=int)
     parser.add_argument("--offset", type=int, default=0)
@@ -272,6 +325,11 @@ if __name__ == "__main__":
     if args.offset < 0 or (args.limit is not None and args.limit < 1):
         parser.error("invalid offset or limit")
     samples = select(args.manifest, args.retry)[args.offset:][:args.limit]
+    preparing = args.mode in ("prepare", "capture")
+    if preparing and args.workers != 1:
+        parser.error("a reusable snapshot needs one worker")
+    if args.mode == "installed" and (args.source / "samples.json").exists():
+        verify_snapshot(args.source, samples)
     if samples:
         workers = min(len(samples), args.workers)
         started = time.monotonic()
@@ -280,8 +338,9 @@ if __name__ == "__main__":
             folder = args.output if workers == 1 else args.output / f"worker-{i}"
             with session(args.source, args.revision, folder) as dev:
                 report = run(dev, samples[i::workers], args.manifest.parent, args.mode)
-                if args.mode == "prepare" and all(passed_case(c, args.mode) for c in report["cases"]):
+                if preparing and all(passed_case(c, args.mode) for c in report["cases"]):
                     dev.snapshot()
+                    save(dev.folder / "prepared" / "samples.json", samples)
                 return report
 
         if workers > 1:
