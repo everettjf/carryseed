@@ -8,9 +8,11 @@ Opening an app is not a guarantee that its account, network service or hardware 
 work. The following issues remain in the compatibility sample:
 
 - **台球游戏 — 真实模拟台球对抗单机小游戏** (`com.jc.billiardsforhegemony`): an older SDK
-  requests the missing private `_LSDefaults` key `securePeferencesFileURL` and terminates
-  with `NSUnknownKeyException`. A diagnostic-only missing-value stub prevented that
-  exception but left the game loading; it is not a verified fix and is not shipped.
+  requested the missing private `_LSDefaults` key `securePeferencesFileURL` and terminated
+  with `NSUnknownKeyException` in the 0.17.5 baseline. The final candidate still crashes
+  with a clean app state; state preserved after diagnosis can instead remain loading.
+  A playable game is unverified.
+  A diagnostic-only missing-value stub also left it loading and is not shipped.
 - **同城租房** (`com.NuanuanTC.app`): its `api.nuanuan.net` and `apis.nuanuan.net` services
   time out in both native macOS URLSession and the guest. The loading screen remains.
 - **古诗词云** (`cc.gushiyun.shici`): its bundled service hostname
