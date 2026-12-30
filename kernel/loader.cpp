@@ -381,16 +381,17 @@ bool is_safe_svc_next(uint32_t next) {
 
 // Finds a free guest range of `len` bytes in the shared region within ARM64 `b` range
 // (±120 MiB) of every address in [lo, hi).
-uint64_t alloc_trampoline_near(uint64_t lo, uint64_t hi, uint64_t len) {
+uint64_t alloc_trampoline_near(uint64_t lo, uint64_t hi, uint64_t len,
+                               uint64_t floor = vm::kSharedRegionBase) {
   constexpr uint64_t kMaxSpan = 0x07800000ull;  // 120 MiB (< 128 MiB B limit)
   uint64_t up_start = vm::round_up(hi);
   uint64_t up_end = lo + kMaxSpan;
-  if (up_start < vm::kSharedRegionBase) up_start = vm::kSharedRegionBase;
+  if (up_start < floor) up_start = floor;
   for (uint64_t a = up_start; a + len <= up_end && a + len <= vm::kNestingStart; a += vm::kPage) {
     if (vm::is_free(a, len)) return a;
   }
-  uint64_t dn_end = hi > kMaxSpan ? hi - kMaxSpan : vm::kSharedRegionBase;
-  if (dn_end < vm::kSharedRegionBase) dn_end = vm::kSharedRegionBase;
+  uint64_t dn_end = hi > kMaxSpan ? hi - kMaxSpan : floor;
+  if (dn_end < floor) dn_end = floor;
   uint64_t dn_start = vm::round_down(lo);
   if (dn_start >= len + dn_end) {
     for (uint64_t a = dn_start - len; a >= dn_end; a -= vm::kPage) {
@@ -728,18 +729,56 @@ void reset_and_map_shared_cache(const char* guest_dir) {
 }
 
 void rewrite_tpidrro(uint64_t addr, uint64_t len) {
-  // mrs xN, tpidrro_el0 -> mov xN, x18 (guest thread pointer lives in x18);
-  // mrs xN, tpidr_el0   -> mov xN, xzr (guest CPU 0; TPIDR_EL0 holds ThreadHost*).
+  // TPIDRRO_EL0 is independent of x18. Use small nearby code blocks, as fwprep
+  // does for the shared cache. TPIDR_EL0 reads in guest code still report CPU 0.
   auto* w = reinterpret_cast<uint32_t*>(addr);
   uint64_t n = len / 4, hits = 0;
+  std::vector<uint64_t> sites;
   for (uint64_t i = 0; i < n; ++i) {
     if ((w[i] & 0xFFFFFFE0u) == 0xD53BD060u) {
-      w[i] = 0xAA1203E0u | (w[i] & 31);
+      if ((w[i] & 31) == 31) w[i] = 0xD503201Fu;
+      else sites.push_back(addr + i*4);
       ++hits;
     } else if ((w[i] & kMrsTpidrMask) == kMrsTpidrEl0) {
       w[i] = kMovFromXzr | (w[i] & 31);
       ++hits;
     }
+  }
+  for (size_t begin = 0; begin < sites.size();) {
+    size_t end = begin + 1;
+    while (end < sites.size() && sites[end] - sites[begin] < (64ull << 20)) ++end;
+    const uint64_t bytes = vm::round_up((end - begin) * 12);
+    uint64_t at = 0;
+    for (int attempt = 0; attempt < 8; ++attempt) {
+      at = alloc_trampoline_near(sites[begin], sites[end-1]+4, bytes, vm::kGuestLo);
+      if (!at || vm::claim(at, bytes)) break;
+      at = 0;
+    }
+    if (at) {
+      void* memory = mmap(reinterpret_cast<void*>(at), bytes, PROT_READ | PROT_WRITE,
+                          MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+      if (memory == MAP_FAILED) { vm::release(at, bytes); at = 0; }
+    }
+    for (size_t i = begin; i < end; ++i) {
+      auto* site = reinterpret_cast<uint32_t*>(sites[i]);
+      const uint32_t rt = *site & 31;
+      const uint64_t target = at + (i-begin)*12;
+      uint32_t forward = 0, backward = 0;
+      if (at && encode_b(sites[i], target, &forward) && encode_b(target+8, sites[i]+4, &backward)) {
+        auto* code = reinterpret_cast<uint32_t*>(target);
+        code[0] = kMrsTpidrEl0 | rt;
+        code[1] = 0xF9400800u | (rt<<5) | rt;  // ThreadHost.tsd at offset 16
+        code[2] = backward;
+        *site = forward;
+      } else {
+        *site = 0xD420FC00u | (rt<<5);  // software TLS read when no nearby range is free
+      }
+    }
+    if (at) {
+      __builtin___clear_cache(reinterpret_cast<char*>(at), reinterpret_cast<char*>(at+bytes));
+      mprotect(reinterpret_cast<void*>(at), bytes, PROT_READ | PROT_EXEC);
+    }
+    begin = end;
   }
   if (hits) {
     __builtin___clear_cache(reinterpret_cast<char*>(addr), reinterpret_cast<char*>(addr + len));
@@ -830,6 +869,20 @@ static int map_macho(const char* guest_path, uint32_t filetype, Image* out) {
     slide = vm::allocate(aligned_total + vm::kPage, 0x104000000ull);
     if (!slide) { close(fd); return 12; }
     dyld_tramp = slide + aligned_total;
+  }
+  // Reserve later segments before allocating TLS code beside __TEXT.
+  for (uint32_t i = 0, off = 0; i < ncmds; ++i) {
+    uint32_t cmd, size = macho::command_at(cmds, sizeofcmds, off, &cmd);
+    if (!size) { close(fd); return 8; }
+    if (cmd == 0x19 && size >= 72) {
+      const uint64_t start = rd<uint64_t>(cmds+off+24) + slide;
+      const uint64_t length = rd<uint64_t>(cmds+off+32);
+      if (length && start >= vm::kGuestLo) {
+        if (!vm::range_in_guest(start, length)) { close(fd); return 8; }
+        vm::mark(start, length, true);
+      }
+    }
+    off += size;
   }
   for (uint32_t i = 0, off = 0; i < ncmds; ++i) {
     uint32_t cmd, size = macho::command_at(cmds, sizeofcmds, off, &cmd);

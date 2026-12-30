@@ -858,6 +858,14 @@ const arm64eCache = "dyld_shared_cache_arm64e"
 
 var cacheFileName = regexp.MustCompile(`^dyld_shared_cache_arm64e(_x1)?(\.[0-9]+(\.dyld[a-z]+)?)?$`)
 
+// Numeric subcache names also load on older ikernel versions. Generated TLS
+// code is mapped by the kernel but is not an original firmware cache image.
+const tlsIslandSuffix = ".999.dyldtls"
+
+func sourceCacheFile(name string) bool {
+	return cacheFileName.MatchString(name) && !strings.HasSuffix(name, tlsIslandSuffix)
+}
+
 // Match ikernel's preference if both families are present.
 func cacheMain(dir string) (string, error) {
 	for _, name := range []string{arm64eCache, arm64eCache + "_x1"} {
@@ -1140,7 +1148,7 @@ func hostAuxFlag(tag, bit uint64) bool {
 // An install can leave these out before unpacking. The standalone cache command
 // also accepts a directory that already contains them.
 func discardCacheFile(name string) bool {
-	if !cacheFileName.MatchString(strings.TrimSuffix(name, filepath.Ext(name))) {
+	if !sourceCacheFile(strings.TrimSuffix(name, filepath.Ext(name))) {
 		return false
 	}
 	switch filepath.Ext(name) {
@@ -1164,7 +1172,7 @@ func prepareCache(dir string, o Options, progress func(done, total int)) error {
 			if err := os.Remove(p); err != nil {
 				return err
 			}
-		} else if cacheFileName.MatchString(filepath.Base(p)) {
+		} else if sourceCacheFile(filepath.Base(p)) {
 			files = append(files, p)
 		}
 	}
@@ -1204,6 +1212,9 @@ func prepareCache(dir string, o Options, progress func(done, total int)) error {
 		if err := os.WriteFile(filepath.Join(dir, plainNewerFile), []byte("1\n"), 0o644); err != nil {
 			return err
 		}
+	}
+	if err := islandTLS(dir); err != nil {
+		return err
 	}
 	return saveRestoreFiles(dir)
 }
@@ -1254,7 +1265,7 @@ func refreshPlainNewer(dir string, files []string) error {
 		}()
 	}
 	for _, p := range files {
-		if cacheFileName.MatchString(filepath.Base(p)) {
+		if sourceCacheFile(filepath.Base(p)) {
 			next <- p
 		}
 	}
@@ -1292,6 +1303,9 @@ func prepareCacheFile(path string, o Options, patch bool) error {
 		}
 		for _, m := range plain {
 			if m.initp&4 != 0 {
+				if err := recordTLSIndex(filepath.Dir(path), b, m); err != nil {
+					return err
+				}
 				rewriteTpidrro(b, m)
 				rewriteCode(b, m, o)
 			}
@@ -1354,10 +1368,10 @@ func patchCache(dir string) error {
 	}
 	selectCodePatches(all[0])
 	if len(activePatches) == 0 {
-		return nil
+		return islandTLS(dir)
 	}
 	for _, p := range all {
-		if !cacheFileName.MatchString(filepath.Base(p)) {
+		if !sourceCacheFile(filepath.Base(p)) {
 			continue
 		}
 		if err := mapFile(p, func(b []byte) error {
@@ -1370,14 +1384,21 @@ func patchCache(dir string) error {
 			return fmt.Errorf("%s: %w", filepath.Base(p), err)
 		}
 	}
+	if err := islandTLS(dir); err != nil {
+		return err
+	}
 	return saveRestoreFiles(dir)
 }
+
+// TLS bridges read ThreadHost.tsd independently of guest x18. Version 2
+// records original reads and restricts inference for caches predating the index.
+const tlsCachePatchVersion = 2
 
 // A watch's root prepared by an older fwprep gets the code patches added since, before a
 // boot (`fwprep job`): the cache's files are patched in place, as `cache -patch-only` does,
 // once for each version of the list (a patch already made is left). The Data volume is not
 // touched. For existing phone roots use cache -patch-only on the OS cryptex.
-const watchCachePatchVersion = "2\n" // 1: the empty face gallery; 2: appsRestoreFile
+const watchCachePatchVersion = "3\n" // 1: the empty face gallery; 2: appsRestoreFile; 3: independent TLS reads
 
 func refreshWatchCachePatches(root string) error {
 	if !isWatch(root) {
@@ -1402,7 +1423,7 @@ func refreshWatchCachePatches(root string) error {
 
 // A Vision Pro's root prepared by an older fwprep gets visionCodePatches before a boot, as a
 // watch's does (refreshWatchCachePatches): 1: the Environment's world anchor; 2: 1.5 m down.
-const visionCachePatchVersion = "vision-2\n"
+const visionCachePatchVersion = "vision-3\n"
 
 func refreshVisionCachePatches(root string) error {
 	if !isVision(root) {
@@ -1520,7 +1541,7 @@ func writePref(path string, prefs map[string]any) error {
 	return nil
 }
 
-const macCachePatchVersion = "mac-2\n" // mac-1: libmalloc fallback; mac-2: .resolve/33, umask perms, 8-bit FB, LaunchAgents prune
+const macCachePatchVersion = "mac-3\n" // mac-1: libmalloc fallback; mac-2: .resolve/33, umask perms, 8-bit FB, LaunchAgents prune; mac-3: independent TLS reads
 
 func refreshMacCachePatches(root string) error {
 	if !isMac(root) {
@@ -1569,7 +1590,7 @@ func cloneCache(src, dir string) error {
 		return err
 	}
 	for _, p := range all {
-		if !cacheFileName.MatchString(filepath.Base(p)) {
+		if !sourceCacheFile(filepath.Base(p)) {
 			continue
 		}
 		to := filepath.Join(dir, filepath.Base(p))
@@ -1583,6 +1604,22 @@ func cloneCache(src, dir string) error {
 	}
 	if err := os.Remove(filepath.Join(dir, islandFile)); err != nil && !os.IsNotExist(err) {
 		return err
+	}
+	indexes, err := filepath.Glob(filepath.Join(dir, "idroid-tsd-*"))
+	if err != nil {
+		return err
+	}
+	for _, index := range indexes {
+		if err := os.Remove(index); err != nil {
+			return err
+		}
+	}
+	for _, cache := range []string{arm64eCache, arm64eCache + "_x1"} {
+		for _, suffix := range []string{tlsIslandSuffix, tlsIslandSuffix + ".pending"} {
+			if err := os.Remove(filepath.Join(dir, cache+suffix)); err != nil && !os.IsNotExist(err) {
+				return err
+			}
+		}
 	}
 	return nil
 }
