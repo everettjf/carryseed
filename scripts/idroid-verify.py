@@ -34,6 +34,21 @@ def verify_apps(folders, manifest):
     return comparison
 
 
+def check_reproducer(folder, guest, candidate):
+    probe = read(folder, "guest.json")
+    if (probe["test"] != guest or probe["binary"] != digest(ROOT / "build/guest" / guest)
+            or probe["passed"] != candidate or probe["code"] != (0 if candidate else 1)):
+        raise ValueError("need a reproducible guest failure followed by a pass")
+    if guest == "decmpfs":
+        expected = {"done"} if candidate else {
+            "unexpected volume compression capability",
+            "setxattr did not refuse compression",
+            "fsetxattr did not refuse compression",
+        }
+        if not expected.issubset((folder / "guest.log").read_text().splitlines()):
+            raise ValueError("missing decmpfs observations")
+
+
 def verify_controls(folders, kernels, apps, guest, required):
     seen = set()
     reference = None
@@ -48,10 +63,7 @@ def verify_controls(folders, kernels, apps, guest, required):
         seen.add(meta["id"])
         if i >= 2:
             continue
-        probe = read(folder, "guest.json")
-        if (probe["test"] != guest or probe["binary"] != digest(ROOT / "build/guest" / guest)
-                or probe["passed"] != bool(i) or probe["code"] != 1 - i):
-            raise ValueError("need a reproducible guest failure followed by a pass")
+        check_reproducer(folder, guest, bool(i))
         if set(cases) != set(required):
             raise ValueError("ABI coverage mismatch")
         for name, (binary, (status, records)) in cases.items():
@@ -98,12 +110,18 @@ def verify(args):
             raise ValueError("kernel artifact mismatch")
     folders = [args.controls / name for name in ("base", "candidate")]
     verify_controls(folders, kernels, apps, args.guest, args.controls_list)
+    replay = read(args.replay, "result.json")
+    upstream_build = ROOT / "build/idroid-lab" / tip
+    provenance = read(upstream_build, "upstream.json")
+    if (provenance["upstream"] != tip or provenance["sha256"] != replay["engine"]
+            or digest(upstream_build / "ikernel") != replay["engine"]):
+        raise ValueError("wrong upstream engine")
     flow["exporter"]["export"](argparse.Namespace(commit=tracked["local"], paths=[], abi=args.abi,
         title=tracked["title"], repo=args.repo, tip=tip, run=folders[1], replay=args.replay, out=args.out))
     save(args.out / "verification.json", dict(upstream=tip, carryseed=head, imports=imports, kernels=kernels,
         guest=args.guest, abi=sorted(args.controls_list), app_manifest=digest(args.manifest),
         phases=comparison["counts"], runs=[read(f, "run.json")["id"] for f in folders + apps],
-        export=tracked, patch=digest(args.out / "change.patch"), replay=read(args.replay, "result.json")["engine"]))
+        export=tracked, patch=digest(args.out / "change.patch"), replay=replay["engine"]))
 
 
 if __name__ == "__main__":
