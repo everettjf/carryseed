@@ -153,7 +153,47 @@ file size in Browse and reads the content back after reboot. ScriptWidget
 renders its bundled empty template and repeats the preview after reboot.
 No purchase, login or external widget installation is part of these checks.
 
+### Fault diagnostics
+
+On a failed UI phase or control error the runner attempts to collect evidence
+under the private worker directory in evidence/BUNDLE/PHASE. For a new crash it
+matches the bundle or the exact app/executable suffix of the reported process
+path. Otherwise it checks two foreground screenshots one second apart, then
+requests the app's live stacks and logs. Network errors and loading stalls
+require matching visible messages. White screens require two nearly white
+images with a blank center, allowing for iPad window borders. These are observed
+symptoms. A network message alone cannot establish the cause of a transport
+failure. Unmatched evidence remains unknown. Never publish raw screenshots,
+stacks, crash reports or logs without reviewing them for private data.
+
+```sh
+python3 tests/apps/fixtures.py build/faults --faults
+python3 tests/apps/batch.py "$DEVICE" 2faf5034 build/fault-run build/faults/samples.json
+python3 tests/apps/diagnostics.py build/fault-run
+```
+
+The middle command should exit 1 because the four fixtures deliberately fail.
+The final check requires all four expected labels, verified kernel boots,
+three sets of live frames and screenshots, and crash frames. The network
+fixture displays a controlled error message without making a network request.
+
 ## 3 · Repeat and locate
+
+For a prepared snapshot with a receipt, run both kernels twice with the same
+manifest. Each pair uses two isolated VMs. The launcher serializes the short
+clone step in one process, keeping both source locks intact. Use
+`--parallel 1` on a memory-constrained host. Avoid starting independent
+launchers simultaneously against the same snapshot.
+
+```sh
+python3 tests/apps/matrix.py build/pin/prepared c4e0d03d 2faf5034 build/matrix build/pin/prepared/samples.json
+```
+
+Inspect comparison.json and the four worker directories a1, a2, b1 and b2.
+Each phase compares status, reason and symptom across repeats. Launch-only
+tasks are skipped. The command exits nonzero on regressions, inconsistent
+repeats, persistent failures or inconclusive checks. A passing foreground
+check only establishes foreground presence for the selected interval.
 
 Use `--workers 2` for two independent devices. Start with one and check available
 memory before increasing concurrency. A worker runs one case at a time. Its

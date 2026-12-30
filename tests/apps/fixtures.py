@@ -12,14 +12,17 @@ from zipfile import ZipFile, ZIP_DEFLATED
 from lab import digest, save
 
 
-def fixtures(out):
+def fixtures(out, faults=False):
     with tempfile.TemporaryDirectory() as tmp:
         src = Path(tmp)
         sp.run(["xcrun", "-sdk", "iphoneos", "swiftc", "-parse-as-library", "-O", "-target",
                 "arm64-apple-ios17.0", Path(__file__).with_name("Sample.swift"), "-o", src / "Sample"], check=True)
         rows = []
-        for i in range(100):
+        symptoms = ["white_screen", "stalled_launch", "network_error", "crash"]
+        for i in range(len(symptoms) if faults else 100):
             bundle = f"org.carryseed.fixture.{i:03}"
+            if faults:
+                bundle = f"org.carryseed.fault.{i:03}"
             app = src / "Payload" / f"Sample{i:03}.app"
             app.mkdir(parents=True)
             shutil.copy2(src / "Sample", app / "Sample")
@@ -37,6 +40,9 @@ def fixtures(out):
                         z.write(f, f.relative_to(src))
             rows.append(dict(bundle=bundle, version="1.0", build="1", scenario="storage-v1",
                              sha256=digest(ipa)))
+            if faults:
+                rows[-1].update(scenario="launch-v1", ready="Ready", timeout=7,
+                                executable=app.name + "/Sample", expected=symptoms[i])
         return rows
 
 
@@ -51,7 +57,9 @@ def catalog(path):
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("out", type=Path)
-    p.add_argument("--catalog", type=Path)
+    group = p.add_mutually_exclusive_group()
+    group.add_argument("--faults", action="store_true")
+    group.add_argument("--catalog", type=Path)
     a = p.parse_args()
     a.out.mkdir(mode=0o700, parents=True)
-    save(a.out / "samples.json", catalog(a.catalog) if a.catalog else fixtures(a.out))
+    save(a.out / "samples.json", catalog(a.catalog) if a.catalog else fixtures(a.out, a.faults))

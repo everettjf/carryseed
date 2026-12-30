@@ -62,7 +62,18 @@ struct Sample {
 }
 
 @main struct Fixture: App {
-    var body: some Scene { WindowGroup { Page() } }
+    var body: some Scene { WindowGroup {
+        if Bundle.main.bundleIdentifier!.hasPrefix("org.carryseed.fault.") {
+            switch Sample().index {
+            case 0: Color.white.ignoresSafeArea()
+            case 1: Text("Loading").font(.largeTitle)
+            case 2: Text("Network unavailable").font(.title)
+            default: Text("Starting").onAppear { fatalError("Controlled lab crash") }
+            }
+        } else {
+            Page()
+        }
+    } }
 }
 
 struct Page: View {

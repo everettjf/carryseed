@@ -35,6 +35,8 @@ class Fake:
             self.taps += 1
             if self.taps == 1:
                 raise RuntimeError("screen changed, nothing was done")
+        if op == "stacks":
+            return dict(processes=[])
         if op == "log":
             return dict(lines=["LabRestored " + self.restore if self.rebooted else "LabSaved 12345678"])
         if op == "crash":

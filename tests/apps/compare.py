@@ -37,7 +37,9 @@ def load_worker(folder):
                 key = c["sample"]["bundle"] + "/" + phase
                 if key in cases:
                     raise ValueError("duplicate sample")
-                cases[key] = ((report["mode"], c["sample"]), (c[phase]["status"], c[phase].get("reason")))
+                result = c[phase]
+                value = (result["status"], result.get("reason"), result.get("diagnosis", {}).get("symptom"))
+                cases[key] = ((report["mode"], c["sample"]), value)
                 seconds[key] = c[phase].get("seconds")
     return meta, cases, seconds
 
@@ -79,7 +81,10 @@ def compare(folders):
         if any(c[name][0] != cases[0][name][0] for c in cases):
             raise ValueError(f"{name} changed")
         values = [c[name][1] for c in cases]
-        verdict = classify(*values)
+        identity = cases[0][name][0]
+        skipped = (isinstance(identity, tuple) and identity[1]["scenario"] == "launch-v1"
+                   and name.endswith("/task") and all(v[0] == "not_run" for v in values))
+        verdict = "skipped" if skipped else classify(*values)
         if meta[0]["kernel"]["sha256"] == meta[2]["kernel"]["sha256"] and len(set(values)) > 1:
             verdict = "unstable"
         rows.append(dict(case=name, verdict=verdict, results=values, seconds=[t.get(name) for t in times]))

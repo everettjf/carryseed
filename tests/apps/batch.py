@@ -13,6 +13,7 @@ import subprocess
 import time
 
 import business
+import diagnostics
 from lab import digest, save, session
 
 PHASES = ("install", "cold", "task", "reopen")
@@ -162,6 +163,7 @@ def run(device, rows, folder, mode):
     def phase(case, name, action):
         begin = time.monotonic()
         result = case[name]
+        baseline = crashes() if name != "install" else None
         try:
             value = action()
             result.update(status="pass")
@@ -178,6 +180,12 @@ def run(device, rows, folder, mode):
             result.update(status="blocked", reason="control_error")
         finally:
             result["seconds"] = round(time.monotonic() - begin, 2)
+            if name != "install" and (result["status"] == "fail" or
+                                      result.get("reason") in ("control_error", "control_timeout")):
+                try:
+                    result["diagnosis"] = diagnostics.collect(device, case["sample"], name, baseline, crashes())
+                except diagnostics.ERRORS:
+                    result["diagnosis"] = dict(symptom="unknown", collection_failed=True)
             print(case["sample"]["bundle"], name, result, flush=True)
             checkpoint()
 
@@ -287,7 +295,9 @@ def coverage(cases):
     launches = [c for c in cases if c["sample"]["scenario"] == "launch-v1"]
     return dict(launch_only=len(launches),
                 foreground_pass=sum(not c["sample"].get("ready") and passed_case(c, "installed") for c in launches),
-                ready_pass=sum(bool(c["sample"].get("ready")) and passed_case(c, "installed") for c in launches))
+                ready_pass=sum(bool(c["sample"].get("ready")) and passed_case(c, "installed") for c in launches),
+                symptoms=dict(Counter(c[p]["diagnosis"]["symptom"] for c in cases for p in PHASES
+                                      if "diagnosis" in c[p])))
 
 
 def summarize(cases, elapsed, mode="install"):
