@@ -29,6 +29,7 @@ The documents below began as iDroid's and describe the parts Carryseed took from
 
 ## Documents
 
+- [Layers and iDroid backports](layers.md) — boundaries, weekly reports and taking one patch.
 - [Architecture & layout](architecture.md) — how `ikernel`, firmware preparation (`fwprep`) and
   the links to the host work, plus the full repository layout.
 - [Firmware files and tools](building.md) — the host-side `work/` firmware paths and `fwprep`'s
