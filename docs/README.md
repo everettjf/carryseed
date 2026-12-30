@@ -16,6 +16,7 @@ published at [carryseed.com/docs](https://carryseed.com/docs/).
   OpenSSH: what each is, its project, how to install and use it (0.10).
 - [Agents](agents.md): the `carryseed` command and MCP server an AI operates a device with (0.7).
 - [How it works](how-it-works.md): the ideas, from trapped system calls to the Mac's GPU.
+- [Kernel regression and iDroid collaboration plan](kernel-regression-plan.md) (中文)
 - [Architecture on the Mac](mac-architecture.md): the pieces on the Mac and in the VM.
 - [Build Carryseed for Apple silicon](vm.md): building Carryseed.app yourself.
 - [A Metal device for iOS on the Mac](mac-gpu.md): the VM and the GPU path on the Mac.
