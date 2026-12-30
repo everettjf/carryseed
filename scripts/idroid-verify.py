@@ -78,15 +78,15 @@ def verify_controls(folders, kernels, apps, guest, required):
 def verify(args):
     links = read(HERE, "idroid-links.json")
     tracked = next((i for i in links["outbound"] if i["abi"] == args.abi), None)
-    if not tracked or tracked["pr"] is not None:
-        raise ValueError("select one unsubmitted tracked export")
+    if not tracked:
+        raise ValueError("select a tracked export")
     report = read(args.scan, "flow.json")
     tip = flow["resolve"](args.repo, args.tip)
     head = flow["resolve"](ROOT, "HEAD")
     if tip != report["upstream"] or head != report["carryseed"] or report["imports"] != links["inbound"]:
         raise ValueError("refresh the scan against these exact revisions")
     flow["check_links"](ROOT, args.repo, head, tip, links)
-    if not any(r["local"] == tracked["local"] and r["status"] == "candidate"
+    if not any(r["local"] == tracked["local"] and r["status"] == "candidate" and r.get("pr") == tracked["pr"]
                and f"tests/abi/{args.abi}.c" in r["paths"] for r in report["outbound"]):
         raise ValueError("outbound patch needs review")
     apps = [args.matrix / name for name in ("a1", "a2", "b1", "b2")]
@@ -116,12 +116,20 @@ def verify(args):
     if (provenance["upstream"] != tip or provenance["sha256"] != replay["engine"]
             or digest(upstream_build / "ikernel") != replay["engine"]):
         raise ValueError("wrong upstream engine")
-    flow["exporter"]["export"](argparse.Namespace(commit=tracked["local"], paths=[], abi=args.abi,
-        title=tracked["title"], repo=args.repo, tip=tip, run=folders[1], replay=args.replay, out=args.out))
+    if tracked["pr"] is None:
+        flow["exporter"]["export"](argparse.Namespace(commit=tracked["local"], paths=[], abi=args.abi,
+            title=tracked["title"], repo=args.repo, tip=tip, run=folders[1], replay=args.replay, out=args.out))
+        patch = digest(args.out / "change.patch")
+    else:
+        # Replay the pinned source and engine without preparing a duplicate submission.
+        flow["exporter"]["evidence"](args.abi, tracked["local"], (args.repo, tip), folders[1], args.replay)
+        args.out.mkdir(mode=0o700, parents=True)
+        patch = None
+        print(f"Tracked PR: https://github.com/tiann/iDroid/pull/{tracked['pr']}")
     save(args.out / "verification.json", dict(upstream=tip, carryseed=head, imports=imports, kernels=kernels,
         guest=args.guest, abi=sorted(args.controls_list), app_manifest=digest(args.manifest),
         phases=comparison["counts"], runs=[read(f, "run.json")["id"] for f in folders + apps],
-        export=tracked, patch=digest(args.out / "change.patch"), replay=replay["engine"]))
+        export=tracked, patch=patch, replay=replay["engine"]))
 
 
 if __name__ == "__main__":

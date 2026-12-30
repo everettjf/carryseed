@@ -18,7 +18,7 @@
       "local": "ae1d40514aff24c628d09df101525ecdff4e3d12",
       "abi": "renamenofollow",
       "title": "abi: check both symlink parents under RENAME_NOFOLLOW_ANY",
-      "pr": null
+      "pr": 6059
     }
   ]
 }
