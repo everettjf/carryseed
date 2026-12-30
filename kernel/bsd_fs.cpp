@@ -211,13 +211,19 @@ uint32_t cmn_size(int bit) {
 // with the guest's modes, extended attributes and (unless the caller is to own the copy)
 // owners. APFS shares the blocks; here a reflink is tried and otherwise the data is
 // copied. Returns a Darwin errno.
-int clone_tree(const char* src, const char* dst, bool own, bool copy_acl, int depth = 0) {
+// Directory recursion shares scratch storage so deep bundles fit the trap stack.
+struct CloneScratch {
+  char target[path::kMax], data[1 << 16], names[4096], value[8192];
+  d::FileSecurity acl;
+};
+
+int clone_entry(char* src, char* dst, bool own, bool copy_acl, CloneScratch& scratch, int depth) {
   struct stat st;
   if (lstat(src, &st) != 0) return d::err(errno);
   struct stat guest = st;
   d::apply_guest_mode(guest, src, -1, false);
   if (S_ISLNK(st.st_mode)) {
-    char target[path::kMax];
+    auto& target = scratch.target;
     ssize_t n = readlink(src, target, sizeof target - 1);
     if (n < 0) return d::err(errno);
     target[n] = 0;
@@ -228,12 +234,17 @@ int clone_tree(const char* src, const char* dst, bool own, bool copy_acl, int de
     DIR* dir = opendir(src);
     if (!dir) return d::err(errno);
     int e = 0;
+    const size_t slen = strlen(src), dlen = strlen(dst);
     while (dirent* de = readdir(dir)) {
       if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, "..")) continue;
-      char s2[path::kMax], d2[path::kMax];
-      if (snprintf(s2, sizeof s2, "%s/%s", src, de->d_name) >= static_cast<int>(sizeof s2) ||
-          snprintf(d2, sizeof d2, "%s/%s", dst, de->d_name) >= static_cast<int>(sizeof d2)) { e = d::ENAMETOOLONG_; break; }
-      if ((e = clone_tree(s2, d2, own, copy_acl, depth + 1))) break;
+      const size_t len = strlen(de->d_name) + 1;
+      if (slen + 1 + len > path::kMax || dlen + 1 + len > path::kMax) { e = d::ENAMETOOLONG_; break; }
+      src[slen] = dst[dlen] = '/';
+      memcpy(src + slen + 1, de->d_name, len);
+      memcpy(dst + dlen + 1, de->d_name, len);
+      e = clone_entry(src, dst, own, copy_acl, scratch, depth + 1);
+      src[slen] = dst[dlen] = 0;  // Restore parents for siblings and directory metadata.
+      if (e) break;
     }
     closedir(dir);
     if (e) return e;
@@ -258,7 +269,7 @@ int clone_tree(const char* src, const char* dst, bool own, bool copy_acl, int de
         if (k == 0) break;
         if (errno == EINTR) continue;
         // (not across these file systems, or not this kernel): by hand
-        char buf[1 << 16];
+        auto& buf = scratch.data;
         ssize_t r;
         while ((r = read(in, buf, sizeof buf)) > 0)
           if (write(out, buf, static_cast<size_t>(r)) != r) { e = d::err(errno); break; }
@@ -266,6 +277,10 @@ int clone_tree(const char* src, const char* dst, bool own, bool copy_acl, int de
         break;
       }
     }
+    // APFS clones keep a regular file's access and modification times. Use the
+    // snapshot from before the fallback copy read the source and wrote the clone.
+    const timespec times[] = {st.st_atim, st.st_mtim};
+    if (!e && futimens(out, times) != 0) e = d::err(errno);
     close(in);
     close(out);
     if (e) { unlink(dst); return e; }
@@ -274,7 +289,8 @@ int clone_tree(const char* src, const char* dst, bool own, bool copy_acl, int de
   }
   if (!S_ISLNK(st.st_mode)) {
     // The firmware's own attributes (not the ones the mode and owner are kept in).
-    char names[4096], value[8192];
+    auto& names = scratch.names;
+    auto& value = scratch.value;
     ssize_t n = llistxattr(src, names, sizeof names);
     for (ssize_t i = 0; i < n; i += static_cast<ssize_t>(strlen(names + i)) + 1) {
       if (strncmp(names + i, "user.", 5) != 0 || strncmp(names + i, "user.idroid.", 12) == 0) continue;
@@ -282,7 +298,7 @@ int clone_tree(const char* src, const char* dst, bool own, bool copy_acl, int de
       if (v >= 0) lsetxattr(dst, names + i, value, static_cast<size_t>(v), 0);
     }
     if (copy_acl) {
-      d::FileSecurity acl;
+      auto& acl = scratch.acl;
       uint32_t len = d::read_acl(src, -1, false, acl);
       if (len) {
         if (int e = d::write_acl(dst, -1, false, &acl, len)) return e;
@@ -296,6 +312,12 @@ int clone_tree(const char* src, const char* dst, bool own, bool copy_acl, int de
   if (own) d::set_owner(dst, -1, proc::cred().euid, proc::cred().egid, false, true);
   else d::set_owner(dst, -1, guest.st_uid, guest.st_gid, false, true);
   return 0;
+}
+
+__attribute__((noinline)) int clone_tree(char (&src)[path::kMax], char (&dst)[path::kMax],
+                                         bool own, bool copy_acl) {
+  CloneScratch scratch;
+  return clone_entry(src, dst, own, copy_acl, scratch, 0);
 }
 
 uint32_t vnode_type(mode_t m) {
@@ -972,12 +994,16 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
     case B_rename: case B_renameat: case B_renameatx_np: {
       bool isat = n != B_rename;
       int64_t fd1 = isat ? static_cast<int64_t>(a[0]) : d::AT_FDCWD_, fd2 = isat ? static_cast<int64_t>(a[2]) : d::AT_FDCWD_;
-      if ((e = at(fd1, a[isat ? 1 : 0], false, hp)) || (e = at(fd2, a[isat ? 3 : 1], false, hp2))) { *out = Sys::fail(e); return true; }
-      if (d::is_macos_sealed_host_path(hp) || d::is_macos_sealed_host_path(hp2)) { *out = Sys::fail(d::EROFS_); return true; }
       uint32_t fl = n == B_renameatx_np ? static_cast<uint32_t>(a[4]) : 0;
+      // RENAME_NOFOLLOW_ANY 0x10, as FSOPT_NOFOLLOW_ANY answers above: the resolver stops at
+      // the first link in the middle of either path.
+      const bool no_links = (fl & 0x10) != 0;
+      if ((e = at(fd1, a[isat ? 1 : 0], false, hp, nullptr, no_links)) ||
+          (e = at(fd2, a[isat ? 3 : 1], false, hp2, nullptr, no_links))) { *out = Sys::fail(e); return true; }
+      if (d::is_macos_sealed_host_path(hp) || d::is_macos_sealed_host_path(hp2)) { *out = Sys::fail(d::EROFS_); return true; }
       // RENAME_SWAP 0x2 / RENAME_EXCL 0x4 -> Linux RENAME_EXCHANGE / RENAME_NOREPLACE
       unsigned lf = (fl & 0x2 ? 2u : 0u) | (fl & 0x4 ? 1u : 0u);
-      if (fl & ~0x6u) ILOG(kMissing, "renameatx_np flags %#x", fl);
+      if (fl & ~(0x6u | 0x10u)) ILOG(kMissing, "renameatx_np flags %#x", fl);
       *out = host(lf ? syscall(SYS_renameat2, AT_FDCWD, hp, AT_FDCWD, hp2, lf) : rename(hp, hp2));
       return true;
     }
@@ -1308,17 +1334,22 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       return true;
     }
     case B_shm_open: case B_shm_unlink: {
-      // POSIX shared memory objects: files shared by every process through the host
-      // file system.
-      const char* nm = gstr(a[0]);
-      char safe[256];
-      size_t k = 0;
-      for (const char* q = nm; *q && k < sizeof safe - 1; ++q) safe[k++] = *q == '/' ? '_' : *q;
+      // POSIX names share a boot directory, not a namespace, with private UDP
+      // listeners and other kernel objects. Open and unlink use the same prefix.
+      if ((e = copy_in_path(a[0], gpath))) { *out = Sys::fail(e); return true; }
+      const char* nm = gpath;
+      if (!*nm) { *out = Sys::fail(d::EINVAL_); return true; }
+      char safe[NAME_MAX + 1] = "shm-";
+      size_t k = strlen(safe);
+      for (const char* q = nm; *q; ++q) {
+        if (k == sizeof safe - 1) { *out = Sys::fail(d::ENAMETOOLONG_); return true; }
+        safe[k++] = *q == '/' ? '_' : *q;
+      }
       safe[k] = 0;
-      // A host directory outside the guest root: the guest cannot list or clean it.
       const char* hdir = path::shm_dir();
+      int len = snprintf(hp, sizeof hp, "%s/%s", hdir, safe);
+      if (len < 0 || static_cast<size_t>(len) >= sizeof hp) { *out = Sys::fail(d::ENAMETOOLONG_); return true; }
       mkdir(hdir, 0777);
-      snprintf(hp, sizeof hp, "%s/%s", hdir, safe);
       if (n == B_shm_unlink) { *out = host(unlink(hp)); return true; }
       *out = host(open(hp, d::open_flags_to_linux(static_cast<int>(a[1])) | O_CLOEXEC, static_cast<mode_t>(a[2])));
       return true;
@@ -1457,17 +1488,23 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
     case B_setxattr: case B_fsetxattr: {
       char nm[256];
       if ((e = xattr_name(gstr(a[1]), nm, sizeof nm))) { *out = Sys::fail(e); return true; }
+      // Darwin sys/xattr.h: CREATE and REPLACE are 2 and 4. Let the
+      // host check existence in the same operation that writes the value.
+      if ((a[5] & 6) == 6) { *out = Sys::fail(d::EINVAL_); return true; }
+      int flags = (a[5] & 2) ? XATTR_CREATE : (a[5] & 4) ? XATTR_REPLACE : 0;
       int r;
       if (n == B_fsetxattr) {
         if (d::is_macos_sealed_fd(static_cast<int>(a[0]))) { *out = Sys::fail(d::EROFS_); return true; }
-        r = fsetxattr(static_cast<int>(a[0]), nm, gp<void>(a[2]), a[3], 0);
+        r = fsetxattr(static_cast<int>(a[0]), nm, gp<void>(a[2]), a[3], flags);
       } else {
         if ((e = path::resolve(gstr(a[0]), !(a[5] & 1), hp))) { *out = Sys::fail(e); return true; }
         if (d::is_macos_sealed_host_path(hp)) { *out = Sys::fail(d::EROFS_); return true; }
-        r = (a[5] & 1) ? lsetxattr(hp, nm, gp<void>(a[2]), a[3], 0)
-                       : setxattr(hp, nm, gp<void>(a[2]), a[3], 0);
+        r = (a[5] & 1) ? lsetxattr(hp, nm, gp<void>(a[2]), a[3], flags)
+                       : setxattr(hp, nm, gp<void>(a[2]), a[3], flags);
       }
-      *out = (r < 0 && (errno == ENOTSUP || errno == EOPNOTSUPP)) ? Sys::ok() : host(r);
+      if (r < 0 && errno == ENODATA) *out = Sys::fail(d::ENOATTR_);
+      else if (r < 0 && !flags && (errno == ENOTSUP || errno == EOPNOTSUPP)) *out = Sys::ok();
+      else *out = host(r);
       return true;
     }
     case B_removexattr: case B_fremovexattr: {
@@ -1487,7 +1524,60 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       *out = host(r);
       return true;
     }
-    case B_listxattr: case B_flistxattr: *out = Sys::ok(0); return true;
+    case B_listxattr: case B_flistxattr: {
+      // Darwin sys/xattr.h: XATTR_NOFOLLOW, XATTR_NOFOLLOW_ANY and
+      // XATTR_RESOLVE_BENEATH. As for getattrlist, don't weaken a restricted lookup.
+      bool no_links = a[3] & 0x40;
+      bool follow = !no_links && !(a[3] & 1);
+      if (n == B_listxattr && (a[3] & 0x80)) { *out = Sys::fail(d::ENOTSUP_); return true; }
+      if (n == B_listxattr &&
+          ((e = copy_in_path(a[0], gpath)) ||
+           (e = path::resolve(gpath, follow, hp, nullptr, nullptr, no_links)))) {
+        *out = Sys::fail(e);
+        return true;
+      }
+      auto list = [&](char* buf, size_t size) {
+        if (n == B_flistxattr) {
+          int fd = static_cast<int>(a[0]);
+          ssize_t result = flistxattr(fd, buf, size);
+          if (result >= 0 || errno != EBADF) return result;
+          // O_SYMLINK uses O_PATH. Follow the proc magic link directly
+          // to the held inode, never resolve the original pathname.
+          int flags = fcntl(fd, F_GETFL);
+          if (flags < 0 || !(flags & O_PATH)) return result;
+          char proc[64];
+          snprintf(proc, sizeof proc, "/proc/self/fd/%d", fd);
+          return listxattr(proc, buf, size);
+        }
+        return follow ? listxattr(hp, buf, size) : llistxattr(hp, buf, size);
+      };
+      // Fetch the host list even for size queries: only guest attributes
+      // count. Retry at the Linux list limit if the common case doesn't fit.
+      char small[512];
+      char* names = small;
+      std::vector<char> large;
+      ssize_t bytes = list(names, sizeof small);
+      if (bytes < 0 && errno == ERANGE) {
+        large.resize(65536);
+        names = large.data();
+        bytes = list(names, large.size());
+      }
+      if (bytes < 0) { *out = Sys::fail(d::err(errno)); return true; }
+      size_t used = 0;
+      for (char* cur = names; cur < names + bytes;) {
+        size_t len = strlen(cur) + 1;
+        // Match the clone path: omit host namespaces and private iDroid metadata.
+        if (!strncmp(cur, "user.", 5) && strncmp(cur, "user.idroid.", 12)) {
+          memmove(names + used, cur + 5, len - 5);
+          used += len - 5;
+        }
+        cur += len;
+      }
+      if (a[1] && a[2] && used > a[2]) *out = Sys::fail(d::ERANGE_);
+      else if (a[1] && a[2] && used && !copy_out(a[1], names, used)) *out = Sys::fail(d::EFAULT_);
+      else *out = Sys::ok(used);
+      return true;
+    }
     case B_setsid: *out = proc::setsid(); return true;
     case B_getsid: *out = proc::getsid(static_cast<int32_t>(a[0])); return true;
     case B_setpgid: *out = proc::setpgid(static_cast<int32_t>(a[0]), static_cast<int32_t>(a[1])); return true;

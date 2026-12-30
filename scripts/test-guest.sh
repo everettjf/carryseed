@@ -9,8 +9,11 @@ cd "$(dirname "$0")/.."
 TESTS="${*:-foundation expressionextension installtxn spawn spawncred setid dyldinfo cloexec ttyname machexc fork xpcreply xpcburst manyports portsets surfacetiles bigdir volattr pwritev setattrlist clone mementry entryprot mainpanel panelpower workloops workloop_sync bootfixes fileport killed exitquiet mincore sigwait sigtls tlsregister persona settid isa portchurn devid workgroup remapshare vmcopy sendonce machnotify rwlock condtarget mutexhandoff semshare surfaceport network kqclear kqaliases sigsource hidmotion timebase itimer torch quickactions csreplace once loopdgram applegf}"
 failed=0
 for t in $TESTS; do
-  out=$(scripts/run.sh /usr/local/bin/$t 2>&1 || true)
-  if printf '%s\n' "$out" | grep -q '^done$'; then
+  program=/usr/local/bin/$t
+  # Foundation determines platform identity from the executable on the Data volume.
+  if [ "$t" = expressionextension ]; then program=/private/var/mobile/$t; fi
+  if out=$(scripts/run.sh "$program" 2>&1) &&
+     printf '%s\n' "$out" | grep -Fxq -e done -e "PASS $t"; then
     echo "ok      $t"
   else
     echo "FAILED  $t"

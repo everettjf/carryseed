@@ -18,4 +18,7 @@ for f in build/guest/*; do
   [ -f "$f" ] && cp "$f" "$D/root/usr/local/bin/"
 done
 scripts/prepare-data.sh >/dev/null
+if [ "$1" = /private/var/mobile/expressionextension ]; then
+  dput build/guest/expressionextension "$D/root$1"
+fi
 exec "$IK" --root "$D/root" --panel-port 0 "$@"
