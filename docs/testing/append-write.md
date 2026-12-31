@@ -42,3 +42,15 @@ automation unit tests and all 69 native XNU ABI checks passed.
 The upstream contribution is [iDroid #6064](https://github.com/tiann/iDroid/pull/6064).
 It includes the kernel fix, independent ABI source and observed XNU records.
 The Carryseed adaptation remains on fix/append-positioned-write for review.
+
+## 0.18.5 release verification
+
+The notarized 0.18.5 (161) ZIP passed signature, stapled-ticket and Gatekeeper
+checks. On an isolated disk clone, its bundled kernel passed all 24 selected ABI
+checks including pwriteappend, the decmpfs reproducer, and Settings and Calculator
+foreground/text checks. Firmware preparation tests, the 69 native XNU ABI checks,
+20 automation unit tests and the website build also passed.
+
+At the release check, iDroid #6064 remained open with no comments or reviews.
+Its build-ikernel, build-host and checks jobs passed; other jobs were still running
+or queued. Carryseed publication proceeds independently of upstream review.
