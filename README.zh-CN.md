@@ -14,7 +14,7 @@
   <a href="https://carryseed.com/docs/">文档</a> ·
   <a href="https://carryseed.com/blog/">博客</a> ·
   <a href="#快速开始">快速开始</a> ·
-  <a href="PLAN.md">方案与路线图</a> ·
+  <a href="docs/roadmap.md">方案与路线图</a> ·
   <a href="KNOWN-ISSUES.md">已知问题（英文）</a> ·
   <a href="https://t.me/carryseed">Telegram</a> ·
   <a href="https://discord.gg/qBrwsf8aF3">Discord</a>
@@ -148,6 +148,10 @@ brew install --cask everettjf/tap/carryseed
 
 ## 路线图
 
+当前正式版基线为 **0.18.5**。下一阶段依次推进资源管理（0.18.6）、tweak 项目体验（0.19.0）、
+回归测试（0.19.1）、中文与上手体验（0.19.2）、真实 App 场景（0.20.0）和持续上游协作（0.21.0）。
+范围与发布验收见[当前路线图](docs/roadmap.md)，按验收结果发布。以下保留已发布里程碑。
+
 | 版本 | 目标 |
 | --- | --- |
 | 0.1.x | 首个公开版本：iOS 在 Mac 上启动，自带应用可用，能安装自己的 `.ipa`，带壁纸和完整外观 |
@@ -165,10 +169,10 @@ brew install --cask everettjf/tap/carryseed
 | 0.13 | 让你的 agent 写插件：说出想改什么，你自己的编程 agent 找到屏幕上的视图（`carryseed views`、`classes`）、建项目（`tweak new`）、构建并安装（`tweak install dir=`）、再看效果；动手前自动给设备存一个快照（[说明](docs/tweak-development.md#say-what-you-want-your-agent-writes-it)） |
 | 0.14 | 开发 App：`carryseed app run` 构建你的 Xcode 项目，安装并打开，日志随时跟着看（`log follow=true`），崩溃会指出是哪一行；`app debug` 用 lldb 调试（[说明](docs/app-development.md)） |
 | 0.15 | 文件和照片进出：拖到窗口上就进去，用 Device > Files… 取出来，agent 用 `carryseed files`；“文件”App 立刻就能看到（[说明](docs/user-guide.md#files-and-photos)） |
-| **0.16** | **Wi-Fi 是开着的**（当前）：iOS 显示已连上一个网络，就是 Mac 的；关掉它，或打开飞行模式，可以看 App 离线时的样子；每个机型都过同一份检查清单。0.16.5：iPhone 和 iPad 的窗口平时只有屏幕，鼠标移到顶部才出现控件 |
-| 1.0 | 稳定版：能修的已知问题都修掉 |
+| 0.16 | **Wi-Fi 是开着的**：iOS 显示已连上一个网络，就是 Mac 的；关掉它，或打开飞行模式，可以看 App 离线时的样子；每个机型都过同一份检查清单。0.16.5：iPhone 和 iPad 的窗口平时只有屏幕，鼠标移到顶部才出现控件 |
+| 0.18.5 | 独立内核与 App 回归实验室、逐项上游审查和双向贡献；显式偏移的追加写修复已贡献上游 |
 
-详情见 [PLAN.md](PLAN.md) 第 8 节。
+原始设计和测量保留在历史方案 [PLAN.md](PLAN.md) 中。
 
 ## 工作原理
 
@@ -211,7 +215,7 @@ iPhone 和 Apple Silicon Mac 都是 arm64 架构，所以只需要替换内核�
 | [docs/mac-architecture.md](docs/mac-architecture.md) | Mac 上和虚拟机里的各个部件及其连接 |
 | [docs/vm.md](docs/vm.md) | 自己构建 Carryseed.app |
 | [docs/mac-gpu.md](docs/mac-gpu.md) | Mac 上的虚拟机和 GPU 路径 |
-| [PLAN.md](PLAN.md) | Carryseed 在 Mac 上的设计、测量、里程碑和路线图（中文） |
+| [PLAN.md](PLAN.md) | 历史 Mac 设计、测量与里程碑（中文） |
 | [tools/mac-panel/README.md](tools/mac-panel/README.md) | Mac 应用：构建、操作、电池设置 |
 | [docs/building.md](docs/building.md) | 从源码构建和主机端固件准备 |
 | [docs/development.md](docs/development.md) | 测试、`ikernel` 选项、面板和音频工具、调试 |

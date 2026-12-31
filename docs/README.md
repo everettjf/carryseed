@@ -6,6 +6,8 @@ published at [carryseed.com/docs](https://carryseed.com/docs/).
 
 ## Carryseed on the Mac
 
+- [Current roadmap](roadmap.md) (中文): release order, acceptance criteria and deferred work from 0.18.5 onward.
+
 - [User guide](user-guide.md): installing, the controls, installing apps, packages and tweaks, and
   what to do when something goes wrong.
 - [Packages and tweaks](packages.md): Irisin (Sileo before 0.10), Procursus and ElleKit tweaks (0.4),

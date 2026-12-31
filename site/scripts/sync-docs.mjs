@@ -15,6 +15,7 @@ const github = 'https://github.com/everettjf/carryseed';
 // Repository file -> document id (its URL under /docs/), sidebar label and order, and what the
 // page is about in a sentence.
 export const pages = [
+  { src: 'docs/roadmap.md', id: 'roadmap', label: 'Roadmap (中文)', about: 'Carryseed’s roadmap after 0.18.5: tweak development, resource management, regression testing and upstream collaboration, with release acceptance criteria.' },
   { src: 'docs/user-guide.md', id: 'user-guide', label: 'User guide', slug: '/', about: 'Install Carryseed, make a device, and use it: models, windows, apps, files, the clipboard, and what the first start downloads.' },
   { src: 'docs/packages.md', id: 'packages', label: 'Packages & tweaks (Irisin)', about: 'Irisin and Sileo on Carryseed: rootless and RootHide packages, sources, and tweaks only in the apps you choose.' },
   { src: 'docs/assistant.md', id: 'assistant', label: 'Assistant (beta)', about: 'Say or type what to do on a device, and OpenAI\'s models do it there with your ChatGPT account: setup, voice, what is sent, and the limits.' },

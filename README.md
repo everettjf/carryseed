@@ -14,7 +14,7 @@
   <a href="https://carryseed.com/docs/">Docs</a> ·
   <a href="https://carryseed.com/blog/">Blog</a> ·
   <a href="#getting-started">Getting started</a> ·
-  <a href="PLAN.md">Plan and roadmap (Chinese)</a> ·
+  <a href="docs/roadmap.md">Plan and roadmap (Chinese)</a> ·
   <a href="KNOWN-ISSUES.md">Known issues</a> ·
   <a href="tools/mac-panel/README.md">mac-panel</a> ·
   <a href="https://t.me/carryseed">Telegram</a> ·
@@ -167,6 +167,12 @@ it helps others find the project.
 
 ## Roadmap
 
+The released baseline for this plan is **0.18.5**. Next: resource management (0.18.6), the tweak project
+workflow (0.19.0), tweak regression tests (0.19.1), onboarding and Chinese localization (0.19.2),
+real-app tasks (0.20.0), and continuous upstream collaboration (0.21.0). See the
+[current roadmap](docs/roadmap.md) (Chinese) for scope and release acceptance criteria.
+The table below preserves released milestones.
+
 | Version | Goal |
 | --- | --- |
 | 0.1.x | First public release: iOS boots on the Mac, the built-in apps work, your own `.ipa` apps install, with the wallpaper and the rest of the look |
@@ -185,10 +191,10 @@ it helps others find the project.
 | 0.13 | Your agent writes the tweak: say what should change, and your own coding agent finds the view (`carryseed views`, `classes`), makes a project (`tweak new`), builds and installs it (`tweak install dir=`) and looks at the result; the device is saved as a snapshot before ([guide](docs/tweak-development.md#say-what-you-want-your-agent-writes-it)) |
 | 0.14 | Develop apps: `carryseed app run` builds your Xcode project, installs and opens the app, shows its log as it comes (`log follow=true`) and names the line that crashed; `app debug` is the same with lldb ([guide](docs/app-development.md)) |
 | 0.15 | Files and photos, in and out: drop them on the window, or take them out with Device > Files…, `carryseed files` for your agent; the Files app shows a change at once ([guide](docs/user-guide.md#files-and-photos)) |
-| **0.16** | **Wi-Fi that is on** (current): iOS shows itself joined to a network, the Mac's; turn it off, or Airplane Mode on, and see what an app does offline; every model through one list of checks. 0.16.5: an iPhone's or iPad's window is only its display, and the controls come when you point at the top |
-| 1.0 | Stable: the known issues that can be fixed, fixed |
+| 0.16 | **Wi-Fi that is on**: iOS shows itself joined to a network, the Mac's; turn it off, or Airplane Mode on, and see what an app does offline; every model through one list of checks. 0.16.5: an iPhone's or iPad's window is only its display, and the controls come when you point at the top |
+| 0.18.5 | Independent kernel and app regression tools, reviewed backports and upstream contributions; explicit-offset append write fix contributed upstream |
 
-Details are in section 8 of [PLAN.md](PLAN.md).
+The original design and measurements remain in the historical [PLAN.md](PLAN.md).
 
 ## How it works
 
@@ -234,7 +240,7 @@ built from these files.
 | [docs/mac-architecture.md](docs/mac-architecture.md) | The pieces on the Mac and in the VM, and how they connect |
 | [docs/vm.md](docs/vm.md) | Building Carryseed.app yourself |
 | [docs/mac-gpu.md](docs/mac-gpu.md) | The VM and the GPU path on the Mac |
-| [PLAN.md](PLAN.md) | Carryseed's design on the Mac, measurements, milestones and roadmap (Chinese) |
+| [PLAN.md](PLAN.md) | Historical Mac design, measurements and milestones (Chinese) |
 | [tools/mac-panel/README.md](tools/mac-panel/README.md) | The Mac app: building, controls, battery settings |
 | [docs/building.md](docs/building.md) | Building from source and host-side firmware setup |
 | [docs/development.md](docs/development.md) | Tests, `ikernel` options, panel and audio tools, debugging |
