@@ -8,7 +8,7 @@ from pathlib import Path
 
 from batch import run, select, summarize, verify_snapshot
 from compare import compare
-from lab import save, session
+from lab import install_cancellation, save, session
 
 
 def matrix(source, baseline, candidate, output, manifest, parallel=2):
@@ -35,6 +35,7 @@ def matrix(source, baseline, candidate, output, manifest, parallel=2):
 
 
 if __name__ == "__main__":
+    install_cancellation()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path)
     parser.add_argument("baseline")

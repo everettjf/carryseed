@@ -8,6 +8,56 @@ and guest tests first. Use a **stopped test device** with no private accounts,
 on the same APFS volume as the output. Device isolation does not disable the
 normal guest network. Never use the Mac VM launcher to run unreviewed code.
 
+## Resource ownership and cleanup (0.18.6)
+
+Each session requires a **new output directory**. `resources.json` records the task purpose,
+owner, process state, control socket, temporary files and retention policy. A task lease
+prevents another process from cleaning an active worker. The launcher uses a private runtime
+home under `/tmp`; its preferences, caches and control connection end with the worker.
+Normal completion, test errors and handled SIGINT/SIGTERM stop the owned panel, check disk
+locks and release registered temporary resources. Batch and matrix cancellation also reaches
+their worker threads and interrupts an outstanding control command.
+
+Reports, logs, ABI records, unregistered files and explicitly prepared snapshots remain.
+`cleanup.json` records the inspected scope, refusals, actual removals and space observations.
+No general-purpose deletion of `build/` or the user's devices is performed.
+
+```sh
+# Read-only discovery: registered tasks and disks with no known owner.
+python3 tests/apps/resources.py list build
+# Read-only review of one task, including live processes and resource policies.
+python3 tests/apps/resources.py cleanup build/my-run
+# Recover only this task's verified, stopped temporary resources after reviewing the report.
+python3 tests/apps/resources.py cleanup build/my-run --apply
+```
+
+A killed controller can leave a panel or VM running. Recovery never sends signals to a PID:
+it refuses while a registered process is alive, a disk or device lock is held, or a launch
+was interrupted before its process could be recorded. Verify the actual worker and stop it
+before retrying. A reused PID can conservatively block recovery too. Unknown disk ownership,
+changed file identities, symlinked paths, hard-linked files and incomplete resource records
+are not enough evidence to delete anything. Legacy disks without a resource manifest are
+listed as unmanaged and require separate manual investigation; the tool does not adopt them.
+
+Logical sizes and allocated blocks are reported separately. APFS clones can share blocks,
+so neither is a promise of reclaimed space. An applied cleanup records free bytes before
+and after; that difference also includes concurrent system activity. Retained snapshots
+are excluded from default cleanup even if they are large.
+
+The lifecycle tests run without firmware in CI. For manual VM acceptance on a stopped,
+account-free test snapshot, build the lab prerequisites, then run:
+
+```sh
+python3 -m unittest discover -s tests/apps -p 'test_*.py'
+python3 tests/apps/resourcecheck.py "$DEVICE" REVIEWED_REVISION build/lifecycle-check
+```
+
+The latter checks active-worker protection, an ABI probe, normal exit, an injected failure,
+and real SIGINT. It verifies source disk metadata is unchanged, evidence survives, temporary
+resources disappear, and a requested `normal/prepared` snapshot survives. That snapshot is
+intentionally retained and private. The offline tests additionally exercise SIGKILL recovery,
+locked disks, resource substitution and preservation of unrelated files.
+
 ## 1 · One panel, multiple Carryseed kernels
 
 ```sh

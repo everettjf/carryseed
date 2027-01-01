@@ -14,7 +14,7 @@ import time
 
 import business
 import diagnostics
-from lab import digest, save, session
+from lab import install_cancellation, digest, save, session
 
 PHASES = ("install", "cold", "task", "reopen")
 
@@ -321,6 +321,7 @@ def verify_snapshot(source, samples):
 
 
 if __name__ == "__main__":
+    install_cancellation()
     parser = argparse.ArgumentParser()
     parser.add_argument("source", type=Path)
     parser.add_argument("revision")

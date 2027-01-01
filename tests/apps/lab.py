@@ -12,16 +12,30 @@ import platform
 import plistlib
 import re
 import shutil
+import signal
 import subprocess as sp
 import tempfile
 import threading
 import time
 import uuid
 
+from resources import Task
+
 APP = Path("build/lab-panel/Carryseed.app/Contents").resolve()
 RES = APP / "Resources"
 FS = Path(os.getenv("E2FS", "/opt/homebrew/opt/e2fsprogs/sbin"))
 CLONE_LOCK = threading.Lock()
+CANCELLED = threading.Event()
+
+
+def install_cancellation():
+    """CLI entry points cancel all workers; their finally blocks stop their own VMs."""
+    def interrupt(signum, frame):
+        CANCELLED.set()
+        raise KeyboardInterrupt
+    signal.signal(signal.SIGINT, interrupt)
+    signal.signal(signal.SIGTERM, interrupt)
+
 CONTRACT = ["kernel/main.cpp", "kernel/hostlink.h", "kernel/gpu_link.h", "kernel/shm.h",
             "tools/fwprep", "docker/entrypoint.sh", "vm/init"]
 
@@ -124,12 +138,35 @@ class Device:
 
     def call(self, op, *args, timeout=60):
         target = [] if op == "devices" else ["device=" + self.folder.name]
-        r = sp.run([APP / "MacOS/carryseed", op, *target, *args], timeout=timeout,
-                   env=self.env, capture_output=True, text=True)
+        arguments = [APP / "MacOS/carryseed", op, *target, *args]
+        if CANCELLED.is_set() and op != "stop":
+            raise InterruptedError("lab run cancelled")
+        with sp.Popen(arguments, env=self.env, stdout=sp.PIPE, stderr=sp.PIPE, text=True) as command:
+            deadline = time.monotonic() + timeout
+            try:
+                while True:
+                    if CANCELLED.is_set() and op != "stop":
+                        raise InterruptedError("lab run cancelled")
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise sp.TimeoutExpired(arguments, timeout)
+                    try:
+                        stdout, stderr = command.communicate(timeout=min(.5, remaining))
+                        break
+                    except sp.TimeoutExpired:
+                        pass
+            except BaseException:
+                command.terminate()
+                try:
+                    command.communicate(timeout=5)
+                except sp.TimeoutExpired:
+                    command.kill()
+                    command.communicate()
+                raise
         try:
-            answer = json.loads(r.stdout)
+            answer = json.loads(stdout)
         except ValueError:
-            raise RuntimeError(f"{op}: {r.stderr[:200]}")
+            raise RuntimeError(f"{op}: {stderr[:200]}")
         if not answer.get("ok"):
             raise RuntimeError(f"{op}: {answer.get('error')}")
         return answer
@@ -154,9 +191,10 @@ class Device:
     def snapshot(self):
         self.stack.close()
         target = self.folder / "prepared"
-        target.mkdir(mode=0o700)
-        with locked(self.folder / "data.img"):
-            clone(self.folder / "data.img", target / "data.img")
+        with self.task.creating("prepared", kind="directory", keep=True):
+            target.mkdir(mode=0o700)
+            with locked(self.folder / "data.img"):
+                clone(self.folder / "data.img", target / "data.img")
         (target / "vm.lock").touch(mode=0o600)
         (target / "device.plist").write_bytes(plistlib.dumps(
             dict(model=self.meta["environment"]["model"], snapshot=self.meta["id"])))
@@ -172,10 +210,20 @@ class Device:
             old.rename(self.folder / f"vm-{time.time_ns()}.log")
         Path(self.env["CARRYSEED_CONTROL_SOCKET"]).unlink(missing_ok=True)
         with (self.folder / "panel.log").open("a") as log:
-            p = sp.Popen([APP / "MacOS/mac-panel", "-packagesRoothide", "NO", "-packagesSileo",
-                          "NO", "-packagesTweaks", "NO"], env=self.env, stdout=log, stderr=log)
+            task = getattr(self, "task", None)
+            if task:
+                task.launching()
+            try:
+                p = sp.Popen([APP / "MacOS/mac-panel", "-packagesRoothide", "NO", "-packagesSileo",
+                              "NO", "-packagesTweaks", "NO"], env=self.env, stdout=log, stderr=log)
+            except OSError:
+                if task:
+                    task.stopped()
+                raise
             self.pid = p.pid
             try:
+                if task:
+                    task.launched(p.pid)
                 for _ in range(100):
                     if p.poll() is not None:
                         raise RuntimeError("panel exited")
@@ -197,12 +245,13 @@ class Device:
                     finally:
                         p.terminate()
                         p.wait(timeout=30)
+                if task:
+                    task.stopped()
 
 
 @contextmanager
 def session(source, rev, out):
-    source, out = source.resolve(), out.resolve()
-    out.mkdir(parents=True, mode=0o700)
+    source, out = source.resolve(), out.absolute()
     kernel = Path("build/ikernel") / git("rev-parse", "--verify", "--end-of-options", rev + "^{commit}")
     build = json.loads((kernel / "build.json").read_text())
     binary = kernel / "ikernel"
@@ -213,8 +262,16 @@ def session(source, rev, out):
             "diff", "--name-only", base, "--", *CONTRACT):
         raise ValueError("VM contract changed, review before running")
     table = json.loads((RES / "devices.json").read_text())
-    with tempfile.TemporaryDirectory(dir="/tmp") as sockets:
-        dev = Device(out, sockets + "/cli.sock")
+    task = Task(out, purpose="isolated kernel and app regression")
+    state = "failed"
+    try:
+        sockets = task.runtime()
+        dev = Device(out, str(sockets / "cli.sock"))
+        dev.task = task
+        task.data["connections"] = [{"kind": "control", "path": str(sockets / "cli.sock"),
+                                     "owner": "mac-panel", "lifetime": "worker"}]
+        task.write()
+        dev.env.update(CFFIXED_USER_HOME=str(sockets), HOME=str(sockets))
         dev.expected = build["sha256"]
         try:
             with CLONE_LOCK, locked(source / "vm.lock"), locked(source / "data.img") as disk:
@@ -222,14 +279,20 @@ def session(source, rev, out):
                 model = info["model"]
                 st = os.fstat(disk.fileno())
                 origin = [st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, info.get("snapshot")]
-                clone(source / "data.img", out / "data.img")
+                with task.creating("data.img"):
+                    clone(source / "data.img", out / "data.img")
             table["devices"].sort(key=lambda d: d["identifier"] != model)
             first = table["devices"][0]
             if first["identifier"] != model:
                 raise ValueError("unknown device")
             table["devices"] = [first]
             save(out / "models.json", table)
-            image(out, binary)
+            temporary = [task.register(name) for name in ("rootfs.img", "entry", "ikernel", "check-entry", "check-ikernel")]
+            try:
+                image(out, binary)
+            finally:
+                for row in temporary:
+                    task.seal(row)
             files = ["MacOS/mac-panel", "MacOS/carryseed", "Resources/vm/rootfs.img", "Resources/vm/Image",
                      "Resources/gpu/bin/gpu-host", "Resources/gpu/bin/krun-vm",
                      "Resources/gpu/lib/libreims_vgpu.dylib", "Resources/gpu/lib/libkrun.dylib"]
@@ -247,12 +310,21 @@ def session(source, rev, out):
                 stack.enter_context(dev.running())
                 yield dev
                 save(dev.folder / "run.json", dev.meta)
+            state = "finished"
         finally:
-            disk = out / "data.img"
-            if disk.exists():
-                with locked(disk):
-                    disk.unlink()
-            (out / "rootfs.img").unlink(missing_ok=True)
+            task.data["state"] = state
+            task.write()
+    except (KeyboardInterrupt, InterruptedError):
+        state = "interrupted"
+        raise
+    finally:
+        try:
+            result = task.cleanup(apply=True)
+            if result["blocked"]:
+                import sys
+                print("Temporary resources retained; inspect with: python3 tests/apps/resources.py cleanup " + str(out), file=sys.stderr)
+        finally:
+            task.close(state)
 
 
 def abi(dev, test):
@@ -275,6 +347,7 @@ def abi(dev, test):
 
 
 if __name__ == "__main__":
+    install_cancellation()
     parser = argparse.ArgumentParser()
     parser.add_argument("source", type=Path)
     parser.add_argument("revision")
@@ -284,4 +357,4 @@ if __name__ == "__main__":
     with session(args.source, args.revision, args.output) as device:
         results = {name: abi(device, name) for name in args.tests}
         save(device.folder / "abi.json", results)
-        raise SystemExit(int(any(r["status"] != "pass" for r in results.values())))
+    raise SystemExit(int(any(r["status"] != "pass" for r in results.values())))

@@ -5,7 +5,7 @@ import argparse
 from pathlib import Path
 import re
 
-from lab import abi, digest, git, save, session
+from lab import install_cancellation, abi, digest, git, save, session
 
 
 def guest(device, name):
@@ -43,6 +43,7 @@ def check(args):
 
 
 if __name__ == "__main__":
+    install_cancellation()
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("source", type=Path)
     p.add_argument("baseline")

@@ -3,6 +3,8 @@
 from contextlib import redirect_stdout
 from io import StringIO
 import json
+import threading
+import time
 from pathlib import Path
 import tempfile
 import unittest
@@ -172,6 +174,41 @@ class Lab(unittest.TestCase):
         self.assertEqual(result["changed"], ["sample.1"])
         with self.assertRaises(ValueError):
             report.aggregate(rows, [folders[0], folders[0]])
+
+    def test_cancel_inflight_control_command_and_allow_stop(self):
+        app = self.folder / "Contents"
+        (app / "MacOS").mkdir(parents=True)
+        command = app / "MacOS/carryseed"
+        ready = self.folder / "ready"
+        command.write_text("#!/usr/bin/env python3\n# SPDX-License-Identifier: GPL-3.0-or-later\n"
+                           "import json, pathlib, sys, time\n"
+                           f"pathlib.Path({str(ready)!r}).touch()\n"
+                           "if sys.argv[1] != 'stop': time.sleep(60)\n"
+                           "print(json.dumps({'ok': True}))\n")
+        command.chmod(0o755)
+        device = lab.Device(self.folder, str(self.folder / "cli.sock"))
+        failures = []
+        def call():
+            try:
+                device.call("screen")
+            except InterruptedError:
+                failures.append("cancelled")
+        with patch.object(lab, "APP", app):
+            worker = threading.Thread(target=call)
+            worker.start()
+            try:
+                deadline = time.monotonic() + 5
+                while not ready.exists() and time.monotonic() < deadline:
+                    time.sleep(.02)
+                self.assertTrue(ready.exists())
+                lab.CANCELLED.set()
+                worker.join(3)
+                self.assertFalse(worker.is_alive())
+                self.assertEqual(failures, ["cancelled"])
+                self.assertTrue(device.call("stop")["ok"])
+            finally:
+                lab.CANCELLED.clear()
+                worker.join(5)
 
     def test_locks(self):
         disk = self.folder / "data.img"
