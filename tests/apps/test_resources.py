@@ -146,6 +146,8 @@ class Resources(unittest.TestCase):
 import os, signal, sys, time
 from pathlib import Path
 from resources import Task
+from lab import install_cancellation
+install_cancellation()
 p=Path(sys.argv[1]); mode=sys.argv[2]
 task=Task(p, purpose='interruption fixture')
 try:
@@ -167,11 +169,11 @@ finally:
         return child, path
 
     def test_normal_failure_and_sigint_release_temporary_disk(self):
-        for mode in ("finished", "failed", "interrupt"):
+        for mode in ("finished", "failed", "interrupt", "terminate"):
             with self.subTest(mode=mode):
                 child, path = self.child(mode)
-                if mode == "interrupt":
-                    child.send_signal(signal.SIGINT)
+                if mode in ("interrupt", "terminate"):
+                    child.send_signal(signal.SIGINT if mode == "interrupt" else signal.SIGTERM)
                 child.communicate(timeout=10)
                 self.assertEqual(child.returncode == 0, mode == "finished")
                 self.assertFalse((path / "data.img").exists())

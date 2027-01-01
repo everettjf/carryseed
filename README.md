@@ -167,7 +167,7 @@ it helps others find the project.
 
 ## Roadmap
 
-The released baseline for this plan is **0.18.5**. Next: resource management (0.18.6), the tweak project
+The current release is **0.18.6**, adding lab resource ownership and cleanup. Next: the tweak project
 workflow (0.19.0), tweak regression tests (0.19.1), onboarding and Chinese localization (0.19.2),
 real-app tasks (0.20.0), and continuous upstream collaboration (0.21.0). See the
 [current roadmap](docs/roadmap.md) (Chinese) for scope and release acceptance criteria.
@@ -193,6 +193,7 @@ The table below preserves released milestones.
 | 0.15 | Files and photos, in and out: drop them on the window, or take them out with Device > Files…, `carryseed files` for your agent; the Files app shows a change at once ([guide](docs/user-guide.md#files-and-photos)) |
 | 0.16 | **Wi-Fi that is on**: iOS shows itself joined to a network, the Mac's; turn it off, or Airplane Mode on, and see what an app does offline; every model through one list of checks. 0.16.5: an iPhone's or iPad's window is only its display, and the controls come when you point at the top |
 | 0.18.5 | Independent kernel and app regression tools, reviewed backports and upstream contributions; explicit-offset append write fix contributed upstream |
+| 0.18.6 | Lab task resource ownership, cleanup and interrupted-run inspection; reports and prepared snapshots retained |
 
 The original design and measurements remain in the historical [PLAN.md](PLAN.md).
 

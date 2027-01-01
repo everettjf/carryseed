@@ -3,6 +3,7 @@
 from contextlib import redirect_stdout
 from io import StringIO
 import json
+import sys
 import threading
 import time
 from pathlib import Path
@@ -193,7 +194,11 @@ class Lab(unittest.TestCase):
                 device.call("screen")
             except InterruptedError:
                 failures.append("cancelled")
-        with patch.object(lab, "APP", app):
+        original_popen = lab.sp.Popen
+        def interpreter(arguments, **kwargs):
+            # Execute our Python stand-in through the interpreter, including on noexec /tmp.
+            return original_popen([sys.executable, *arguments], **kwargs)
+        with patch.object(lab, "APP", app), patch.object(lab.sp, "Popen", side_effect=interpreter):
             worker = threading.Thread(target=call)
             worker.start()
             try:
